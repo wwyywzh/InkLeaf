@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
+import { sanitizeAnchor } from "@/lib/anchors";
 import {
   createBookmark,
   deleteBookmark,
@@ -34,15 +35,18 @@ export async function POST(
   }
 
   const body = await req.json().catch(() => null);
-  if (!body || typeof body.cfi !== "string") {
-    return NextResponse.json({ error: "缺少 CFI" }, { status: 400 });
+  const anchor = sanitizeAnchor(body?.anchor);
+  const rawCfi = typeof body?.cfi === "string" ? body.cfi.trim() : "";
+  if (!body || (!rawCfi && !anchor)) {
+    return NextResponse.json({ error: "缺少定位信息" }, { status: 400 });
   }
 
   const bookmark = createBookmark({
     book_id: id,
-    cfi: body.cfi,
+    cfi: rawCfi || anchor?.cfi || "",
     label: typeof body.label === "string" && body.label.trim() ? body.label.trim() : "书签",
-    percentage: typeof body.percentage === "number" ? body.percentage : 0,
+    percentage: typeof body.percentage === "number" && Number.isFinite(body.percentage) ? body.percentage : 0,
+    anchor,
   });
 
   return NextResponse.json({ bookmark }, { status: 201 });

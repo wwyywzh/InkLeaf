@@ -6,6 +6,8 @@ import { requireAuth } from "@/lib/api-guard";
 import {
   BOOKS_DIR,
   COVERS_DIR,
+  computeBufferSha256,
+  findBookByHash,
   getOpdsSourceById,
   insertBook,
 } from "@/lib/db";
@@ -63,6 +65,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "下载到的文件为空" }, { status: 502 });
     }
 
+    const contentHash = computeBufferSha256(buffer);
+    const existing = findBookByHash(contentHash);
+    if (existing) {
+      return NextResponse.json(
+        { book: existing, duplicate: true },
+        { status: 200 }
+      );
+    }
+
     const meta = await parseEpubMetadata(buffer, fallbackTitle);
 
     const id = crypto.randomUUID();
@@ -86,12 +97,14 @@ export async function POST(req: NextRequest) {
           : fallbackAuthor || "未知作者",
       description: meta.description,
       language: meta.language,
+      format: "epub",
+      content_hash: contentHash,
       file_path: epubFilename,
       cover_path: coverFilename,
       file_size: buffer.length,
     });
 
-    return NextResponse.json({ book }, { status: 201 });
+    return NextResponse.json({ book, duplicate: false }, { status: 201 });
   } catch (err) {
     const message = err instanceof Error ? err.message : "从 OPDS 导入失败";
     return NextResponse.json({ error: message }, { status: 500 });

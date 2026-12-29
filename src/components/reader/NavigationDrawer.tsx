@@ -3,6 +3,9 @@
 import { useState } from "react";
 import {
   Bookmark as BookmarkIcon,
+  Check,
+  Copy,
+  Download,
   Highlighter,
   List,
   Loader2,
@@ -12,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Bookmark, Highlight, SearchMatch } from "@/lib/types";
+import { Bookmark, Highlight, ReadingAnchor, SearchMatch } from "@/lib/types";
 
 export interface TocEntry {
   id: string;
@@ -35,7 +38,11 @@ interface NavigationDrawerProps {
   currentHref: string;
   bookmarks: Bookmark[];
   highlights: Highlight[];
-  onNavigate: (target: string) => void;
+  onNavigate: (
+    target: string,
+    anchor?: ReadingAnchor | null,
+    fallbackPercentage?: number
+  ) => void;
   onDeleteBookmark: (id: string) => void;
   onDeleteHighlight: (id: string) => void;
   onUpdateHighlightNote: (id: string, note: string) => void;
@@ -71,14 +78,51 @@ export function NavigationDrawer({
   const [hasSearched, setHasSearched] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteText, setEditingNoteText] = useState("");
+  const [copyingNotes, setCopyingNotes] = useState(false);
+  const [copiedNotes, setCopiedNotes] = useState(false);
 
   if (!open) return null;
 
-  function handleJump(target: string) {
-    onNavigate(target);
+  function handleJump(
+    target: string,
+    anchor?: ReadingAnchor | null,
+    fallbackPercentage?: number
+  ) {
+    onNavigate(target, anchor, fallbackPercentage);
     // Keep pinned desktop sidebar open; close overlay drawer on mobile or unpinned mode
     if (!pinned || (typeof window !== "undefined" && window.innerWidth < 1024)) {
       onClose();
+    }
+  }
+
+  async function handleCopyMarkdown() {
+    setCopyingNotes(true);
+    try {
+      const res = await fetch(
+        `/api/books/${bookId}/export?format=md&inline=1`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) return;
+      const md = await res.text();
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(md);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = md;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopiedNotes(true);
+      setTimeout(() => setCopiedNotes(false), 2000);
+    } catch {
+      // ignore
+    } finally {
+      setCopyingNotes(false);
     }
   }
 
@@ -260,7 +304,7 @@ export function NavigationDrawer({
                   className="flex items-start justify-between gap-2 px-4 py-3 hover:bg-[var(--bg-hover)]"
                 >
                   <button
-                    onClick={() => handleJump(bm.cfi)}
+                    onClick={() => handleJump(bm.cfi, bm.anchor, bm.percentage)}
                     className="flex-1 text-left cursor-pointer"
                   >
                     <div className="text-[13px] font-medium line-clamp-2">
@@ -290,7 +334,47 @@ export function NavigationDrawer({
         )}
 
         {activeTab === "highlights" && (
-          <div className="divide-y divide-[var(--border-subtle)]/60">
+          <div>
+            {(highlights.length > 0 || bookmarks.length > 0) && (
+              <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/60">
+                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                  共 {highlights.length} 条划线
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleCopyMarkdown}
+                    disabled={copyingNotes}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-soft)] transition-colors cursor-pointer disabled:opacity-50"
+                    title="复制全部笔记为 Markdown"
+                  >
+                    {copiedNotes ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        已复制
+                      </>
+                    ) : copyingNotes ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        复制
+                      </>
+                    )}
+                  </button>
+                  <a
+                    href={`/api/books/${bookId}/export?format=md`}
+                    download
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-[11px] font-medium transition-colors"
+                    title="下载 Markdown 读书笔记"
+                  >
+                    <Download className="w-3 h-3" />
+                    导出 MD
+                  </a>
+                </div>
+              </div>
+            )}
+            <div className="divide-y divide-[var(--border-subtle)]/60">
             {highlights.length === 0 ? (
               <p className="p-8 text-center text-sm text-[var(--text-muted)]">
                 暂无划线与笔记，在正文中选中文字即可高亮或添加批注。
@@ -300,7 +384,7 @@ export function NavigationDrawer({
                 <div key={hl.id} className="p-4 space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <button
-                      onClick={() => handleJump(hl.cfi_range)}
+                      onClick={() => handleJump(hl.cfi_range, hl.anchor)}
                       className="flex-1 text-left cursor-pointer"
                     >
                       <div className="flex items-center gap-1.5 mb-1">
@@ -376,6 +460,7 @@ export function NavigationDrawer({
                 </div>
               ))
             )}
+            </div>
           </div>
         )}
 

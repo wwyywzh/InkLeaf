@@ -1,9 +1,42 @@
+export type BookFormat = "epub" | "pdf" | "mobi";
+
+export interface ReadingAnchorTextQuote {
+  exact: string;
+  prefix?: string;
+  suffix?: string;
+}
+
+/**
+ * Format-agnostic redundant location anchor stored alongside CFI so progress,
+ * bookmarks, and highlights survive font/layout/renderer changes and prepare
+ * for Phase 3 multi-format (PDF/MOBI) support.
+ */
+export interface ReadingAnchor {
+  version: 1;
+  format?: BookFormat;
+  cfi?: string;
+  spineIndex?: number;
+  href?: string;
+  /** 0..1 chapter-local progression */
+  progression?: number;
+  /** 0..1 whole-book progression */
+  totalProgression?: number;
+  /** 0-based paragraph/block index inside chapter */
+  blockIndex?: number;
+  /** W3C TextQuoteSelector-style snippet for fuzzy fallback */
+  textQuote?: ReadingAnchorTextQuote;
+  /** 1-based page number (reserved for PDF / fixed layout) */
+  page?: number;
+}
+
 export interface Book {
   id: string;
   title: string;
   author: string;
   description: string;
   language: string;
+  format?: BookFormat;
+  content_hash?: string | null;
   file_path: string;
   cover_path: string | null;
   file_size: number;
@@ -23,6 +56,7 @@ export interface ReadingProgress {
   chapter_title: string;
   spine_index: number;
   updated_at: number;
+  anchor?: ReadingAnchor | null;
 }
 
 export interface Bookmark {
@@ -32,6 +66,7 @@ export interface Bookmark {
   label: string;
   percentage: number;
   created_at: number;
+  anchor?: ReadingAnchor | null;
 }
 
 export type HighlightColor = "yellow" | "green" | "blue" | "pink";
@@ -46,6 +81,7 @@ export interface Highlight {
   chapter_title: string;
   created_at: number;
   updated_at: number;
+  anchor?: ReadingAnchor | null;
 }
 
 export type ReaderTheme = "light" | "sepia" | "dark";

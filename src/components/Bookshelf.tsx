@@ -7,6 +7,7 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  Pencil,
   Plus,
   Rss,
   Search,
@@ -19,6 +20,7 @@ import {
 import { Book } from "@/lib/types";
 import { flushPendingProgress, removeCachedEpub } from "@/lib/offline-db";
 import { AuthGate } from "./AuthGate";
+import { BookEditModal } from "./BookEditModal";
 import { SettingsModal } from "./SettingsModal";
 
 const COVER_PALETTES = [
@@ -53,6 +55,11 @@ function formatRelativeTime(ts?: number | null): string {
   return new Date(ts).toLocaleDateString("zh-CN");
 }
 
+function coverUrl(book: Book): string {
+  const v = book.cover_path ? `?v=${encodeURIComponent(book.cover_path)}` : "";
+  return `/api/books/${book.id}/cover${v}`;
+}
+
 export function Bookshelf() {
   const [books, setBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,8 +69,10 @@ export function Bookshelf() {
   const [query, setQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
+  const [uploadNotice, setUploadNotice] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -116,23 +125,46 @@ export function Bookshelf() {
 
     setUploading(true);
     setUploadError("");
+    setUploadNotice("");
+    const duplicateTitles: string[] = [];
     try {
       for (const file of epubs) {
         const fd = new FormData();
         fd.append("file", file);
         const res = await fetch("/api/books", { method: "POST", body: fd });
+        const payload = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.error || `上传 ${file.name} 失败`);
+          throw new Error(payload.error || `上传 ${file.name} 失败`);
+        }
+        if (payload.duplicate && payload.book?.title) {
+          duplicateTitles.push(payload.book.title);
         }
       }
       await fetchBooks();
+      if (duplicateTitles.length > 0) {
+        const label =
+          duplicateTitles.length === 1
+            ? `《${duplicateTitles[0]}》已在书架中，已自动去重并保留原有阅读进度。`
+            : `${duplicateTitles.length} 本书已在书架中，已自动去重并保留原有阅读进度。`;
+        setUploadNotice(label);
+      }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "上传失败");
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
+  }
+
+  function handleOpenEdit(e: React.MouseEvent, book: Book) {
+    e.preventDefault();
+    e.stopPropagation();
+    setEditingBook(book);
+  }
+
+  function handleBookUpdated(updated: Book) {
+    setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    setEditingBook((cur) => (cur?.id === updated.id ? updated : cur));
   }
 
   async function handleDelete(e: React.MouseEvent, book: Book) {
@@ -342,6 +374,18 @@ export function Bookshelf() {
           </div>
         )}
 
+        {uploadNotice && (
+          <div className="px-4 py-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-soft)] text-sm flex items-center justify-between gap-3">
+            <span>{uploadNotice}</span>
+            <button
+              onClick={() => setUploadNotice("")}
+              className="text-xs text-[var(--text-muted)] hover:text-[var(--text-ink)] underline shrink-0 cursor-pointer"
+            >
+              知道了
+            </button>
+          </div>
+        )}
+
         {/* Continue Reading Hero */}
         {recentBook && (
           <section>
@@ -356,7 +400,7 @@ export function Bookshelf() {
               <div className="w-16 sm:w-20 aspect-[2/3] rounded-md overflow-hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--bg-muted)]">
                 {recentBook.cover_path ? (
                   <img
-                    src={`/api/books/${recentBook.id}/cover`}
+                    src={coverUrl(recentBook)}
                     alt={recentBook.title}
                     className="w-full h-full object-cover"
                   />
@@ -445,7 +489,7 @@ export function Bookshelf() {
                   <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-xs group-hover:shadow-md group-hover:-translate-y-0.5 transition-all">
                     {book.cover_path ? (
                       <img
-                        src={`/api/books/${book.id}/cover`}
+                        src={coverUrl(book)}
                         alt={book.title}
                         className="w-full h-full object-cover"
                         loading="lazy"
@@ -478,19 +522,28 @@ export function Bookshelf() {
                       </div>
                     )}
 
-                    {/* Delete button */}
-                    <button
-                      onClick={(e) => handleDelete(e, book)}
-                      disabled={deletingId === book.id}
-                      className="absolute top-2 right-2 p-1.5 rounded-md bg-black/60 text-white opacity-0 group-hover:opacity-100 focus:opacity-100 sm:transition-opacity hover:bg-red-600 cursor-pointer"
-                      title="删除书籍"
-                    >
-                      {deletingId === book.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+                    {/* Quick actions: Edit & Delete */}
+                    <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 sm:transition-opacity">
+                      <button
+                        onClick={(e) => handleOpenEdit(e, book)}
+                        className="p-1.5 rounded-md bg-black/60 text-white hover:bg-black/85 cursor-pointer"
+                        title="编辑书籍信息"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={(e) => handleDelete(e, book)}
+                        disabled={deletingId === book.id}
+                        className="p-1.5 rounded-md bg-black/60 text-white hover:bg-red-600 cursor-pointer"
+                        title="删除书籍"
+                      >
+                        {deletingId === book.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="mt-2.5 px-0.5">
@@ -521,7 +574,7 @@ export function Bookshelf() {
                   <div className="w-11 aspect-[2/3] rounded-md overflow-hidden shrink-0 border border-[var(--border-subtle)]">
                     {book.cover_path ? (
                       <img
-                        src={`/api/books/${book.id}/cover`}
+                        src={coverUrl(book)}
                         alt={book.title}
                         className="w-full h-full object-cover"
                       />
@@ -545,19 +598,34 @@ export function Bookshelf() {
                       {formatRelativeTime(book.progress_updated_at || book.last_opened_at)}
                     </div>
                   </div>
-                  <button
-                    onClick={(e) => handleDelete(e, book)}
-                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
-                    title="删除书籍"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={(e) => handleOpenEdit(e, book)}
+                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      title="编辑书籍信息"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={(e) => handleDelete(e, book)}
+                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                      title="删除书籍"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </Link>
               );
             })}
           </div>
         )}
       </main>
+
+      <BookEditModal
+        book={editingBook}
+        onClose={() => setEditingBook(null)}
+        onUpdated={handleBookUpdated}
+      />
 
       <SettingsModal
         open={settingsOpen}

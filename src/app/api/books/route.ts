@@ -3,7 +3,14 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { requireAuth } from "@/lib/api-guard";
-import { BOOKS_DIR, COVERS_DIR, insertBook, listBooks } from "@/lib/db";
+import {
+  BOOKS_DIR,
+  COVERS_DIR,
+  computeBufferSha256,
+  findBookByHash,
+  insertBook,
+  listBooks,
+} from "@/lib/db";
 import { parseEpubMetadata } from "@/lib/epub-parser";
 
 export const runtime = "nodejs";
@@ -38,6 +45,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "上传的文件为空" }, { status: 400 });
     }
 
+    const contentHash = computeBufferSha256(buffer);
+    const existing = findBookByHash(contentHash);
+    if (existing) {
+      return NextResponse.json(
+        { book: existing, duplicate: true },
+        { status: 200 }
+      );
+    }
+
     const fallbackTitle = originalName.replace(/\.epub$/i, "");
     const meta = await parseEpubMetadata(buffer, fallbackTitle);
 
@@ -59,12 +75,14 @@ export async function POST(req: NextRequest) {
       author: meta.author,
       description: meta.description,
       language: meta.language,
+      format: "epub",
+      content_hash: contentHash,
       file_path: epubFilename,
       cover_path: coverFilename,
       file_size: buffer.length,
     });
 
-    return NextResponse.json({ book }, { status: 201 });
+    return NextResponse.json({ book, duplicate: false }, { status: 201 });
   } catch (err) {
     console.error("Failed to upload EPUB:", err);
     const message = err instanceof Error ? err.message : "上传解析 EPUB 失败";

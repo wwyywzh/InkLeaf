@@ -1,6 +1,7 @@
 "use client";
 
 import Dexie, { type EntityTable } from "dexie";
+import type { ReadingAnchor } from "./types";
 
 export interface CachedBookFile {
   bookId: string;
@@ -16,6 +17,7 @@ export interface LocalProgressRecord {
   spine_index: number;
   updated_at: number;
   synced: number; // 1 = synced, 0 = pending
+  anchor?: ReadingAnchor | null;
 }
 
 class OfflineReaderDb extends Dexie {
@@ -112,6 +114,7 @@ export async function flushPendingProgress(): Promise<void> {
           chapter_title: item.chapter_title,
           spine_index: item.spine_index,
           updated_at: item.updated_at,
+          anchor: item.anchor ?? undefined,
         }),
       });
       if (res.ok) {

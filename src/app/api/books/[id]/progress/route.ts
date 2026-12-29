@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
+import { sanitizeAnchor } from "@/lib/anchors";
 import { getBookById, getProgress, upsertProgress } from "@/lib/db";
 
 export const runtime = "nodejs";
@@ -29,8 +30,10 @@ export async function PUT(
   }
 
   const body = await req.json().catch(() => null);
-  if (!body || typeof body.cfi !== "string" || !body.cfi.trim()) {
-    return NextResponse.json({ error: "缺少有效的 CFI 定位信息" }, { status: 400 });
+  const anchor = sanitizeAnchor(body?.anchor);
+  const rawCfi = typeof body?.cfi === "string" ? body.cfi.trim() : "";
+  if (!body || (!rawCfi && !anchor)) {
+    return NextResponse.json({ error: "缺少有效的定位信息" }, { status: 400 });
   }
 
   const percentage =
@@ -42,7 +45,7 @@ export async function PUT(
   const spineIndex =
     typeof body.spine_index === "number" && Number.isFinite(body.spine_index)
       ? Math.max(0, Math.floor(body.spine_index))
-      : 0;
+      : anchor?.spineIndex ?? 0;
   const updatedAt =
     typeof body.updated_at === "number" && Number.isFinite(body.updated_at)
       ? body.updated_at
@@ -56,11 +59,12 @@ export async function PUT(
 
   const progress = upsertProgress({
     book_id: id,
-    cfi: body.cfi,
+    cfi: rawCfi || anchor?.cfi || "",
     percentage,
     chapter_title: chapterTitle,
     spine_index: spineIndex,
     updated_at: updatedAt,
+    anchor,
   });
 
   return NextResponse.json({ progress });

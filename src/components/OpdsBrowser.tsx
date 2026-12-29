@@ -55,8 +55,10 @@ export function OpdsBrowser() {
   const [feedError, setFeedError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Import state: entry.id -> bookId (or "loading")
-  const [importMap, setImportMap] = useState<Record<string, string>>({});
+  // Import state: entry.id -> "loading" | { id, duplicate }
+  const [importMap, setImportMap] = useState<
+    Record<string, "loading" | { id: string; duplicate: boolean }>
+  >({});
   const [importError, setImportError] = useState("");
 
   // Local OPDS feed URL copy
@@ -238,7 +240,10 @@ export function OpdsBrowser() {
       if (!res.ok) {
         throw new Error(data.error || "导入失败");
       }
-      setImportMap((prev) => ({ ...prev, [entry.id]: data.book.id }));
+      setImportMap((prev) => ({
+        ...prev,
+        [entry.id]: { id: data.book.id, duplicate: Boolean(data.duplicate) },
+      }));
     } catch (err) {
       setImportMap((prev) => {
         const next = { ...prev };
@@ -693,11 +698,13 @@ export function OpdsBrowser() {
                               {isBook ? (
                                 importStatus && importStatus !== "loading" ? (
                                   <Link
-                                    href={`/read/${importStatus}`}
+                                    href={`/read/${importStatus.id}`}
                                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600/15 text-emerald-700 dark:text-emerald-400 text-xs font-medium hover:bg-emerald-600/25"
                                   >
                                     <Check className="w-3.5 h-3.5" />
-                                    已导入 · 立即阅读
+                                    {importStatus.duplicate
+                                      ? "已在书架 · 继续阅读"
+                                      : "已导入 · 立即阅读"}
                                   </Link>
                                 ) : (
                                   <button

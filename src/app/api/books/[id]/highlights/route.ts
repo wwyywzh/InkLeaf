@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
+import { sanitizeAnchor } from "@/lib/anchors";
 import {
   createHighlight,
   deleteHighlight,
@@ -45,6 +46,7 @@ export async function POST(
   const color: HighlightColor = VALID_COLORS.has(body.color)
     ? body.color
     : "yellow";
+  const anchor = sanitizeAnchor(body.anchor);
 
   const highlight = createHighlight({
     book_id: id,
@@ -54,6 +56,7 @@ export async function POST(
     color,
     chapter_title:
       typeof body.chapter_title === "string" ? body.chapter_title : "",
+    anchor,
   });
 
   return NextResponse.json({ highlight }, { status: 201 });

@@ -6,6 +6,7 @@ import {
   AiMessage,
   AiSettings,
   Book,
+  BookFormat,
   Bookmark,
   DEFAULT_AI_SETTINGS,
   DEFAULT_READER_SETTINGS,
@@ -14,9 +15,11 @@ import {
   HighlightColor,
   OpdsSource,
   ReaderSettings,
+  ReadingAnchor,
   ReadingProgress,
   TtsSettings,
 } from "./types";
+import { parseAnchorJson, sanitizeAnchor, serializeAnchor } from "./anchors";
 
 export const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -129,11 +132,75 @@ export function getDb(): Database.Database {
     );
   `);
 
+  const ensureColumn = (
+    table: string,
+    column: string,
+    definition: string
+  ) => {
+    const cols = db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+
+  ensureColumn("books", "content_hash", "TEXT");
+  ensureColumn("books", "format", "TEXT NOT NULL DEFAULT 'epub'");
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_books_content_hash ON books(content_hash);`
+  );
+  ensureColumn("reading_progress", "anchor_json", "TEXT");
+  ensureColumn("bookmarks", "anchor_json", "TEXT");
+  ensureColumn("highlights", "anchor_json", "TEXT");
+
   global.__epubReaderDb = db;
   return db;
 }
 
 // ─── Books ──────────────────────────────────────────────────────────
+
+export function computeBufferSha256(buffer: Buffer): string {
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+function backfillMissingBookHashes() {
+  const db = getDb();
+  const missing = db
+    .prepare(`SELECT id, file_path FROM books WHERE content_hash IS NULL`)
+    .all() as Array<{ id: string; file_path: string }>;
+  if (missing.length === 0) return;
+
+  const updateStmt = db.prepare(
+    `UPDATE books SET content_hash = ? WHERE id = ?`
+  );
+  for (const row of missing) {
+    try {
+      const absPath = path.join(BOOKS_DIR, path.basename(row.file_path));
+      if (!fs.existsSync(absPath)) continue;
+      const hash = computeBufferSha256(fs.readFileSync(absPath));
+      updateStmt.run(hash, row.id);
+    } catch {
+      // Ignore unreadable legacy files
+    }
+  }
+}
+
+export function findBookByHash(hash: string): Book | null {
+  if (!hash) return null;
+  const db = getDb();
+  const direct = db
+    .prepare(`SELECT id FROM books WHERE content_hash = ? LIMIT 1`)
+    .get(hash) as { id: string } | undefined;
+  if (direct) return getBookById(direct.id);
+
+  // Lazy-backfill legacy rows uploaded before content_hash existed
+  backfillMissingBookHashes();
+  const afterBackfill = db
+    .prepare(`SELECT id FROM books WHERE content_hash = ? LIMIT 1`)
+    .get(hash) as { id: string } | undefined;
+  return afterBackfill ? getBookById(afterBackfill.id) : null;
+}
 
 export function listBooks(): Book[] {
   const db = getDb();
@@ -181,6 +248,8 @@ export function insertBook(book: {
   author: string;
   description: string;
   language: string;
+  format?: BookFormat;
+  content_hash?: string | null;
   file_path: string;
   cover_path: string | null;
   file_size: number;
@@ -189,8 +258,8 @@ export function insertBook(book: {
   const now = Date.now();
   db.prepare(
     `
-    INSERT INTO books (id, title, author, description, language, file_path, cover_path, file_size, created_at, last_opened_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+    INSERT INTO books (id, title, author, description, language, format, content_hash, file_path, cover_path, file_size, created_at, last_opened_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
   `
   ).run(
     book.id,
@@ -198,12 +267,75 @@ export function insertBook(book: {
     book.author,
     book.description,
     book.language,
+    book.format ?? "epub",
+    book.content_hash ?? null,
     book.file_path,
     book.cover_path,
     book.file_size,
     now
   );
   return getBookById(book.id)!;
+}
+
+export function updateBookMetadata(
+  id: string,
+  patch: {
+    title?: string;
+    author?: string;
+    description?: string;
+    language?: string;
+  }
+): Book | null {
+  const db = getDb();
+  const existing = getBookById(id);
+  if (!existing) return null;
+
+  const title =
+    patch.title !== undefined && patch.title.trim()
+      ? patch.title.trim().slice(0, 300)
+      : existing.title;
+  const author =
+    patch.author !== undefined
+      ? (patch.author.trim() || "未知作者").slice(0, 200)
+      : existing.author;
+  const description =
+    patch.description !== undefined
+      ? patch.description.trim().slice(0, 4000)
+      : existing.description;
+  const language =
+    patch.language !== undefined
+      ? patch.language.trim().slice(0, 32)
+      : existing.language;
+
+  db.prepare(
+    `UPDATE books SET title = ?, author = ?, description = ?, language = ? WHERE id = ?`
+  ).run(title, author, description, language, id);
+
+  return getBookById(id);
+}
+
+export function updateBookCover(
+  id: string,
+  coverFilename: string | null
+): Book | null {
+  const db = getDb();
+  const existing = getBookById(id);
+  if (!existing) return null;
+
+  if (existing.cover_path && existing.cover_path !== coverFilename) {
+    try {
+      const oldAbs = path.join(COVERS_DIR, path.basename(existing.cover_path));
+      if (fs.existsSync(oldAbs)) fs.unlinkSync(oldAbs);
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+
+  db.prepare(`UPDATE books SET cover_path = ? WHERE id = ?`).run(
+    coverFilename,
+    id
+  );
+  return getBookById(id);
 }
 
 export function touchBookOpened(id: string) {
@@ -241,12 +373,24 @@ export function deleteBook(id: string): boolean {
 
 // ─── Reading Progress ───────────────────────────────────────────────
 
+type ProgressRow = Omit<ReadingProgress, "anchor"> & {
+  anchor_json?: string | null;
+};
+
+function mapProgressRow(row: ProgressRow): ReadingProgress {
+  const { anchor_json, ...rest } = row;
+  return {
+    ...rest,
+    anchor: parseAnchorJson(anchor_json),
+  };
+}
+
 export function getProgress(bookId: string): ReadingProgress | null {
   const db = getDb();
   const row = db
     .prepare(`SELECT * FROM reading_progress WHERE book_id = ?`)
-    .get(bookId) as ReadingProgress | undefined;
-  return row ?? null;
+    .get(bookId) as ProgressRow | undefined;
+  return row ? mapProgressRow(row) : null;
 }
 
 export function upsertProgress(input: {
@@ -256,19 +400,22 @@ export function upsertProgress(input: {
   chapter_title?: string;
   spine_index?: number;
   updated_at?: number;
+  anchor?: ReadingAnchor | null;
 }): ReadingProgress {
   const db = getDb();
   const now = input.updated_at ?? Date.now();
+  const anchorJson = serializeAnchor(input.anchor);
   db.prepare(
     `
-    INSERT INTO reading_progress (book_id, cfi, percentage, chapter_title, spine_index, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO reading_progress (book_id, cfi, percentage, chapter_title, spine_index, updated_at, anchor_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(book_id) DO UPDATE SET
       cfi = excluded.cfi,
       percentage = excluded.percentage,
       chapter_title = excluded.chapter_title,
       spine_index = excluded.spine_index,
-      updated_at = excluded.updated_at
+      updated_at = excluded.updated_at,
+      anchor_json = COALESCE(excluded.anchor_json, reading_progress.anchor_json)
   `
   ).run(
     input.book_id,
@@ -276,7 +423,8 @@ export function upsertProgress(input: {
     Math.max(0, Math.min(100, input.percentage)),
     input.chapter_title ?? "",
     input.spine_index ?? 0,
-    now
+    now,
+    anchorJson
   );
   db.prepare(`UPDATE books SET last_opened_at = ? WHERE id = ?`).run(
     now,
@@ -287,13 +435,26 @@ export function upsertProgress(input: {
 
 // ─── Bookmarks ──────────────────────────────────────────────────────
 
+type BookmarkRow = Omit<Bookmark, "anchor"> & {
+  anchor_json?: string | null;
+};
+
+function mapBookmarkRow(row: BookmarkRow): Bookmark {
+  const { anchor_json, ...rest } = row;
+  return {
+    ...rest,
+    anchor: parseAnchorJson(anchor_json),
+  };
+}
+
 export function listBookmarks(bookId: string): Bookmark[] {
   const db = getDb();
-  return db
+  const rows = db
     .prepare(
       `SELECT * FROM bookmarks WHERE book_id = ? ORDER BY created_at DESC`
     )
-    .all(bookId) as Bookmark[];
+    .all(bookId) as BookmarkRow[];
+  return rows.map(mapBookmarkRow);
 }
 
 export function createBookmark(input: {
@@ -301,13 +462,24 @@ export function createBookmark(input: {
   cfi: string;
   label: string;
   percentage: number;
+  anchor?: ReadingAnchor | null;
 }): Bookmark {
   const db = getDb();
   const id = crypto.randomUUID();
   const now = Date.now();
+  const cleanAnchor = sanitizeAnchor(input.anchor);
+  const anchorJson = cleanAnchor ? JSON.stringify(cleanAnchor) : null;
   db.prepare(
-    `INSERT INTO bookmarks (id, book_id, cfi, label, percentage, created_at) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(id, input.book_id, input.cfi, input.label, input.percentage, now);
+    `INSERT INTO bookmarks (id, book_id, cfi, label, percentage, created_at, anchor_json) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    input.book_id,
+    input.cfi,
+    input.label,
+    input.percentage,
+    now,
+    anchorJson
+  );
   return {
     id,
     book_id: input.book_id,
@@ -315,6 +487,7 @@ export function createBookmark(input: {
     label: input.label,
     percentage: input.percentage,
     created_at: now,
+    anchor: cleanAnchor,
   };
 }
 
@@ -328,13 +501,26 @@ export function deleteBookmark(id: string, bookId: string): boolean {
 
 // ─── Highlights ─────────────────────────────────────────────────────
 
+type HighlightRow = Omit<Highlight, "anchor"> & {
+  anchor_json?: string | null;
+};
+
+function mapHighlightRow(row: HighlightRow): Highlight {
+  const { anchor_json, ...rest } = row;
+  return {
+    ...rest,
+    anchor: parseAnchorJson(anchor_json),
+  };
+}
+
 export function listHighlights(bookId: string): Highlight[] {
   const db = getDb();
-  return db
+  const rows = db
     .prepare(
       `SELECT * FROM highlights WHERE book_id = ? ORDER BY created_at DESC`
     )
-    .all(bookId) as Highlight[];
+    .all(bookId) as HighlightRow[];
+  return rows.map(mapHighlightRow);
 }
 
 export function createHighlight(input: {
@@ -344,35 +530,40 @@ export function createHighlight(input: {
   note?: string;
   color?: HighlightColor;
   chapter_title?: string;
+  anchor?: ReadingAnchor | null;
 }): Highlight {
   const db = getDb();
   const now = Date.now();
   const color = input.color ?? "yellow";
   const note = input.note ?? "";
   const chapterTitle = input.chapter_title ?? "";
+  const cleanAnchor = sanitizeAnchor(input.anchor);
+  const anchorJson = cleanAnchor ? JSON.stringify(cleanAnchor) : null;
 
   const existing = db
     .prepare(`SELECT * FROM highlights WHERE book_id = ? AND cfi_range = ?`)
-    .get(input.book_id, input.cfi_range) as Highlight | undefined;
+    .get(input.book_id, input.cfi_range) as HighlightRow | undefined;
 
   if (existing) {
     const nextNote = note.length > 0 ? note : existing.note;
+    const nextAnchorJson = anchorJson ?? existing.anchor_json ?? null;
     db.prepare(
-      `UPDATE highlights SET color = ?, note = ?, updated_at = ? WHERE id = ? AND book_id = ?`
-    ).run(color, nextNote, now, existing.id, input.book_id);
-    return {
+      `UPDATE highlights SET color = ?, note = ?, anchor_json = ?, updated_at = ? WHERE id = ? AND book_id = ?`
+    ).run(color, nextNote, nextAnchorJson, now, existing.id, input.book_id);
+    return mapHighlightRow({
       ...existing,
       color,
       note: nextNote,
+      anchor_json: nextAnchorJson,
       updated_at: now,
-    };
+    });
   }
 
   const id = crypto.randomUUID();
   db.prepare(
     `
-    INSERT INTO highlights (id, book_id, cfi_range, text, note, color, chapter_title, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO highlights (id, book_id, cfi_range, text, note, color, chapter_title, created_at, updated_at, anchor_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `
   ).run(
     id,
@@ -383,7 +574,8 @@ export function createHighlight(input: {
     color,
     chapterTitle,
     now,
-    now
+    now,
+    anchorJson
   );
   return {
     id,
@@ -395,6 +587,7 @@ export function createHighlight(input: {
     chapter_title: chapterTitle,
     created_at: now,
     updated_at: now,
+    anchor: cleanAnchor,
   };
 }
 
@@ -406,7 +599,7 @@ export function updateHighlight(
   const db = getDb();
   const existing = db
     .prepare(`SELECT * FROM highlights WHERE id = ? AND book_id = ?`)
-    .get(id, bookId) as Highlight | undefined;
+    .get(id, bookId) as HighlightRow | undefined;
   if (!existing) return null;
 
   const nextNote = patch.note !== undefined ? patch.note : existing.note;
@@ -417,12 +610,12 @@ export function updateHighlight(
     `UPDATE highlights SET note = ?, color = ?, updated_at = ? WHERE id = ? AND book_id = ?`
   ).run(nextNote, nextColor, now, id, bookId);
 
-  return {
+  return mapHighlightRow({
     ...existing,
     note: nextNote,
     color: nextColor,
     updated_at: now,
-  };
+  });
 }
 
 export function deleteHighlight(id: string, bookId: string): boolean {
