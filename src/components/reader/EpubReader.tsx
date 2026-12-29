@@ -676,12 +676,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         const serverProg = metaData.progress;
 
         let startCfi: string | undefined;
-        let startSpineIndex: number | undefined;
         let initialTitle = "";
         if (serverProg && localProg) {
           if (serverProg.updated_at >= localProg.updated_at) {
             startCfi = serverProg.cfi;
-            startSpineIndex = serverProg.spine_index;
             initialTitle = serverProg.chapter_title || "";
             if (
               serverProg.cfi !== localProg.cfi &&
@@ -694,7 +692,6 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             }
           } else {
             startCfi = localProg.cfi;
-            startSpineIndex = localProg.spine_index;
             initialTitle = localProg.chapter_title || "";
             // Push newer local offline progress to server
             pushProgressNow({
@@ -707,11 +704,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           }
         } else if (serverProg) {
           startCfi = serverProg.cfi;
-          startSpineIndex = serverProg.spine_index;
           initialTitle = serverProg.chapter_title || "";
         } else if (localProg) {
           startCfi = localProg.cfi;
-          startSpineIndex = localProg.spine_index;
           initialTitle = localProg.chapter_title || "";
         }
         if (initialTitle) {
@@ -755,18 +750,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         tocRef.current = mappedToc;
         setToc(mappedToc);
 
-        // If the latest progress came from E-Ink mode ("eink:ch:X:p:Y"),
-        // resolve the matching spine section href so epub.js opens the right chapter.
-        let initialTarget = startCfi;
-        if (startCfi?.startsWith("eink:")) {
-          const spineItem =
-            typeof startSpineIndex === "number"
-              ? (book.spine.get(startSpineIndex) as { href?: string } | null)
-              : null;
-          initialTarget = spineItem?.href || undefined;
-        }
-
-        mountRendition(book, initialTarget, loadedSettings);
+        mountRendition(book, startCfi, loadedSettings);
         setLoading(false);
 
         // Generate locations in background for accurate percentage & slider
