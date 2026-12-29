@@ -89,8 +89,8 @@ function resolvePdfSettingsForDevice(
 ): ReaderSettings {
   const layoutOverride: Partial<DeviceLayoutSettings> | undefined =
     profile === "mobile" ? raw.mobileLayout : raw.desktopLayout;
-  const fallbackMargin = profile === "mobile" ? 16 : 48;
-  const fallbackVertical = profile === "mobile" ? 32 : 44;
+  const fallbackMargin = profile === "mobile" ? 12 : 40;
+  const fallbackVertical = profile === "mobile" ? 28 : 36;
   return {
     ...DEFAULT_READER_SETTINGS,
     ...raw,
@@ -715,22 +715,33 @@ export function PdfReader({ bookId }: PdfReaderProps) {
 
   // Compute effective render scale
   const effectiveScale = useMemo(() => {
-    const padX = viewportBox.w < 640 ? 16 : 64;
-    const padY = Math.max(32, (settings.marginVertical ?? 40) * 2 + 24);
+    const sidePad = Math.min(
+      settings.marginHorizontal ?? 40,
+      Math.round(viewportBox.w * 0.38)
+    );
+    const padX = sidePad * 2;
+    const padY = Math.max(8, (settings.marginVertical ?? 36) * 2 + 8);
     const availW = Math.max(240, viewportBox.w - padX);
     const availH = Math.max(260, viewportBox.h - padY);
 
     if (zoomMode === "fit-width") {
       const fitW = availW / Math.max(1, basePageSize.w);
-      return Math.max(0.45, Math.min(2.2, Math.round(fitW * 100) / 100));
+      return Math.max(0.45, Math.min(3.5, Math.round(fitW * 100) / 100));
     }
     if (zoomMode === "fit-page") {
       const fitW = availW / Math.max(1, basePageSize.w);
       const fitH = availH / Math.max(1, basePageSize.h);
-      return Math.max(0.45, Math.min(2.2, Math.round(Math.min(fitW, fitH) * 100) / 100));
+      return Math.max(0.45, Math.min(3.5, Math.round(Math.min(fitW, fitH) * 100) / 100));
     }
-    return Math.max(0.5, Math.min(2.5, customScale));
-  }, [zoomMode, customScale, viewportBox, basePageSize, settings.marginVertical]);
+    return Math.max(0.5, Math.min(3.5, customScale));
+  }, [
+    zoomMode,
+    customScale,
+    viewportBox,
+    basePageSize,
+    settings.marginHorizontal,
+    settings.marginVertical,
+  ]);
   effectiveScaleRef.current = effectiveScale;
 
   const getSectionTitleForPage = useCallback((page: number, total: number): string => {
@@ -1451,7 +1462,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const handleZoomIn = useCallback(() => {
     setZoomMode("custom");
     setCustomScale(
-      Math.min(2.5, Math.round((effectiveScaleRef.current + 0.2) * 100) / 100)
+      Math.min(3.5, Math.round((effectiveScaleRef.current + 0.2) * 100) / 100)
     );
   }, []);
 
@@ -1849,20 +1860,20 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         {!barsVisible &&
           !loading &&
           !error &&
-          (settings.marginVertical ?? 40) >= 24 &&
+          (settings.marginVertical ?? 36) >= 22 &&
           (settings.footerProgressMode || "chapter") !== "hidden" && (
             <div
               style={{
-                height: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-top, 0px))`,
+                height: `calc(${settings.marginVertical ?? 36}px + env(safe-area-inset-top, 0px))`,
                 paddingTop: "env(safe-area-inset-top, 0px)",
               }}
               className="pointer-events-none absolute top-0 inset-x-0 z-20 flex items-center"
             >
               <div
-                className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4 text-[11px] leading-none"
+                className="w-full flex items-center justify-between gap-4 text-[11px] leading-none"
                 style={{
-                  paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
-                  paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+                  paddingLeft: `max(12px, min(${settings.marginHorizontal}px, 38vw))`,
+                  paddingRight: `max(12px, min(${settings.marginHorizontal}px, 38vw))`,
                 }}
               >
                 <button
@@ -1880,7 +1891,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
             </div>
           )}
 
-        {/* Desktop Single-page Prev/Next Buttons (column-relative so pinned sidebar never overlaps) */}
+        {/* Desktop Single-page Prev/Next Buttons (reveal on edge hover so full-width pages stay unobstructed) */}
         {viewMode === "single" && !loading && !error && numPages > 1 && (
           <>
             <button
@@ -1889,7 +1900,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 goToPage(currentPage - 1);
               }}
               disabled={currentPage <= 1}
-              className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-25 hover:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
+              className="hidden sm:flex absolute left-1 top-1/2 -translate-y-1/2 z-20 w-8 h-24 items-center justify-center rounded-lg opacity-0 hover:opacity-85 focus-visible:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
               aria-label="上一页"
             >
               <ChevronLeft className="w-5 h-5" />
@@ -1900,7 +1911,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 goToPage(currentPage + 1);
               }}
               disabled={currentPage >= numPages}
-              className="hidden sm:flex absolute right-2 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-25 hover:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
+              className="hidden sm:flex absolute right-1 top-1/2 -translate-y-1/2 z-20 w-8 h-24 items-center justify-center rounded-lg opacity-0 hover:opacity-85 focus-visible:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
               aria-label="下一页"
             >
               <ChevronRight className="w-5 h-5" />
@@ -1949,8 +1960,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           ref={scrollContainerRef}
           className="relative flex-1 w-full h-full overflow-auto"
           style={{
-            paddingTop: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-top, 0px))`,
-            paddingBottom: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-bottom, 0px))`,
+            paddingTop: `calc(${settings.marginVertical ?? 36}px + env(safe-area-inset-top, 0px))`,
+            paddingBottom: `calc(${settings.marginVertical ?? 36}px + env(safe-area-inset-bottom, 0px))`,
           }}
           onTouchStart={(e) => {
             if (e.touches.length === 1) {
@@ -2039,7 +2050,13 @@ export function PdfReader({ bookId }: PdfReaderProps) {
 
           {/* Rendered PDF Pages */}
           {!loading && !error && pdfDoc && numPages > 0 && (
-            <div className="px-2 sm:px-6 py-3 flex flex-col items-center gap-4 min-h-full">
+            <div
+              className="py-1 flex flex-col items-center gap-4 min-h-full"
+              style={{
+                paddingLeft: `min(${settings.marginHorizontal}px, 38vw)`,
+                paddingRight: `min(${settings.marginHorizontal}px, 38vw)`,
+              }}
+            >
               {viewMode === "single" ? (
                 <PdfPageCanvas
                   key={`single-${currentPage}`}
@@ -2236,19 +2253,20 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           !loading &&
           !error &&
           numPages > 0 &&
+          (settings.marginVertical ?? 36) >= 20 &&
           (settings.footerProgressMode || "chapter") !== "hidden" && (
             <div
               style={{
-                height: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-bottom, 0px))`,
+                height: `calc(${settings.marginVertical ?? 36}px + env(safe-area-inset-bottom, 0px))`,
                 paddingBottom: "env(safe-area-inset-bottom, 0px)",
               }}
               className="pointer-events-none absolute bottom-0 inset-x-0 z-20 flex items-center"
             >
               <div
-                className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4 text-[11px] leading-none"
+                className="w-full flex items-center justify-between gap-4 text-[11px] leading-none"
                 style={{
-                  paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
-                  paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+                  paddingLeft: `max(12px, min(${settings.marginHorizontal}px, 38vw))`,
+                  paddingRight: `max(12px, min(${settings.marginHorizontal}px, 38vw))`,
                 }}
               >
                 <span className="truncate opacity-45">

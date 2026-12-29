@@ -445,9 +445,9 @@ export function SettingsWorkspace({
           fontSize: reader.mobileLayout?.fontSize ?? reader.fontSize ?? 18,
           lineHeight: reader.mobileLayout?.lineHeight ?? reader.lineHeight ?? 1.75,
           marginHorizontal:
-            reader.mobileLayout?.marginHorizontal ?? reader.marginHorizontal ?? 16,
+            reader.mobileLayout?.marginHorizontal ?? reader.marginHorizontal ?? 12,
           marginVertical:
-            reader.mobileLayout?.marginVertical ?? reader.marginVertical ?? 32,
+            reader.mobileLayout?.marginVertical ?? reader.marginVertical ?? 28,
           spread: "none" as const,
         }
       : {
@@ -457,9 +457,9 @@ export function SettingsWorkspace({
           marginHorizontal:
             reader.desktopLayout?.marginHorizontal ??
             reader.marginHorizontal ??
-            48,
+            40,
           marginVertical:
-            reader.desktopLayout?.marginVertical ?? reader.marginVertical ?? 44,
+            reader.desktopLayout?.marginVertical ?? reader.marginVertical ?? 36,
           spread: reader.desktopLayout?.spread ?? reader.spread ?? "auto",
         };
 
@@ -1015,8 +1015,8 @@ export function SettingsWorkspace({
                           />
                         </div>
 
-                        <div>
-                          <div className="flex justify-between text-xs mb-1.5">
+                        <div className="space-y-2">
+                          <div className="flex justify-between text-xs">
                             <span className="text-[var(--text-muted)]">左右页边距</span>
                             <span className="font-medium tabular-nums">
                               {activeLayout.marginHorizontal}px
@@ -1024,10 +1024,13 @@ export function SettingsWorkspace({
                           </div>
                           <input
                             type="range"
-                            min={8}
-                            max={120}
-                            step={4}
-                            value={activeLayout.marginHorizontal}
+                            min={0}
+                            max={layoutDeviceTab === "mobile" ? 80 : 400}
+                            step={layoutDeviceTab === "mobile" ? 2 : 4}
+                            value={Math.min(
+                              activeLayout.marginHorizontal,
+                              layoutDeviceTab === "mobile" ? 80 : 400
+                            )}
                             onChange={(e) =>
                               updateActiveLayout({
                                 marginHorizontal: Number(e.target.value),
@@ -1035,6 +1038,39 @@ export function SettingsWorkspace({
                             }
                             className="w-full accent-[var(--accent)]"
                           />
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {(layoutDeviceTab === "mobile"
+                              ? [
+                                  { label: "满屏", value: 0 },
+                                  { label: "紧凑", value: 8 },
+                                  { label: "标准", value: 16 },
+                                  { label: "宽松", value: 36 },
+                                ]
+                              : [
+                                  { label: "满屏", value: 0 },
+                                  { label: "宽幅", value: 40 },
+                                  { label: "居中", value: 160 },
+                                  { label: "窄栏", value: 280 },
+                                ]
+                            ).map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() =>
+                                  updateActiveLayout({
+                                    marginHorizontal: preset.value,
+                                  })
+                                }
+                                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                                  activeLayout.marginHorizontal === preset.value
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
                         </div>
 
                         <div>
@@ -1042,13 +1078,14 @@ export function SettingsWorkspace({
                             <span className="text-[var(--text-muted)]">页眉页脚宽度</span>
                             <span className="font-medium tabular-nums">
                               {activeLayout.marginVertical}px
+                              {activeLayout.marginVertical < 20 ? "（极简）" : ""}
                             </span>
                           </div>
                           <input
                             type="range"
-                            min={16}
-                            max={96}
-                            step={4}
+                            min={0}
+                            max={120}
+                            step={layoutDeviceTab === "mobile" ? 2 : 4}
                             value={activeLayout.marginVertical}
                             onChange={(e) =>
                               updateActiveLayout({

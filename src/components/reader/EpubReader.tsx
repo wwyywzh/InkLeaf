@@ -196,8 +196,8 @@ function resolveSettingsForDevice(
 ): ReaderSettings {
   const layoutOverride: Partial<DeviceLayoutSettings> | undefined =
     profile === "mobile" ? raw.mobileLayout : raw.desktopLayout;
-  const fallbackMargin = profile === "mobile" ? 16 : 48;
-  const fallbackVertical = profile === "mobile" ? 32 : 44;
+  const fallbackMargin = profile === "mobile" ? 12 : 40;
+  const fallbackVertical = profile === "mobile" ? 28 : 36;
   const fallbackSpread = profile === "mobile" ? "none" : "auto";
   return {
     ...DEFAULT_READER_SETTINGS,
@@ -608,14 +608,26 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         }
       });
 
+      const isScrolled = s.flow === "scrolled";
       const bodyRules: Record<string, string> = {
         background: `${t.bg} !important`,
         color: `${t.fg} !important`,
         "font-size": `${s.fontSize}px${force ? " !important" : ""}`,
-        "padding-top": "12px !important",
-        "padding-bottom": "24px !important",
+        "margin-top": "0 !important",
+        "margin-bottom": "0 !important",
+        "margin-left": "0 !important",
+        "margin-right": "0 !important",
+        "max-width": "none !important",
+        "padding-top": isScrolled ? "8px !important" : "4px !important",
+        "padding-bottom": isScrolled ? "24px !important" : "4px !important",
         "-webkit-font-smoothing": "antialiased",
       };
+
+      if (isScrolled) {
+        // Override epub.js's built-in `padding: 0 ${width/12}px` in scrolled-doc mode
+        bodyRules["padding-left"] = "0px !important";
+        bodyRules["padding-right"] = "0px !important";
+      }
 
       if (force) {
         bodyRules["font-family"] = `${font} !important`;
@@ -627,6 +639,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       const rules: Record<string, Record<string, string>> = {
         html: {
           background: `${t.bg} !important`,
+          "max-width": "none !important",
         },
         body: bodyRules,
         a: {
@@ -644,6 +657,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       };
 
       if (force) {
+        rules["main, article, section"] = {
+          "max-width": "none !important",
+        };
         rules["p, div, span, li, blockquote"] = {
           color: `${t.fg} !important`,
           "font-family": `${font} !important`,
@@ -654,6 +670,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           "margin-bottom": `${paraSpacing}em !important`,
           "text-indent": `${indent}em !important`,
           "text-align": `${align} !important`,
+          "max-width": "none !important",
         };
       } else {
         rules["p"] = {
@@ -1021,15 +1038,23 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       setSelection(null);
 
       const isScrolled = s.flow === "scrolled";
-      const rendition = book.renderTo(viewerRef.current, {
+      const renderOptions: Record<string, unknown> = {
         width: "100%",
         height: "100%",
         flow: isScrolled ? "scrolled-doc" : "paginated",
         spread: isScrolled ? "none" : s.spread,
+        // Override epub.js default gap (width / 12, which wastes 30-160px on each page).
+        // Single-column keeps an 8px gap (4px/side) to avoid WebKit italic glyph bleed;
+        // 2-column spread keeps a crisp 40px center gutter.
+        gap: isScrolled ? 0 : s.spread === "auto" ? 40 : 8,
         // Required so WebKit/iOS Safari fires click/touch/keydown listeners inside the iframe.
         // Untrusted EPUB <script> tags are stripped via book.spine.hooks.content on book load.
         allowScriptedContent: true,
-      });
+      };
+      const rendition = book.renderTo(
+        viewerRef.current,
+        renderOptions as Parameters<BookType["renderTo"]>[1]
+      );
 
       renditionRef.current = rendition;
       applyThemeToRendition(rendition, s);
@@ -2756,20 +2781,20 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         {!barsVisible &&
           !loading &&
           !error &&
-          (settings.marginVertical ?? 40) >= 24 &&
+          (settings.marginVertical ?? 36) >= 22 &&
           (settings.footerProgressMode || "chapter") !== "hidden" && (
             <div
               style={{
-                height: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-top, 0px))`,
+                height: `calc(${settings.marginVertical ?? 36}px + env(safe-area-inset-top, 0px))`,
                 paddingTop: "env(safe-area-inset-top, 0px)",
               }}
               className="pointer-events-none absolute top-0 inset-x-0 z-20 flex items-center"
             >
               <div
-                className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4 text-[11px] leading-none"
+                className="w-full flex items-center justify-between gap-4 text-[11px] leading-none"
                 style={{
-                  paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
-                  paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+                  paddingLeft: `max(12px, min(${settings.marginHorizontal}px, 38vw))`,
+                  paddingRight: `max(12px, min(${settings.marginHorizontal}px, 38vw))`,
                 }}
               >
                 <button
@@ -2791,8 +2816,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         <div
           className="relative flex-1 w-full h-full"
           style={{
-            paddingTop: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-top, 0px))`,
-            paddingBottom: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-bottom, 0px))`,
+            paddingTop: `calc(${settings.marginVertical ?? 36}px + env(safe-area-inset-top, 0px))`,
+            paddingBottom: `calc(${settings.marginVertical ?? 36}px + env(safe-area-inset-bottom, 0px))`,
           }}
           onClick={(e) => {
             const target = e.target as HTMLElement | null;
@@ -2835,19 +2860,19 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             </div>
           )}
 
-          {/* Desktop Left/Right Page Turn Buttons */}
+          {/* Desktop Left/Right Page Turn Buttons (reveal on edge hover so full-width text stays unobstructed) */}
           {settings.flow === "paginated" && !loading && !error && (
             <>
               <button
                 onClick={() => renditionRef.current?.prev()}
-                className="hidden sm:flex absolute left-1.5 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-20 hover:opacity-80 hover:bg-[var(--bg-hover)] transition-all cursor-pointer"
+                className="hidden sm:flex absolute left-1 top-1/2 -translate-y-1/2 z-20 w-8 h-24 items-center justify-center rounded-lg opacity-0 hover:opacity-80 focus-visible:opacity-80 hover:bg-[var(--bg-hover)] transition-all cursor-pointer"
                 aria-label="上一页"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
               <button
                 onClick={() => renditionRef.current?.next()}
-                className="hidden sm:flex absolute right-1.5 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-20 hover:opacity-80 hover:bg-[var(--bg-hover)] transition-all cursor-pointer"
+                className="hidden sm:flex absolute right-1 top-1/2 -translate-y-1/2 z-20 w-8 h-24 items-center justify-center rounded-lg opacity-0 hover:opacity-80 focus-visible:opacity-80 hover:bg-[var(--bg-hover)] transition-all cursor-pointer"
                 aria-label="下一页"
               >
                 <ChevronRight className="w-5 h-5" />
@@ -2856,10 +2881,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           )}
 
           <div
-            className="w-full h-full max-w-5xl mx-auto"
+            className="w-full h-full"
             style={{
-              paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
-              paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+              paddingLeft: `min(${settings.marginHorizontal}px, 38vw)`,
+              paddingRight: `min(${settings.marginHorizontal}px, 38vw)`,
             }}
           >
             <div ref={viewerRef} className="w-full h-full" />
@@ -3078,19 +3103,20 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         {!barsVisible &&
           !loading &&
           !error &&
+          (settings.marginVertical ?? 36) >= 20 &&
           (settings.footerProgressMode || "chapter") !== "hidden" && (
             <div
               style={{
-                height: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-bottom, 0px))`,
+                height: `calc(${settings.marginVertical ?? 36}px + env(safe-area-inset-bottom, 0px))`,
                 paddingBottom: "env(safe-area-inset-bottom, 0px)",
               }}
               className="pointer-events-none absolute bottom-0 inset-x-0 z-20 flex items-center"
             >
               <div
-                className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4 text-[11px] leading-none"
+                className="w-full flex items-center justify-between gap-4 text-[11px] leading-none"
                 style={{
-                  paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
-                  paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+                  paddingLeft: `max(12px, min(${settings.marginHorizontal}px, 38vw))`,
+                  paddingRight: `max(12px, min(${settings.marginHorizontal}px, 38vw))`,
                 }}
               >
                 <span className="truncate opacity-45">

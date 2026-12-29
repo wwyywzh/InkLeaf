@@ -98,8 +98,8 @@ export type FooterProgressMode =
 export interface DeviceLayoutSettings {
   fontSize: number; // 14 - 28
   lineHeight: number; // 1.4 - 2.2
-  marginHorizontal: number; // 8 - 120
-  marginVertical: number; // 16 - 96 (header & footer band width / top-bottom padding)
+  marginHorizontal: number; // 0 - 400 (mobile UI: 0 - 80, desktop UI: 0 - 400)
+  marginVertical: number; // 0 - 120 (header & footer band width / top-bottom padding)
   spread: "auto" | "none"; // 2-column vs 1-column
 }
 
@@ -303,7 +303,7 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   fontSize: 18,
   lineHeight: 1.75,
   marginHorizontal: 40,
-  marginVertical: 40,
+  marginVertical: 36,
   spread: "auto",
   fontWeight: 400,
   paragraphSpacing: 0.75,
@@ -314,15 +314,15 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   mobileLayout: {
     fontSize: 18,
     lineHeight: 1.75,
-    marginHorizontal: 16,
-    marginVertical: 32,
+    marginHorizontal: 12,
+    marginVertical: 28,
     spread: "none",
   },
   desktopLayout: {
     fontSize: 18,
     lineHeight: 1.75,
-    marginHorizontal: 48,
-    marginVertical: 44,
+    marginHorizontal: 40,
+    marginVertical: 36,
     spread: "auto",
   },
 };

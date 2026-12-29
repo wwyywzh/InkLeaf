@@ -540,8 +540,8 @@ export function AppearancePanel({
         </div>
 
         {/* Horizontal Margin */}
-        <div>
-          <div className="flex items-center justify-between text-xs mb-1.5">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs">
             <span className="text-[var(--text-muted)]">左右页边距</span>
             <span className="font-medium tabular-nums">
               {settings.marginHorizontal}px
@@ -549,15 +549,47 @@ export function AppearancePanel({
           </div>
           <input
             type="range"
-            min={8}
-            max={120}
-            step={4}
-            value={settings.marginHorizontal}
+            min={0}
+            max={deviceProfile === "mobile" ? 80 : 400}
+            step={deviceProfile === "mobile" ? 2 : 4}
+            value={Math.min(
+              settings.marginHorizontal,
+              deviceProfile === "mobile" ? 80 : 400
+            )}
             onChange={(e) =>
               onChange({ marginHorizontal: Number(e.target.value) })
             }
             className="w-full accent-[var(--accent)]"
           />
+          <div className="grid grid-cols-4 gap-1.5">
+            {(deviceProfile === "mobile"
+              ? [
+                  { label: "满屏", value: 0 },
+                  { label: "紧凑", value: 8 },
+                  { label: "标准", value: 16 },
+                  { label: "宽松", value: 36 },
+                ]
+              : [
+                  { label: "满屏", value: 0 },
+                  { label: "宽幅", value: 40 },
+                  { label: "居中", value: 160 },
+                  { label: "窄栏", value: 280 },
+                ]
+            ).map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => onChange({ marginHorizontal: preset.value })}
+                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                  settings.marginHorizontal === preset.value
+                    ? segActive
+                    : segIdle
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Header & Footer Width (Vertical Margin) */}
@@ -565,15 +597,16 @@ export function AppearancePanel({
           <div className="flex items-center justify-between text-xs mb-1.5">
             <span className="text-[var(--text-muted)]">页眉页脚宽度</span>
             <span className="font-medium tabular-nums">
-              {settings.marginVertical ?? 40}px
+              {settings.marginVertical ?? 36}px
+              {(settings.marginVertical ?? 36) < 20 ? "（极简）" : ""}
             </span>
           </div>
           <input
             type="range"
-            min={16}
-            max={96}
-            step={4}
-            value={settings.marginVertical ?? 40}
+            min={0}
+            max={120}
+            step={deviceProfile === "mobile" ? 2 : 4}
+            value={settings.marginVertical ?? 36}
             onChange={(e) =>
               onChange({ marginVertical: Number(e.target.value) })
             }

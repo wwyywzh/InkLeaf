@@ -92,10 +92,10 @@ function sanitizeLayoutPatch(raw: unknown) {
   if (fontSize !== undefined) out.fontSize = Math.round(fontSize);
   const lineHeight = clampNum(obj.lineHeight, 1.4, 2.2);
   if (lineHeight !== undefined) out.lineHeight = Math.round(lineHeight * 100) / 100;
-  const marginHorizontal = clampNum(obj.marginHorizontal, 8, 120);
+  const marginHorizontal = clampNum(obj.marginHorizontal, 0, 400);
   if (marginHorizontal !== undefined)
     out.marginHorizontal = Math.round(marginHorizontal);
-  const marginVertical = clampNum(obj.marginVertical, 16, 96);
+  const marginVertical = clampNum(obj.marginVertical, 0, 120);
   if (marginVertical !== undefined)
     out.marginVertical = Math.round(marginVertical);
   if (typeof obj.spread === "string" && VALID_SPREADS.has(obj.spread)) {
