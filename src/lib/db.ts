@@ -51,6 +51,7 @@ export function getDb(): Database.Database {
   const db = new Database(DB_PATH);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
+  db.pragma("busy_timeout = 5000");
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS books (
@@ -164,7 +165,12 @@ export function computeBufferSha256(buffer: Buffer): string {
   return crypto.createHash("sha256").update(buffer).digest("hex");
 }
 
-function backfillMissingBookHashes() {
+let legacyHashesBackfilled = false;
+
+function backfillMissingBookHashesOnce() {
+  if (legacyHashesBackfilled) return;
+  legacyHashesBackfilled = true;
+
   const db = getDb();
   const missing = db
     .prepare(`SELECT id, file_path FROM books WHERE content_hash IS NULL`)
@@ -178,10 +184,21 @@ function backfillMissingBookHashes() {
     try {
       const absPath = path.join(BOOKS_DIR, path.basename(row.file_path));
       if (!fs.existsSync(absPath)) continue;
-      const hash = computeBufferSha256(fs.readFileSync(absPath));
-      updateStmt.run(hash, row.id);
+      // Stream-like chunked hashing avoids holding huge EPUBs in memory simultaneously
+      const hash = crypto.createHash("sha256");
+      const fd = fs.openSync(absPath, "r");
+      try {
+        const chunk = Buffer.allocUnsafe(64 * 1024);
+        let bytesRead = 0;
+        while ((bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+          hash.update(chunk.subarray(0, bytesRead));
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+      updateStmt.run(hash.digest("hex"), row.id);
     } catch {
-      // Ignore unreadable legacy files
+      // Ignore unreadable legacy files; won't re-scan this process
     }
   }
 }
@@ -194,8 +211,8 @@ export function findBookByHash(hash: string): Book | null {
     .get(hash) as { id: string } | undefined;
   if (direct) return getBookById(direct.id);
 
-  // Lazy-backfill legacy rows uploaded before content_hash existed
-  backfillMissingBookHashes();
+  // Lazy-backfill legacy rows uploaded before content_hash existed (once per process)
+  backfillMissingBookHashesOnce();
   const afterBackfill = db
     .prepare(`SELECT id FROM books WHERE content_hash = ? LIMIT 1`)
     .get(hash) as { id: string } | undefined;
@@ -275,6 +292,41 @@ export function insertBook(book: {
     now
   );
   return getBookById(book.id)!;
+}
+
+/**
+ * Atomically checks content_hash and inserts a book inside an IMMEDIATE SQLite
+ * transaction so concurrent uploads of the same EPUB cannot create duplicate rows.
+ */
+export function insertBookOrGetDuplicate(book: {
+  id: string;
+  title: string;
+  author: string;
+  description: string;
+  language: string;
+  format?: BookFormat;
+  content_hash?: string | null;
+  file_path: string;
+  cover_path: string | null;
+  file_size: number;
+}): { book: Book; duplicate: boolean } {
+  const db = getDb();
+  const runTx = db.transaction(() => {
+    if (book.content_hash) {
+      const existingRow = db
+        .prepare(`SELECT id FROM books WHERE content_hash = ? LIMIT 1`)
+        .get(book.content_hash) as { id: string } | undefined;
+      if (existingRow) {
+        const existingBook = getBookById(existingRow.id);
+        if (existingBook) {
+          return { book: existingBook, duplicate: true };
+        }
+      }
+    }
+    const created = insertBook(book);
+    return { book: created, duplicate: false };
+  });
+  return runTx.immediate();
 }
 
 export function updateBookMetadata(
@@ -415,7 +467,11 @@ export function upsertProgress(input: {
       chapter_title = excluded.chapter_title,
       spine_index = excluded.spine_index,
       updated_at = excluded.updated_at,
-      anchor_json = COALESCE(excluded.anchor_json, reading_progress.anchor_json)
+      anchor_json = CASE
+        WHEN excluded.anchor_json IS NOT NULL THEN excluded.anchor_json
+        WHEN excluded.cfi = reading_progress.cfi THEN reading_progress.anchor_json
+        ELSE NULL
+      END
   `
   ).run(
     input.book_id,

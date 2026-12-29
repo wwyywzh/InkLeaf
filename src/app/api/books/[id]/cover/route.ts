@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { requireAuth } from "@/lib/api-guard";
@@ -74,13 +75,20 @@ export async function GET(
     return NextResponse.json({ error: "封面文件不存在" }, { status: 404 });
   }
 
+  const versionParam = req.nextUrl.searchParams.get("v");
+  const isVersioned =
+    Boolean(versionParam) && versionParam === path.basename(book.cover_path);
+  const cacheControl = isVersioned
+    ? "private, max-age=86400, immutable"
+    : "private, no-cache";
+
   const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
   if (req.headers.get("if-none-match") === etag) {
     return new NextResponse(null, {
       status: 304,
       headers: {
         ETag: etag,
-        "Cache-Control": "private, max-age=86400, must-revalidate",
+        "Cache-Control": cacheControl,
       },
     });
   }
@@ -92,7 +100,7 @@ export async function GET(
     headers: {
       "Content-Type": MIME_MAP[ext] || "image/jpeg",
       ETag: etag,
-      "Cache-Control": "private, max-age=86400, must-revalidate",
+      "Cache-Control": cacheControl,
       "X-Content-Type-Options": "nosniff",
     },
   });
@@ -111,6 +119,7 @@ export async function POST(
     return NextResponse.json({ error: "书籍不存在" }, { status: 404 });
   }
 
+  let writtenPath: string | null = null;
   try {
     const formData = await req.formData();
     const file = formData.get("file");
@@ -137,12 +146,21 @@ export async function POST(
     }
 
     await fs.promises.mkdir(COVERS_DIR, { recursive: true });
-    const filename = `${id}-${Date.now()}.${ext}`;
-    await fs.promises.writeFile(path.join(COVERS_DIR, filename), buffer);
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const filename = `${id}-${Date.now()}-${suffix}.${ext}`;
+    writtenPath = path.join(COVERS_DIR, filename);
+    await fs.promises.writeFile(writtenPath, buffer);
 
     const book = updateBookCover(id, filename);
+    if (!book) {
+      await fs.promises.unlink(writtenPath).catch(() => {});
+      return NextResponse.json({ error: "书籍不存在" }, { status: 404 });
+    }
     return NextResponse.json({ book });
   } catch (err) {
+    if (writtenPath) {
+      await fs.promises.unlink(writtenPath).catch(() => {});
+    }
     console.error("Failed to upload cover:", err);
     return NextResponse.json({ error: "封面上传失败" }, { status: 500 });
   }

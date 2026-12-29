@@ -63,6 +63,7 @@ interface EpubReaderProps {
 
 interface NavHistoryEntry {
   cfi: string;
+  anchor?: ReadingAnchor | null;
   label: string;
   percentage: number;
 }
@@ -461,21 +462,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         ...prev.slice(-19),
         {
           cfi,
+          anchor: overrideCfi ? null : currentAnchorRef.current,
           label: chapterTitleRef.current || "上一位置",
           percentage: percentageRef.current,
         },
       ];
     });
   }, []);
-
-  const handleJumpBack = useCallback(() => {
-    const cur = navHistoryRef.current;
-    if (cur.length === 0) return;
-    const last = cur[cur.length - 1];
-    setNavHistory(cur.slice(0, -1));
-    renditionRef.current?.display(last.cfi);
-  }, []);
-  jumpBackRef.current = handleJumpBack;
 
   const scheduleFontReadyReflow = useCallback(
     (doc: Document | undefined, rendition: RenditionType) => {
@@ -718,14 +711,14 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         if (!res.ok) return;
         const data = (await res.json()) as { progress: ReadingProgress | null };
         const remote = data?.progress;
-        if (!remote || !remote.cfi) return;
+        if (!remote || (!remote.cfi && !remote.anchor)) return;
         const isNewer = remote.updated_at > lastLocalProgressAtRef.current + 8000;
         const isDifferent =
-          remote.cfi !== currentCfiRef.current &&
+          (Boolean(remote.cfi) && remote.cfi !== currentCfiRef.current) ||
           Math.abs(remote.percentage - percentageRef.current) >= 0.5;
         if (isNewer && isDifferent) {
           setRemoteSyncPrompt({
-            cfi: remote.cfi,
+            cfi: remote.cfi || remote.anchor?.cfi || "",
             anchor: remote.anchor ?? null,
             percentage: remote.percentage,
             chapter_title: remote.chapter_title || "",
@@ -751,9 +744,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
   /**
    * Multi-tier location restoration:
-   * 1. Primary target (CFI or href)
-   * 2. Anchor chapter (href or spineIndex) + DOM textQuote / blockIndex refinement
-   * 3. Whole-book percentage fallback
+   * 1. Primary target (CFI or href) — if epubcfi resolves to null range inside the
+   *    chapter (epub.js silently jumps to page 1 without throwing), immediately
+   *    refine via DOM textQuote / blockIndex.
+   * 2. Anchor chapter candidates (href, then spineIndex) + DOM textQuote / blockIndex
+   * 3. Whole-book percentage fallback (locations CFI, or spine-ratio before locations load)
    * 4. Book start
    */
   const displayWithAnchorFallback = useCallback(
@@ -764,79 +759,134 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       anchor?: ReadingAnchor | null,
       fallbackPercentage?: number
     ) => {
-      if (target) {
-        try {
-          await rendition.display(target);
-          return;
-        } catch {
-          // CFI or target failed; continue to redundant anchor fallback
-        }
-      }
-
-      // Tier 2: Navigate to chapter by anchor.href or anchor.spineIndex
-      let chapterHref = anchor?.href;
-      if (!chapterHref && typeof anchor?.spineIndex === "number") {
-        const spineItem = book.spine.get(anchor.spineIndex) as
-          | { href?: string }
-          | null;
-        chapterHref = spineItem?.href;
-      }
-
-      if (chapterHref) {
-        try {
-          await rendition.display(chapterHref);
-          // Refine within chapter via textQuote or blockIndex
-          const contents = rendition.getContents() as unknown as Array<{
-            document?: Document;
-            cfiFromRange?: (range: Range) => string;
-            cfiFromNode?: (node: Node) => string;
-          }>;
-          const activeContent = contents?.[0];
-          const found = locateAnchorInDocument(activeContent?.document, anchor);
-          if (found?.range && activeContent?.cfiFromRange) {
+      const refineInRenderedDoc = async (): Promise<boolean> => {
+        if (!anchor) return false;
+        const contents = rendition.getContents() as unknown as Array<{
+          document?: Document;
+          cfiFromRange?: (range: Range) => string;
+          cfiFromNode?: (node: Node) => string;
+        }>;
+        const activeContent = contents?.[0];
+        const found = locateAnchorInDocument(activeContent?.document, anchor);
+        if (found?.range && activeContent?.cfiFromRange) {
+          try {
             const recoveredCfi = activeContent.cfiFromRange(found.range);
             if (recoveredCfi) {
               await rendition.display(recoveredCfi);
+              return true;
+            }
+          } catch {
+            // fall through
+          }
+        }
+        if (found?.element) {
+          if (activeContent?.cfiFromNode) {
+            try {
+              const recoveredCfi = activeContent.cfiFromNode(found.element);
+              if (recoveredCfi) {
+                await rendition.display(recoveredCfi);
+                return true;
+              }
+            } catch {
+              // fall back to scrollIntoView
+            }
+          }
+          found.element.scrollIntoView({ block: "start" });
+          return true;
+        }
+        return false;
+      };
+
+      if (target) {
+        try {
+          await rendition.display(target);
+          // epub.js silently falls back to top-of-chapter when an in-chapter CFI path is stale
+          if (target.startsWith("epubcfi(") && anchor) {
+            let resolvedRange: Range | null = null;
+            try {
+              const getRange = (
+                rendition as unknown as {
+                  getRange?: (cfi: string) => Range | undefined;
+                }
+              ).getRange;
+              resolvedRange = getRange
+                ? getRange.call(rendition, target) ?? null
+                : null;
+            } catch {
+              resolvedRange = null;
+            }
+            if (!resolvedRange) {
+              const refined = await refineInRenderedDoc();
+              if (refined) return;
+            } else {
               return;
             }
+          } else {
+            return;
           }
-          if (found?.element) {
-            if (activeContent?.cfiFromNode) {
-              try {
-                const recoveredCfi = activeContent.cfiFromNode(found.element);
-                if (recoveredCfi) {
-                  await rendition.display(recoveredCfi);
-                  return;
-                }
-              } catch {
-                // fall back to scrollIntoView
-              }
-            }
-            found.element.scrollIntoView({ block: "start" });
-          }
-          return;
         } catch {
-          // continue to percentage fallback
+          // CFI or target threw; continue to redundant anchor fallback
         }
       }
 
-      // Tier 3: Whole-book percentage fallback
+      // Tier 2: Try all unique chapter candidates (anchor.href, then anchor.spineIndex)
+      const chapterCandidates: string[] = [];
+      if (anchor?.href) chapterCandidates.push(anchor.href);
+      if (typeof anchor?.spineIndex === "number") {
+        const spineItem = book.spine.get(anchor.spineIndex) as
+          | { href?: string }
+          | null;
+        if (spineItem?.href && !chapterCandidates.includes(spineItem.href)) {
+          chapterCandidates.push(spineItem.href);
+        }
+      }
+
+      for (const chapterHref of chapterCandidates) {
+        try {
+          await rendition.display(chapterHref);
+          await refineInRenderedDoc();
+          return;
+        } catch {
+          // try next candidate
+        }
+      }
+
+      // Tier 3: Whole-book percentage fallback (locations CFI, or spine-ratio on initial load)
       const pct =
         typeof anchor?.totalProgression === "number"
           ? anchor.totalProgression
           : typeof fallbackPercentage === "number" && fallbackPercentage > 0
           ? fallbackPercentage / 100
           : 0;
-      if (pct > 0 && book.locations && book.locations.length() > 0) {
-        const pctCfi = book.locations.cfiFromPercentage(
-          Math.max(0, Math.min(1, pct))
-        );
-        if (pctCfi) {
-          try {
-            await rendition.display(pctCfi);
-            return;
-          } catch {
-            // continue to default display
+      if (pct > 0) {
+        const clampedPct = Math.max(0, Math.min(1, pct));
+        if (book.locations && book.locations.length() > 0) {
+          const pctCfi = book.locations.cfiFromPercentage(clampedPct);
+          if (pctCfi) {
+            try {
+              await rendition.display(pctCfi);
+              return;
+            } catch {
+              // fall through to spine ratio
+            }
+          }
+        }
+        const spineItems = (
+          book.spine as unknown as { items?: Array<{ href?: string }> }
+        )?.items;
+        if (spineItems?.length) {
+          const idx = Math.min(
+            spineItems.length - 1,
+            Math.floor(clampedPct * spineItems.length)
+          );
+          const href = spineItems[idx]?.href;
+          if (href) {
+            try {
+              await rendition.display(href);
+              return;
+            } catch {
+              // fall through to book start
+            }
           }
         }
       }
@@ -846,6 +896,23 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     },
     []
   );
+
+  const handleJumpBack = useCallback(() => {
+    const cur = navHistoryRef.current;
+    if (cur.length === 0) return;
+    const last = cur[cur.length - 1];
+    setNavHistory(cur.slice(0, -1));
+    if (renditionRef.current && epubBookRef.current) {
+      displayWithAnchorFallback(
+        renditionRef.current,
+        epubBookRef.current,
+        last.cfi,
+        last.anchor,
+        last.percentage
+      ).catch(() => {});
+    }
+  }, [displayWithAnchorFallback]);
+  jumpBackRef.current = handleJumpBack;
 
   const mountRendition = useCallback(
     (
@@ -1515,6 +1582,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                   ...prev.slice(-19),
                   {
                     cfi: localProg.cfi,
+                    anchor: localProg.anchor ?? null,
                     label: localProg.chapter_title || "本地原位置",
                     percentage: localProg.percentage || 0,
                   },
@@ -1792,7 +1860,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       mountRendition(
         epubBookRef.current,
         currentCfiRef.current || undefined,
-        next
+        next,
+        currentAnchorRef.current,
+        percentageRef.current
       );
     } else if (renditionRef.current) {
       applyThemeToRendition(renditionRef.current, next);
@@ -2022,7 +2092,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     fallbackPercentage?: number
   ) {
     pushNavHistory();
-    if (renditionRef.current && epubBookRef.current && anchor) {
+    if (
+      renditionRef.current &&
+      epubBookRef.current &&
+      (anchor || fallbackPercentage !== undefined)
+    ) {
       displayWithAnchorFallback(
         renditionRef.current,
         epubBookRef.current,
@@ -2427,7 +2501,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         </header>
 
         {/* Sync Toast Notice */}
-        {syncNotice && (
+        {syncNotice && !remoteSyncPrompt && (
           <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] text-xs shadow-lg">
             {syncNotice}
           </div>

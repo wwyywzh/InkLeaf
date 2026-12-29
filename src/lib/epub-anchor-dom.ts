@@ -116,20 +116,32 @@ export function buildEpubPositionAnchor(input: {
     blockIndex = extractBlockIndex(doc, input.startRange.startContainer);
 
     // Grab ~80 chars starting at the top of the visible screen as fuzzy text anchor
+    // (handles both Text and Element startContainer boundaries)
     try {
       if (doc?.body) {
+        const boundary = doc.createRange();
+        boundary.setStart(
+          input.startRange.startContainer,
+          input.startRange.startOffset
+        );
+        boundary.collapse(true);
+
         const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-        let started = false;
         let collected = "";
         let node: Node | null;
         while ((node = walker.nextNode()) && collected.length < 140) {
-          if (node === input.startRange.startContainer) {
-            started = true;
-            collected += (node.textContent || "").slice(
-              input.startRange.startOffset
-            );
-          } else if (started) {
-            collected += node.textContent || "";
+          const textNode = node as Text;
+          const val = textNode.nodeValue || "";
+          if (!val) continue;
+          if (textNode === input.startRange.startContainer) {
+            collected += val.slice(input.startRange.startOffset);
+          } else {
+            const cmp = boundary.comparePoint(textNode, val.length);
+            if (cmp <= 0) continue; // entirely before or at boundary
+            const startCmp = boundary.comparePoint(textNode, 0);
+            if (startCmp > 0) {
+              collected += val;
+            }
           }
         }
         const snippet = normalizeWs(collected).slice(0, 80);
@@ -216,10 +228,10 @@ export function locateAnchorInDocument(
       }
       const fullNorm = normChars.join("");
 
-      const needle =
-        fullNorm.indexOf(targetNorm) >= 0
-          ? targetNorm
-          : targetNorm.slice(0, Math.min(40, targetNorm.length));
+      const exactFound = fullNorm.indexOf(targetNorm) >= 0;
+      const needle = exactFound
+        ? targetNorm
+        : targetNorm.slice(0, Math.min(40, targetNorm.length));
 
       let bestIdx = -1;
       let bestScore = -1;
@@ -240,9 +252,12 @@ export function locateAnchorInDocument(
           if (before.includes(prefixTail)) score += 4;
         }
         if (suffixHead) {
+          const afterPos = exactFound
+            ? idx + needle.length
+            : idx + targetNorm.length;
           const after = fullNorm.slice(
-            idx + needle.length,
-            idx + needle.length + suffixHead.length + 4
+            Math.max(idx + needle.length, afterPos - 8),
+            afterPos + suffixHead.length + 12
           );
           if (after.includes(suffixHead)) score += 4;
         }
@@ -253,7 +268,7 @@ export function locateAnchorInDocument(
         from = idx + 1;
       }
 
-      if (bestIdx >= 0 && bestIdx < normToRaw.length) {
+      if (bestIdx >= 0 && bestIdx < normToRaw.length && nodes.length > 0) {
         const rawStart = normToRaw[bestIdx];
         const normEndIdx = Math.min(
           normToRaw.length - 1,
@@ -261,17 +276,31 @@ export function locateAnchorInDocument(
         );
         const rawEnd = normToRaw[normEndIdx] + 1;
 
-        const findNodePos = (rawOffset: number) => {
+        // Half-open [start, end) for range start so boundaries land on next node offset 0
+        const findStartNodePos = (rawOffset: number) => {
           for (const entry of nodes) {
-            if (rawOffset >= entry.start && rawOffset <= entry.end) {
+            if (rawOffset >= entry.start && rawOffset < entry.end) {
               return { node: entry.node, offset: rawOffset - entry.start };
             }
           }
           return null;
         };
 
-        const startPos = findNodePos(rawStart);
-        const endPos = findNodePos(rawEnd);
+        // Half-open (start, end] for range end so boundaries land at prev node end
+        const findEndNodePos = (rawOffset: number) => {
+          if (rawOffset === 0) {
+            return { node: nodes[0].node, offset: 0 };
+          }
+          for (const entry of nodes) {
+            if (rawOffset > entry.start && rawOffset <= entry.end) {
+              return { node: entry.node, offset: rawOffset - entry.start };
+            }
+          }
+          return null;
+        };
+
+        const startPos = findStartNodePos(rawStart);
+        const endPos = findEndNodePos(rawEnd);
         if (startPos && endPos) {
           try {
             const range = doc.createRange();

@@ -227,7 +227,7 @@ export function Bookshelf() {
       onDrop={(e) => {
         e.preventDefault();
         setDragActive(false);
-        if (e.dataTransfer.files?.length) {
+        if (!uploading && e.dataTransfer.files?.length) {
           handleUploadFiles(e.dataTransfer.files);
         }
       }}
@@ -481,83 +481,83 @@ export function Bookshelf() {
             {filteredBooks.map((book) => {
               const pct = Math.min(100, Math.round(book.percentage || 0));
               return (
-                <Link
-                  key={book.id}
-                  href={`/read/${book.id}`}
-                  className="group relative flex flex-col"
-                >
-                  <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-xs group-hover:shadow-md group-hover:-translate-y-0.5 transition-all">
-                    {book.cover_path ? (
-                      <img
-                        src={coverUrl(book)}
-                        alt={book.title}
-                        className="w-full h-full object-cover"
-                        loading="lazy"
-                      />
-                    ) : (
-                      <div
-                        className={`w-full h-full bg-gradient-to-br ${getPaletteForId(
-                          book.id
-                        )} p-4 flex flex-col justify-between text-white`}
-                      >
-                        <div className="w-6 h-0.5 bg-white/35 rounded-full" />
-                        <div>
-                          <h3 className="font-serif text-sm sm:text-base font-semibold leading-snug line-clamp-4">
-                            {book.title}
-                          </h3>
-                          <p className="text-[11px] text-white/70 mt-2 truncate">
-                            {book.author}
-                          </p>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Progress bar at bottom of cover */}
-                    {pct > 0 && (
-                      <div className="absolute bottom-0 inset-x-0 h-1 bg-black/25">
-                        <div
-                          className="h-full bg-white"
-                          style={{ width: `${pct}%` }}
+                <div key={book.id} className="group relative flex flex-col">
+                  <Link href={`/read/${book.id}`} className="flex flex-col">
+                    <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-xs group-hover:shadow-md group-hover:-translate-y-0.5 transition-all">
+                      {book.cover_path ? (
+                        <img
+                          src={coverUrl(book)}
+                          alt={book.title}
+                          className="w-full h-full object-cover"
+                          loading="lazy"
                         />
+                      ) : (
+                        <div
+                          className={`w-full h-full bg-gradient-to-br ${getPaletteForId(
+                            book.id
+                          )} p-4 flex flex-col justify-between text-white`}
+                        >
+                          <div className="w-6 h-0.5 bg-white/35 rounded-full" />
+                          <div>
+                            <h3 className="font-serif text-sm sm:text-base font-semibold leading-snug line-clamp-4">
+                              {book.title}
+                            </h3>
+                            <p className="text-[11px] text-white/70 mt-2 truncate">
+                              {book.author}
+                            </p>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Progress bar at bottom of cover */}
+                      {pct > 0 && (
+                        <div className="absolute bottom-0 inset-x-0 h-1 bg-black/25">
+                          <div
+                            className="h-full bg-white"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-2.5 px-0.5">
+                      <h3 className="text-[13px] font-medium leading-snug line-clamp-2 group-hover:underline underline-offset-4 transition-colors">
+                        {book.title}
+                      </h3>
+                      <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-[var(--text-muted)]">
+                        <span className="truncate">{book.author}</span>
+                        <span className="shrink-0 tabular-nums">
+                          {pct > 0 ? `${pct}%` : formatFileSize(book.file_size)}
+                        </span>
                       </div>
-                    )}
-
-                    {/* Quick actions: Edit & Delete */}
-                    <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 sm:transition-opacity">
-                      <button
-                        onClick={(e) => handleOpenEdit(e, book)}
-                        className="p-1.5 rounded-md bg-black/60 text-white hover:bg-black/85 cursor-pointer"
-                        title="编辑书籍信息"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={(e) => handleDelete(e, book)}
-                        disabled={deletingId === book.id}
-                        className="p-1.5 rounded-md bg-black/60 text-white hover:bg-red-600 cursor-pointer"
-                        title="删除书籍"
-                      >
-                        {deletingId === book.id ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="w-3.5 h-3.5" />
-                        )}
-                      </button>
                     </div>
-                  </div>
+                  </Link>
 
-                  <div className="mt-2.5 px-0.5">
-                    <h3 className="text-[13px] font-medium leading-snug line-clamp-2 group-hover:underline underline-offset-4 transition-colors">
-                      {book.title}
-                    </h3>
-                    <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-[var(--text-muted)]">
-                      <span className="truncate">{book.author}</span>
-                      <span className="shrink-0 tabular-nums">
-                        {pct > 0 ? `${pct}%` : formatFileSize(book.file_size)}
-                      </span>
-                    </div>
+                  {/* Quick actions: Edit & Delete (visible on touchscreens, hover-revealed on desktop) */}
+                  <div className="absolute top-2 right-2 z-10 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 sm:transition-opacity">
+                    <button
+                      type="button"
+                      onClick={(e) => handleOpenEdit(e, book)}
+                      className="p-1.5 rounded-md bg-black/60 text-white hover:bg-black/85 cursor-pointer"
+                      title="编辑书籍信息"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => handleDelete(e, book)}
+                      disabled={deletingId === book.id}
+                      className="p-1.5 rounded-md bg-black/60 text-white hover:bg-red-600 cursor-pointer"
+                      title="删除书籍"
+                    >
+                      {deletingId === book.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                   </div>
-                </Link>
+                </div>
               );
             })}
           </div>
@@ -566,40 +566,45 @@ export function Bookshelf() {
             {filteredBooks.map((book) => {
               const pct = Math.min(100, Math.round(book.percentage || 0));
               return (
-                <Link
+                <div
                   key={book.id}
-                  href={`/read/${book.id}`}
-                  className="flex items-center gap-4 p-3.5 hover:bg-[var(--bg-hover)] transition-colors"
+                  className="flex items-center gap-3 pr-3 hover:bg-[var(--bg-hover)] transition-colors"
                 >
-                  <div className="w-11 aspect-[2/3] rounded-md overflow-hidden shrink-0 border border-[var(--border-subtle)]">
-                    {book.cover_path ? (
-                      <img
-                        src={coverUrl(book)}
-                        alt={book.title}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div
-                        className={`w-full h-full bg-gradient-to-br ${getPaletteForId(
-                          book.id
-                        )}`}
-                      />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <h3 className="text-sm font-medium truncate">{book.title}</h3>
-                    <p className="text-xs text-[var(--text-muted)] truncate mt-0.5">
-                      {book.author} · {formatFileSize(book.file_size)}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0 hidden sm:block">
-                    <div className="text-xs font-medium tabular-nums">{pct}%</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
-                      {formatRelativeTime(book.progress_updated_at || book.last_opened_at)}
+                  <Link
+                    href={`/read/${book.id}`}
+                    className="flex-1 min-w-0 flex items-center gap-4 p-3.5"
+                  >
+                    <div className="w-11 aspect-[2/3] rounded-md overflow-hidden shrink-0 border border-[var(--border-subtle)]">
+                      {book.cover_path ? (
+                        <img
+                          src={coverUrl(book)}
+                          alt={book.title}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div
+                          className={`w-full h-full bg-gradient-to-br ${getPaletteForId(
+                            book.id
+                          )}`}
+                        />
+                      )}
                     </div>
-                  </div>
+                    <div className="flex-1 min-w-0">
+                      <h3 className="text-sm font-medium truncate">{book.title}</h3>
+                      <p className="text-xs text-[var(--text-muted)] truncate mt-0.5">
+                        {book.author} · {formatFileSize(book.file_size)}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0 hidden sm:block">
+                      <div className="text-xs font-medium tabular-nums">{pct}%</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {formatRelativeTime(book.progress_updated_at || book.last_opened_at)}
+                      </div>
+                    </div>
+                  </Link>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
+                      type="button"
                       onClick={(e) => handleOpenEdit(e, book)}
                       className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                       title="编辑书籍信息"
@@ -607,6 +612,7 @@ export function Bookshelf() {
                       <Pencil className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
                       onClick={(e) => handleDelete(e, book)}
                       className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
                       title="删除书籍"
@@ -614,7 +620,7 @@ export function Bookshelf() {
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
-                </Link>
+                </div>
               );
             })}
           </div>

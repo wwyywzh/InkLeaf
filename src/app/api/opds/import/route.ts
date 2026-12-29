@@ -9,7 +9,7 @@ import {
   computeBufferSha256,
   findBookByHash,
   getOpdsSourceById,
-  insertBook,
+  insertBookOrGetDuplicate,
 } from "@/lib/db";
 import { parseEpubMetadata } from "@/lib/epub-parser";
 import { assertHttpUrl, buildScopedOpdsHeaders } from "@/lib/opds";
@@ -46,6 +46,27 @@ export async function POST(req: NextRequest) {
   const source = sourceId ? getOpdsSourceById(sourceId) : null;
   const headers = buildScopedOpdsHeaders(url, source);
 
+  let writtenEpubPath: string | null = null;
+  let writtenCoverPath: string | null = null;
+  const cleanupWrittenFiles = () => {
+    if (writtenEpubPath) {
+      try {
+        if (fs.existsSync(writtenEpubPath)) fs.unlinkSync(writtenEpubPath);
+      } catch {
+        // ignore
+      }
+      writtenEpubPath = null;
+    }
+    if (writtenCoverPath) {
+      try {
+        if (fs.existsSync(writtenCoverPath)) fs.unlinkSync(writtenCoverPath);
+      } catch {
+        // ignore
+      }
+      writtenCoverPath = null;
+    }
+  };
+
   try {
     const upstream = await fetch(url, {
       headers,
@@ -79,16 +100,18 @@ export async function POST(req: NextRequest) {
     const id = crypto.randomUUID();
     const epubFilename = `${id}.epub`;
     fs.mkdirSync(BOOKS_DIR, { recursive: true });
-    fs.writeFileSync(path.join(BOOKS_DIR, epubFilename), buffer);
+    writtenEpubPath = path.join(BOOKS_DIR, epubFilename);
+    fs.writeFileSync(writtenEpubPath, buffer);
 
     let coverFilename: string | null = null;
     if (meta.coverBuffer && meta.coverExt) {
       fs.mkdirSync(COVERS_DIR, { recursive: true });
       coverFilename = `${id}.${meta.coverExt}`;
-      fs.writeFileSync(path.join(COVERS_DIR, coverFilename), meta.coverBuffer);
+      writtenCoverPath = path.join(COVERS_DIR, coverFilename);
+      fs.writeFileSync(writtenCoverPath, meta.coverBuffer);
     }
 
-    const book = insertBook({
+    const { book, duplicate } = insertBookOrGetDuplicate({
       id,
       title: meta.title || fallbackTitle,
       author:
@@ -104,8 +127,14 @@ export async function POST(req: NextRequest) {
       file_size: buffer.length,
     });
 
+    if (duplicate) {
+      cleanupWrittenFiles();
+      return NextResponse.json({ book, duplicate: true }, { status: 200 });
+    }
+
     return NextResponse.json({ book, duplicate: false }, { status: 201 });
   } catch (err) {
+    cleanupWrittenFiles();
     const message = err instanceof Error ? err.message : "从 OPDS 导入失败";
     return NextResponse.json({ error: message }, { status: 500 });
   }

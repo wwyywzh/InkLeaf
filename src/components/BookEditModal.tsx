@@ -30,14 +30,22 @@ export function BookEditModal({
   const [error, setError] = useState("");
   const coverInputRef = useRef<HTMLInputElement>(null);
 
+  const bookId = book?.id ?? null;
+  const bookCoverPath = book?.cover_path ?? null;
+
   useEffect(() => {
     if (!book) return;
     setTitle(book.title || "");
     setAuthor(book.author || "");
     setDescription(book.description || "");
-    setCoverPath(book.cover_path ?? null);
     setError("");
-  }, [book]);
+    // Reset form text fields only when opening a different book so cover updates keep unsaved edits
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookId]);
+
+  useEffect(() => {
+    setCoverPath(bookCoverPath);
+  }, [bookId, bookCoverPath]);
 
   useEffect(() => {
     if (!book) return;
@@ -70,7 +78,7 @@ export function BookEditModal({
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      if (!res.ok || !data.book) {
         setError(data.error || "保存失败");
         return;
       }
@@ -95,7 +103,7 @@ export function BookEditModal({
         body: fd,
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      if (!res.ok || !data.book) {
         setError(data.error || "更换封面失败");
         return;
       }
@@ -118,7 +126,7 @@ export function BookEditModal({
         method: "DELETE",
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
+      if (!res.ok || !data.book) {
         setError(data.error || "移除封面失败");
         return;
       }

@@ -7,11 +7,18 @@ export const runtime = "nodejs";
 
 function safeDownloadBasename(title: string): string {
   const cleaned = title
-    .replace(/[\\/:*?"<>|\r\n\t]/g, "_")
+    .replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g, "_")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 80);
   return cleaned || "book-notes";
+}
+
+function encodeRfc5987Value(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
 }
 
 export async function GET(
@@ -34,7 +41,7 @@ export async function GET(
   const inline = req.nextUrl.searchParams.get("inline") === "1";
   const baseName = `${safeDownloadBasename(book.title)}-笔记.md`;
   const asciiFallback = "book-notes.md";
-  const encoded = encodeURIComponent(baseName);
+  const encoded = encodeRfc5987Value(baseName);
 
   const headers: Record<string, string> = {
     "Content-Type": "text/markdown; charset=utf-8",

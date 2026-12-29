@@ -7,6 +7,10 @@ const COLOR_LABEL: Record<HighlightColor, string> = {
   pink: "绯红",
 };
 
+function sanitizeInline(text: string): string {
+  return text.replace(/[\r\n]+/g, " ").trim();
+}
+
 function formatDate(ts: number): string {
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -35,9 +39,9 @@ export function formatBookNotesMarkdown(input: {
   const { book, highlights, bookmarks } = input;
   const lines: string[] = [];
 
-  lines.push(`# ${book.title}`);
+  lines.push(`# ${sanitizeInline(book.title) || "未命名书籍"}`);
   lines.push("");
-  lines.push(`- **作者**：${book.author || "未知作者"}`);
+  lines.push(`- **作者**：${sanitizeInline(book.author || "未知作者")}`);
   if (typeof book.percentage === "number" && book.percentage > 0) {
     lines.push(`- **阅读进度**：${Math.round(book.percentage)}%`);
   }
@@ -57,23 +61,33 @@ export function formatBookNotesMarkdown(input: {
   }
 
   if (highlights.length > 0) {
-    // Sort highlights in reading order when spineIndex/progression exist, else chronologically
+    // Total strict weak ordering: spineIndex -> blockIndex -> progression/totalProgression -> created_at
     const ordered = [...highlights].sort((a, b) => {
-      const sa = a.anchor?.spineIndex;
-      const sb = b.anchor?.spineIndex;
-      if (sa !== undefined && sb !== undefined && sa !== sb) return sa - sb;
-      const pa = a.anchor?.progression;
-      const pb = b.anchor?.progression;
-      if (pa !== undefined && pb !== undefined && Math.abs(pa - pb) > 0.0001) {
-        return pa - pb;
-      }
+      const sa = a.anchor?.spineIndex ?? Number.MAX_SAFE_INTEGER;
+      const sb = b.anchor?.spineIndex ?? Number.MAX_SAFE_INTEGER;
+      if (sa !== sb) return sa - sb;
+
+      const ba = a.anchor?.blockIndex ?? Number.MAX_SAFE_INTEGER;
+      const bb = b.anchor?.blockIndex ?? Number.MAX_SAFE_INTEGER;
+      if (ba !== bb) return ba - bb;
+
+      const pa =
+        a.anchor?.progression ??
+        a.anchor?.totalProgression ??
+        Number.MAX_SAFE_INTEGER;
+      const pb =
+        b.anchor?.progression ??
+        b.anchor?.totalProgression ??
+        Number.MAX_SAFE_INTEGER;
+      if (pa !== pb) return pa - pb;
+
       return a.created_at - b.created_at;
     });
 
     // Group by chapter title preserving first-seen order
     const groups = new Map<string, Highlight[]>();
     for (const h of ordered) {
-      const key = h.chapter_title?.trim() || "未分章节";
+      const key = sanitizeInline(h.chapter_title || "") || "未分章节";
       const list = groups.get(key) || [];
       list.push(h);
       groups.set(key, list);
@@ -110,9 +124,8 @@ export function formatBookNotesMarkdown(input: {
     lines.push("");
     for (const bm of orderedBookmarks) {
       const pct = Math.round(bm.percentage || 0);
-      lines.push(
-        `- **${bm.label || "书签"}**（${pct}% · ${formatDate(bm.created_at)}）`
-      );
+      const label = sanitizeInline(bm.label || "") || "书签";
+      lines.push(`- **${label}**（${pct}% · ${formatDate(bm.created_at)}）`);
     }
     lines.push("");
   }
