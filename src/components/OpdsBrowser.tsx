@@ -306,8 +306,8 @@ export function OpdsBrowser() {
               <ArrowLeft className="w-5 h-5" />
             </Link>
             <div className="truncate">
-              <h1 className="text-base font-semibold tracking-tight flex items-center gap-1.5">
-                <Rss className="w-4 h-4 text-amber-600" />
+              <h1 className="text-sm sm:text-base font-semibold tracking-tight flex items-center gap-1.5">
+                <Rss className="w-4 h-4 text-[var(--text-ink)]" />
                 OPDS 书库集成
               </h1>
               <p className="text-[11px] text-[var(--text-muted)]">
@@ -318,7 +318,7 @@ export function OpdsBrowser() {
 
           <button
             onClick={() => setShowAddForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-sm font-medium transition-colors cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs sm:text-sm font-medium transition-colors cursor-pointer shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span className="hidden sm:inline">添加书源</span>
@@ -329,10 +329,10 @@ export function OpdsBrowser() {
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
         {/* Local OPDS Server Feed Banner */}
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-xs font-semibold flex items-center gap-1.5">
-              <Globe className="w-3.5 h-3.5 text-amber-600" />
+              <Globe className="w-3.5 h-3.5 text-[var(--text-ink)]" />
               本地书库 OPDS 1.2 服务地址
             </div>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">
@@ -340,12 +340,12 @@ export function OpdsBrowser() {
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <code className="px-3 py-1.5 rounded-lg bg-black/[0.04] dark:bg-white/[0.06] text-xs font-mono truncate max-w-[240px] sm:max-w-xs">
+            <code className="px-3 py-1.5 rounded-lg bg-[var(--accent-soft)] text-xs font-mono truncate max-w-[240px] sm:max-w-xs">
               {localFeedUrl || "/api/opds"}
             </code>
             <button
               onClick={handleCopyFeedUrl}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] text-xs font-medium hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
             >
               {copied ? (
                 <>
@@ -366,14 +366,14 @@ export function OpdsBrowser() {
         {showAddForm && (
           <form
             onSubmit={handleAddSource}
-            className="rounded-2xl border border-amber-600/40 bg-[var(--bg-card)] p-5 space-y-4 shadow-xs"
+            className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-5 space-y-4 shadow-xs"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold">添加外部 OPDS 书源</h2>
               <button
                 type="button"
                 onClick={() => setShowAddForm(false)}
-                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                className="p-1 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -389,7 +389,7 @@ export function OpdsBrowser() {
                     setNewName(p.name);
                     setNewUrl(p.url);
                   }}
-                  className="px-2.5 py-1 rounded-lg text-xs border border-[var(--border-subtle)] hover:border-amber-600/60 hover:text-amber-700 dark:hover:text-amber-400 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg text-xs border border-[var(--border-subtle)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
                 >
                   {p.name}
                 </button>
@@ -407,7 +407,7 @@ export function OpdsBrowser() {
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="例如：我的 Calibre-Web"
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                 />
               </div>
               <div>
@@ -420,7 +420,7 @@ export function OpdsBrowser() {
                   value={newUrl}
                   onChange={(e) => setNewUrl(e.target.value)}
                   placeholder="http://192.168.1.10:8083/opds"
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                 />
               </div>
               <div>
@@ -432,7 +432,7 @@ export function OpdsBrowser() {
                   value={newUser}
                   onChange={(e) => setNewUser(e.target.value)}
                   placeholder="公开书源留空"
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                 />
               </div>
               <div>
@@ -444,7 +444,7 @@ export function OpdsBrowser() {
                   value={newPass}
                   onChange={(e) => setNewPass(e.target.value)}
                   placeholder="公开书源留空"
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                 />
               </div>
             </div>
@@ -455,14 +455,14 @@ export function OpdsBrowser() {
               <button
                 type="button"
                 onClick={() => setShowAddForm(false)}
-                className="px-4 py-2 rounded-xl text-sm text-[var(--text-muted)] cursor-pointer"
+                className="px-4 py-2 rounded-lg text-sm text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={adding}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] text-sm font-medium cursor-pointer"
               >
                 {adding && <Loader2 className="w-4 h-4 animate-spin" />}
                 保存并打开
@@ -485,13 +485,13 @@ export function OpdsBrowser() {
                 加载书源…
               </div>
             ) : sources.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] p-5 text-center space-y-2">
+              <div className="rounded-xl border border-dashed border-[var(--border-strong)] p-5 text-center space-y-2">
                 <p className="text-xs text-[var(--text-muted)]">
                   尚未添加任何 OPDS 书源
                 </p>
                 <button
                   onClick={() => setShowAddForm(true)}
-                  className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                  className="text-xs font-medium text-[var(--text-ink)] hover:underline cursor-pointer"
                 >
                   + 添加第一个书源
                 </button>
@@ -504,10 +504,10 @@ export function OpdsBrowser() {
                     <div
                       key={src.id}
                       onClick={() => handleSelectSource(src)}
-                      className={`group flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border transition-colors cursor-pointer ${
+                      className={`group flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border transition-colors cursor-pointer ${
                         active
-                          ? "border-amber-600 bg-amber-600/10 text-amber-800 dark:text-amber-300"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-amber-600/40"
+                          ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
                       }`}
                     >
                       <div className="min-w-0">
@@ -535,22 +535,22 @@ export function OpdsBrowser() {
           {/* Feed browser */}
           <section className="lg:col-span-9">
             {!activeSource ? (
-              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-12 text-center space-y-2">
-                <Rss className="w-8 h-8 text-amber-600/60 mx-auto" />
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-12 text-center space-y-2">
+                <Rss className="w-7 h-7 text-[var(--text-muted)] mx-auto" />
                 <p className="text-sm font-medium">选择一个 OPDS 书源开始浏览</p>
                 <p className="text-xs text-[var(--text-muted)]">
                   支持 Calibre-Web、Komga、Standard Ebooks、Project Gutenberg 等标准 OPDS 目录。
                 </p>
               </div>
             ) : (
-              <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] overflow-hidden">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] overflow-hidden">
                 {/* Feed toolbar */}
                 <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     {history.length > 0 && (
                       <button
                         onClick={handleGoBack}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                         返回上级
@@ -558,7 +558,7 @@ export function OpdsBrowser() {
                     )}
                     <button
                       onClick={() => handleSelectSource(activeSource)}
-                      className="text-sm font-semibold truncate hover:text-amber-700 dark:hover:text-amber-400 cursor-pointer"
+                      className="text-sm font-semibold truncate hover:underline underline-offset-4 cursor-pointer"
                       title="回到根目录"
                     >
                       {feed?.title || activeSource.name}
@@ -577,13 +577,13 @@ export function OpdsBrowser() {
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
                           placeholder="在书源中搜索…"
-                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-transparent text-xs focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-transparent text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                         />
                       </div>
                       <button
                         type="submit"
                         disabled={loadingFeed || !searchQuery.trim()}
-                        className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                        className="px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-medium cursor-pointer disabled:opacity-50"
                       >
                         搜索
                       </button>
@@ -592,14 +592,14 @@ export function OpdsBrowser() {
                 </div>
 
                 {importError && (
-                  <div className="mx-4 mt-3 px-3 py-2 rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 text-xs">
+                  <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 text-xs">
                     {importError}
                   </div>
                 )}
 
                 {loadingFeed ? (
                   <div className="py-20 flex flex-col items-center justify-center text-[var(--text-muted)]">
-                    <Loader2 className="w-6 h-6 animate-spin mb-2" />
+                    <Loader2 className="w-5 h-5 animate-spin mb-2" />
                     <span className="text-xs">正在加载 OPDS 目录…</span>
                   </div>
                 ) : feedError ? (
@@ -632,10 +632,10 @@ export function OpdsBrowser() {
                                 pushHistory: true,
                               })
                             }
-                            className="w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
+                            className="w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-9 h-9 rounded-xl bg-amber-600/10 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+                              <div className="w-9 h-9 rounded-lg bg-[var(--accent-soft)] text-[var(--text-ink)] flex items-center justify-center shrink-0">
                                 <FolderOpen className="w-4 h-4" />
                               </div>
                               <div className="min-w-0">
@@ -659,7 +659,7 @@ export function OpdsBrowser() {
                           key={entry.id}
                           className="flex items-start gap-3.5 p-4"
                         >
-                          <div className="w-12 sm:w-14 aspect-[2/3] rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-stone-200 dark:bg-stone-800 shrink-0 flex items-center justify-center">
+                          <div className="w-12 sm:w-14 aspect-[2/3] rounded-md overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-muted)] shrink-0 flex items-center justify-center">
                             {entry.coverUrl ? (
                               <img
                                 src={`/api/opds/cover?url=${encodeURIComponent(
@@ -703,7 +703,7 @@ export function OpdsBrowser() {
                                   <button
                                     onClick={() => handleImportEntry(entry)}
                                     disabled={importStatus === "loading"}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-xs font-medium transition-colors cursor-pointer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[var(--accent-contrast)] text-xs font-medium transition-colors cursor-pointer"
                                   >
                                     {importStatus === "loading" ? (
                                       <>

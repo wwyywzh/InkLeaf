@@ -661,10 +661,10 @@ export function TtsPlayerBar({
   const hasNextChapter = Boolean(chapter?.nextHref && chapter.nextSpineIndex !== null);
 
   return (
-    <div className="fixed bottom-14 left-1/2 -translate-x-1/2 z-30 w-[96vw] max-w-2xl rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl overflow-hidden">
+    <div className="fixed bottom-14 left-1/2 -translate-x-1/2 z-30 w-[96vw] max-w-2xl rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl overflow-hidden">
       {/* Quick Voice & Engine Popover */}
       {showControlsPopover && (
-        <div className="p-3.5 border-b border-[var(--border-subtle)] bg-black/[0.02] dark:bg-white/[0.03] space-y-3">
+        <div className="p-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold">听书引擎与音色</span>
             <button
@@ -672,7 +672,7 @@ export function TtsPlayerBar({
                 setShowControlsPopover(false);
                 onOpenSettings();
               }}
-              className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+              className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:underline cursor-pointer"
             >
               <Settings className="w-3 h-3" />
               高级配置
@@ -696,8 +696,8 @@ export function TtsPlayerBar({
                 }}
                 className={`py-1.5 px-2 rounded-lg text-xs border transition-colors cursor-pointer ${
                   provider === eng.id
-                    ? "bg-amber-600/15 border-amber-600 text-amber-700 dark:text-amber-400 font-medium"
-                    : "border-[var(--border-subtle)]"
+                    ? "bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                    : "border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
                 {eng.label}
@@ -712,7 +712,7 @@ export function TtsPlayerBar({
                 setEdgeVoice(e.target.value);
                 persistTtsPatch({ edgeVoice: e.target.value });
               }}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-amber-600"
+              className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
             >
               {EDGE_TTS_VOICES.map((v) => (
                 <option key={v.id} value={v.id}>
@@ -729,7 +729,7 @@ export function TtsPlayerBar({
                 setDeepgramVoice(e.target.value);
                 persistTtsPatch({ deepgramVoice: e.target.value });
               }}
-              className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-amber-600"
+              className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
             >
               {!DEEPGRAM_TTS_VOICES.some((v) => v.id === deepgramVoice) &&
                 deepgramVoice && (
@@ -764,7 +764,7 @@ export function TtsPlayerBar({
       <div className="px-4 pt-2.5 pb-1.5">
         <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] mb-1">
           <span className="inline-flex items-center gap-1 truncate">
-            <Headphones className="w-3 h-3 text-amber-600 shrink-0" />
+            <Headphones className="w-3 h-3 text-[var(--text-ink)] shrink-0" />
             <span className="truncate">{chapter?.title || "准备朗读…"}</span>
           </span>
           <span className="shrink-0 tabular-nums">
@@ -802,10 +802,10 @@ export function TtsPlayerBar({
         <div className="flex items-center gap-1">
           <button
             onClick={() => setShowControlsPopover((v) => !v)}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs border border-[var(--border-subtle)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
             title="切换 TTS 引擎与音色"
           >
-            <Volume2 className="w-3.5 h-3.5 text-amber-600" />
+            <Volume2 className="w-3.5 h-3.5 text-[var(--text-ink)]" />
             <span className="hidden sm:inline">
               {provider === "edge"
                 ? "Edge"
@@ -819,7 +819,7 @@ export function TtsPlayerBar({
 
           <button
             onClick={handleCycleSpeed}
-            className="px-2 py-1 rounded-lg text-xs font-medium tabular-nums border border-[var(--border-subtle)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            className="px-2 py-1 rounded-lg text-xs font-medium tabular-nums border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer"
             title="切换语速"
           >
             {rate.toFixed(2).replace(/\.00$/, "")}x
@@ -829,8 +829,8 @@ export function TtsPlayerBar({
             onClick={handleCycleSleep}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
               sleepMode !== "off"
-                ? "border-amber-600 bg-amber-600/15 text-amber-700 dark:text-amber-400"
-                : "border-[var(--border-subtle)] hover:bg-black/5 dark:hover:bg-white/10"
+                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
+                : "border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]"
             }`}
             title="睡眠定时关闭"
           >
@@ -850,7 +850,7 @@ export function TtsPlayerBar({
           <button
             onClick={handleSkipBack}
             disabled={chunkIndex <= 0 && !hasPrevChapter}
-            className="p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            className="p-2 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
             title={chunkIndex > 0 ? "上一句" : "上一章"}
           >
             <SkipBack className="w-4 h-4" />
@@ -859,7 +859,7 @@ export function TtsPlayerBar({
           <button
             onClick={handleTogglePlay}
             disabled={loadingChapter || (totalChunks === 0 && !hasNextChapter)}
-            className="w-9 h-9 rounded-full bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] flex items-center justify-center shadow-xs transition-colors cursor-pointer"
             title={playing ? "暂停" : "开始听书"}
           >
             {loadingAudio ? (

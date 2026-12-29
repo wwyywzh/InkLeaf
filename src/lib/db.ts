@@ -24,12 +24,14 @@ export const DATA_DIR = process.env.DATA_DIR
 
 export const BOOKS_DIR = path.join(DATA_DIR, "books");
 export const COVERS_DIR = path.join(DATA_DIR, "covers");
+export const FONTS_DIR = path.join(DATA_DIR, "fonts");
 const DB_PATH = path.join(DATA_DIR, "reader.db");
 
 function ensureDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.mkdirSync(BOOKS_DIR, { recursive: true });
   fs.mkdirSync(COVERS_DIR, { recursive: true });
+  fs.mkdirSync(FONTS_DIR, { recursive: true });
 }
 
 declare global {
@@ -538,7 +540,19 @@ export function getReaderSettings(): ReaderSettings {
   const raw = getSettingRaw("reader_settings");
   if (!raw) return DEFAULT_READER_SETTINGS;
   try {
-    return { ...DEFAULT_READER_SETTINGS, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
+    return {
+      ...DEFAULT_READER_SETTINGS,
+      ...parsed,
+      mobileLayout: {
+        ...DEFAULT_READER_SETTINGS.mobileLayout,
+        ...(parsed.mobileLayout || {}),
+      },
+      desktopLayout: {
+        ...DEFAULT_READER_SETTINGS.desktopLayout,
+        ...(parsed.desktopLayout || {}),
+      },
+    };
   } catch {
     return DEFAULT_READER_SETTINGS;
   }
@@ -548,7 +562,18 @@ export function saveReaderSettings(
   patch: Partial<ReaderSettings>
 ): ReaderSettings {
   const current = getReaderSettings();
-  const merged = { ...current, ...patch };
+  const merged: ReaderSettings = {
+    ...current,
+    ...patch,
+    mobileLayout: {
+      ...current.mobileLayout,
+      ...(patch.mobileLayout || {}),
+    },
+    desktopLayout: {
+      ...current.desktopLayout,
+      ...(patch.desktopLayout || {}),
+    },
+  };
   setSettingRaw("reader_settings", JSON.stringify(merged));
   return merged;
 }

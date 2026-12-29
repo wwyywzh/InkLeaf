@@ -280,7 +280,7 @@ export function AiDrawer({
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-subtle)]">
           <div className="flex items-center gap-2 min-w-0">
-            <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+            <Sparkles className="w-4 h-4 text-[var(--text-ink)] shrink-0" />
             <div className="truncate">
               <h3 className="text-sm font-semibold leading-tight">AI 伴读助手</h3>
               <p className="text-[11px] text-[var(--text-muted)] truncate">
@@ -291,7 +291,7 @@ export function AiDrawer({
           <div className="flex items-center gap-1">
             <button
               onClick={onOpenSettings}
-              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
               title="配置 AI 模型"
             >
               <Settings className="w-4 h-4" />
@@ -307,7 +307,7 @@ export function AiDrawer({
             )}
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -319,7 +319,7 @@ export function AiDrawer({
           <button
             disabled={streaming}
             onClick={() => runAiRequest({ mode: "chapter_summary" })}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border border-[var(--border-subtle)] hover:border-amber-600/60 hover:text-amber-700 dark:hover:text-amber-400 shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border border-[var(--border-subtle)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] shrink-0 transition-colors cursor-pointer disabled:opacity-50"
           >
             <BookMarked className="w-3.5 h-3.5" />
             总结本章
@@ -327,7 +327,7 @@ export function AiDrawer({
           <button
             disabled={streaming}
             onClick={() => runAiRequest({ mode: "recap" })}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border border-[var(--border-subtle)] hover:border-amber-600/60 hover:text-amber-700 dark:hover:text-amber-400 shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border border-[var(--border-subtle)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] shrink-0 transition-colors cursor-pointer disabled:opacity-50"
           >
             <History className="w-3.5 h-3.5" />
             前情提要（防剧透）
@@ -343,7 +343,7 @@ export function AiDrawer({
             </div>
           ) : messages.length === 0 ? (
             <div className="py-10 text-center space-y-2">
-              <Sparkles className="w-7 h-7 text-amber-600/60 mx-auto" />
+              <Sparkles className="w-6 h-6 text-[var(--text-muted)] mx-auto" />
               <p className="text-sm font-medium">随时向 AI 提问</p>
               <p className="text-xs text-[var(--text-muted)] leading-relaxed max-w-xs mx-auto">
                 可点击上方「总结本章」或「前情提要」，或在正文中划选文字进行解释、翻译与提炼。
@@ -358,14 +358,14 @@ export function AiDrawer({
                 }`}
               >
                 <div
-                  className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[90%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
                     msg.role === "user"
-                      ? "bg-amber-700 text-white rounded-br-sm"
-                      : "bg-black/[0.04] dark:bg-white/[0.07] rounded-bl-sm"
+                      ? "bg-[var(--accent)] text-[var(--accent-contrast)] rounded-br-sm"
+                      : "bg-[var(--accent-soft)] rounded-bl-sm"
                   }`}
                 >
                   {msg.context_text && msg.role === "user" && (
-                    <div className="text-[11px] opacity-85 border-l-2 border-white/50 pl-2 mb-1.5 line-clamp-2">
+                    <div className="text-[11px] opacity-80 border-l-2 border-current/40 pl-2 mb-1.5 line-clamp-2">
                       {msg.context_text}
                     </div>
                   )}
@@ -381,7 +381,7 @@ export function AiDrawer({
           )}
 
           {error && (
-            <div className="p-3 rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 text-xs space-y-1.5">
+            <div className="p-3 rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 text-xs space-y-1.5">
               <p>{error}</p>
               <button
                 onClick={onOpenSettings}
@@ -399,7 +399,7 @@ export function AiDrawer({
           className="p-3 border-t border-[var(--border-subtle)] space-y-2"
         >
           {quoteText && (
-            <div className="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-500/10 text-xs">
+            <div className="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--accent-soft)] text-xs">
               <span className="line-clamp-2 text-[var(--text-muted)]">
                 引用：「{quoteText}」
               </span>
@@ -424,13 +424,13 @@ export function AiDrawer({
                 }
               }}
               placeholder="针对当前章节提问…"
-              className="flex-1 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40 resize-none max-h-28"
+              className="flex-1 px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)] resize-none max-h-28"
             />
             {streaming ? (
               <button
                 type="button"
                 onClick={handleStopStream}
-                className="p-2.5 rounded-xl bg-stone-700 hover:bg-stone-800 text-white transition-colors cursor-pointer shrink-0"
+                className="p-2.5 rounded-lg bg-zinc-700 hover:bg-zinc-800 text-white transition-colors cursor-pointer shrink-0"
                 aria-label="停止生成"
                 title="停止生成"
               >
@@ -440,7 +440,7 @@ export function AiDrawer({
               <button
                 type="submit"
                 disabled={!input.trim()}
-                className="p-2.5 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white transition-colors cursor-pointer shrink-0"
+                className="p-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] transition-colors cursor-pointer shrink-0"
                 aria-label="发送"
               >
                 <Send className="w-4 h-4" />

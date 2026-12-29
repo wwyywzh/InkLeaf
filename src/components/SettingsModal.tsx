@@ -266,15 +266,15 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-xl">
+      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-2xl">
         <div className="sticky top-0 z-10 flex items-center justify-between px-6 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-card)]">
           <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-amber-600" />
-            <h2 className="text-base font-semibold">系统、AI 与听书设置</h2>
+            <Sparkles className="w-4 h-4 text-[var(--text-ink)]" />
+            <h2 className="text-sm sm:text-base font-semibold">系统、AI 与听书设置</h2>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             aria-label="关闭设置"
           >
             <X className="w-4 h-4" />
@@ -303,7 +303,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                       setBaseUrl(p.baseUrl);
                       setModel(p.model);
                     }}
-                    className="px-2.5 py-1 rounded-lg text-xs border border-[var(--border-subtle)] hover:border-amber-600/60 hover:text-amber-700 dark:hover:text-amber-400 transition-colors cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg text-xs border border-[var(--border-subtle)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                   >
                     {p.label}
                   </button>
@@ -319,7 +319,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
                   placeholder="https://api.openai.com/v1"
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                 />
               </div>
 
@@ -340,7 +340,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                         ? "留空保持原 Key 不变"
                         : "本地 Ollama 可留空"
                     }
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                   />
                   {hasApiKey && (
                     <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
@@ -348,7 +348,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                         type="checkbox"
                         checked={clearApiKey}
                         onChange={(e) => setClearApiKey(e.target.checked)}
-                        className="rounded"
+                        className="rounded accent-[var(--accent)]"
                       />
                       清除已保存的 API Key
                     </label>
@@ -363,7 +363,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
                     placeholder="gpt-4o-mini / deepseek-chat"
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                   />
                 </div>
               </div>
@@ -376,7 +376,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   rows={2}
                   value={systemPrompt}
                   onChange={(e) => setSystemPrompt(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40 resize-none"
+                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)] resize-none"
                 />
               </div>
 
@@ -384,7 +384,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                 type="button"
                 onClick={handleTestAi}
                 disabled={testing}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] text-xs font-medium hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] text-xs font-medium hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
                 {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 测试 AI 连接
@@ -394,7 +394,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
             {/* TTS Audiobook Section */}
             <section className="pt-4 border-t border-[var(--border-subtle)] space-y-3.5">
               <div className="flex items-center gap-1.5">
-                <Headphones className="w-4 h-4 text-amber-600" />
+                <Headphones className="w-4 h-4 text-[var(--text-ink)]" />
                 <h3 className="text-sm font-semibold">听书语音引擎（TTS）</h3>
               </div>
 
@@ -411,10 +411,10 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                     key={item.id}
                     type="button"
                     onClick={() => setTtsProvider(item.id)}
-                    className={`py-2 px-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                    className={`py-2 px-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                       ttsProvider === item.id
-                        ? "bg-amber-600/15 border-amber-600 text-amber-700 dark:text-amber-400"
-                        : "border-[var(--border-subtle)]"
+                        ? "bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-contrast)]"
+                        : "border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
                     {item.label}
@@ -430,7 +430,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   <select
                     value={edgeVoice}
                     onChange={(e) => setEdgeVoice(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                   >
                     {EDGE_TTS_VOICES.map((v) => (
                       <option key={v.id} value={v.id}>
@@ -452,7 +452,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                       value={ttsOpenaiBaseUrl}
                       onChange={(e) => setTtsOpenaiBaseUrl(e.target.value)}
                       placeholder="例如 http://127.0.0.1:8880/v1（Kokoro-FastAPI）"
-                      className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                     />
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -468,7 +468,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                           setClearTtsApiKey(false);
                         }}
                         placeholder="留空复用 AI Key"
-                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                       {hasTtsApiKey && (
                         <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
@@ -476,7 +476,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                             type="checkbox"
                             checked={clearTtsApiKey}
                             onChange={(e) => setClearTtsApiKey(e.target.checked)}
-                            className="rounded"
+                            className="rounded accent-[var(--accent)]"
                           />
                           清除 TTS Key
                         </label>
@@ -491,7 +491,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                         value={ttsOpenaiModel}
                         onChange={(e) => setTtsOpenaiModel(e.target.value)}
                         placeholder="tts-1 / kokoro"
-                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                     </div>
                     <div>
@@ -503,7 +503,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                         value={ttsOpenaiVoice}
                         onChange={(e) => setTtsOpenaiVoice(e.target.value)}
                         placeholder="alloy / zf_xiaoxiao"
-                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                     </div>
                   </div>
@@ -530,7 +530,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                             ? "留空保持原 Key 不变"
                             : "输入 Deepgram API Key"
                         }
-                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                       {hasDeepgramApiKey && (
                         <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
@@ -540,7 +540,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                             onChange={(e) =>
                               setClearDeepgramApiKey(e.target.checked)
                             }
-                            className="rounded"
+                            className="rounded accent-[var(--accent)]"
                           />
                           清除 Deepgram Key
                         </label>
@@ -555,7 +555,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                         value={deepgramBaseUrl}
                         onChange={(e) => setDeepgramBaseUrl(e.target.value)}
                         placeholder="https://api.deepgram.com"
-                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                     </div>
                   </div>
@@ -576,7 +576,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                             setDeepgramVoice(e.target.value);
                           }
                         }}
-                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       >
                         <optgroup label="Aura-2（/v1/speak · 稳定低延迟）">
                           {DEEPGRAM_TTS_VOICES.filter(
@@ -614,7 +614,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                         value={deepgramVoice}
                         onChange={(e) => setDeepgramVoice(e.target.value)}
                         placeholder="aura-2-thalia-en / flux-lijuan-zh"
-                        className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                     </div>
                   </div>
@@ -641,7 +641,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                   step={0.05}
                   value={ttsRate}
                   onChange={(e) => setTtsRate(Number(e.target.value))}
-                  className="w-full accent-amber-600"
+                  className="w-full accent-[var(--accent)]"
                 />
               </div>
             </section>
@@ -672,7 +672,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                         ? "输入新密码以修改（留空不变）"
                         : "未开启密码保护，可在此设置密码"
                     }
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                   />
                   {hasPassword && (
                     <label className="inline-flex items-center gap-2 text-xs text-[var(--text-muted)] cursor-pointer">
@@ -680,7 +680,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
                         type="checkbox"
                         checked={clearPassword}
                         onChange={(e) => setClearPassword(e.target.checked)}
-                        className="rounded"
+                        className="rounded accent-[var(--accent)]"
                       />
                       关闭访问密码保护
                     </label>
@@ -691,7 +691,7 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
 
             {statusMsg && (
               <div
-                className={`flex items-center gap-2 px-3 py-2.5 rounded-xl text-xs ${
+                className={`flex items-center gap-2 px-3 py-2.5 rounded-lg text-xs ${
                   statusMsg.type === "ok"
                     ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                     : "bg-red-500/10 text-red-600 dark:text-red-400"
@@ -710,14 +710,14 @@ export function SettingsModal({ open, onClose }: SettingsModalProps) {
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl text-sm text-[var(--text-muted)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-lg text-sm text-[var(--text-muted)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               >
                 关闭
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white text-sm font-medium transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] text-sm font-medium transition-colors cursor-pointer"
               >
                 {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                 保存设置

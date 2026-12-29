@@ -37,13 +37,13 @@ export function AuthGate({ onUnlocked }: AuthGateProps) {
 
   return (
     <div className="min-h-screen flex items-center justify-center p-6 bg-[var(--bg-paper)]">
-      <div className="w-full max-w-sm rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-8 shadow-sm">
+      <div className="w-full max-w-sm rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-8 shadow-sm">
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-12 h-12 rounded-xl bg-amber-600/10 text-amber-700 dark:text-amber-400 flex items-center justify-center mb-3">
-            <BookOpen className="w-6 h-6" />
+          <div className="w-11 h-11 rounded-xl bg-[var(--accent)] text-[var(--accent-contrast)] flex items-center justify-center mb-3">
+            <BookOpen className="w-5 h-5" />
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">墨笺阅读</h1>
-          <p className="text-sm text-[var(--text-muted)] mt-1">
+          <h1 className="text-lg font-semibold tracking-tight">墨笺阅读</h1>
+          <p className="text-xs text-[var(--text-muted)] mt-1">
             此书库已开启访问密码保护
           </p>
         </div>
@@ -57,7 +57,7 @@ export function AuthGate({ onUnlocked }: AuthGateProps) {
               onChange={(e) => setPassword(e.target.value)}
               placeholder="输入访问密码"
               autoFocus
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
+              className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
             />
           </div>
 
@@ -66,7 +66,7 @@ export function AuthGate({ onUnlocked }: AuthGateProps) {
           <button
             type="submit"
             disabled={loading || !password}
-            className="w-full py-2.5 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white text-sm font-medium transition-colors cursor-pointer"
+            className="w-full py-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] text-sm font-medium transition-colors cursor-pointer"
           >
             {loading ? "验证中…" : "解锁书库"}
           </button>

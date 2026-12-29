@@ -1,13 +1,22 @@
 "use client";
 
+import { useRef, useState } from "react";
 import {
+  AlignJustify,
+  AlignLeft,
   BookOpen,
   Columns2,
+  Loader2,
+  Monitor,
   ScrollText,
+  Smartphone,
   Square,
+  Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
+  CustomFontInfo,
   ReaderFlow,
   ReaderFont,
   ReaderSettings,
@@ -17,40 +26,118 @@ import {
 interface AppearancePanelProps {
   open: boolean;
   settings: ReaderSettings;
+  deviceProfile: "mobile" | "desktop";
+  customFonts: CustomFontInfo[];
+  onFontsChange: (fonts: CustomFontInfo[]) => void;
   onChange: (patch: Partial<ReaderSettings>) => void;
   onClose: () => void;
 }
 
 const THEMES: Array<{ id: ReaderTheme; label: string; bg: string; fg: string }> =
   [
-    { id: "light", label: "日间", bg: "#ffffff", fg: "#1c1917" },
-    { id: "sepia", label: "护眼", bg: "#f4ecd8", fg: "#433422" },
-    { id: "dark", label: "夜间", bg: "#18181b", fg: "#e4e4e7" },
+    { id: "light", label: "素白", bg: "#ffffff", fg: "#18181b" },
+    { id: "sepia", label: "纸韵", bg: "#f4ecd8", fg: "#3f3222" },
+    { id: "dark", label: "墨夜", bg: "#141416", fg: "#e4e4e7" },
   ];
 
-const FONTS: Array<{ id: ReaderFont; label: string }> = [
+const FONTS: Array<{ id: Exclude<ReaderFont, "custom">; label: string }> = [
   { id: "serif", label: "宋体 / 衬线" },
   { id: "sans", label: "黑体 / 无衬线" },
   { id: "system", label: "系统默认" },
 ];
 
+const WEIGHTS: Array<{ value: number; label: string }> = [
+  { value: 300, label: "细" },
+  { value: 400, label: "常" },
+  { value: 500, label: "中" },
+  { value: 600, label: "粗" },
+];
+
 export function AppearancePanel({
   open,
   settings,
+  deviceProfile,
+  customFonts,
+  onFontsChange,
   onChange,
   onClose,
 }: AppearancePanelProps) {
+  const fontInputRef = useRef<HTMLInputElement>(null);
+  const [uploadingFont, setUploadingFont] = useState(false);
+  const [fontError, setFontError] = useState("");
+
   if (!open) return null;
 
+  async function handleUploadFont(file: File) {
+    setUploadingFont(true);
+    setFontError("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/fonts", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) {
+        setFontError(data.error || "上传字体失败");
+        return;
+      }
+      onFontsChange(data.fonts || []);
+      if (data.font?.file) {
+        onChange({ fontFamily: "custom", customFont: data.font.file });
+      }
+    } catch {
+      setFontError("网络异常，字体上传失败");
+    } finally {
+      setUploadingFont(false);
+      if (fontInputRef.current) fontInputRef.current.value = "";
+    }
+  }
+
+  async function handleDeleteFont(file: string) {
+    try {
+      const res = await fetch(`/api/fonts?file=${encodeURIComponent(file)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        onFontsChange(data.fonts || []);
+        if (settings.customFont === file) {
+          onChange({ fontFamily: "serif", customFont: "" });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const segActive =
+    "bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)] font-medium";
+  const segIdle =
+    "border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]";
+
   return (
-    <div className="fixed inset-0 z-40 flex items-end sm:items-start sm:justify-end bg-black/25 sm:bg-transparent">
+    <div className="fixed inset-0 z-40 flex items-end sm:items-start sm:justify-end bg-black/30 sm:bg-transparent">
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 w-full sm:w-80 sm:mt-16 sm:mr-4 rounded-t-2xl sm:rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-xl p-5 space-y-5 safe-bottom">
+      <div className="relative z-10 w-full sm:w-[340px] max-h-[85vh] overflow-y-auto sm:mt-14 sm:mr-4 rounded-t-2xl sm:rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-5 space-y-5 safe-bottom">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold">排版与外观</h3>
+          <div>
+            <h3 className="text-sm font-semibold tracking-tight">排版与外观</h3>
+            <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+              {deviceProfile === "mobile" ? (
+                <>
+                  <Smartphone className="w-3 h-3" />
+                  字号/行距/边距仅对手机端生效
+                </>
+              ) : (
+                <>
+                  <Monitor className="w-3 h-3" />
+                  字号/行距/边距仅对电脑端生效
+                </>
+              )}
+            </p>
+          </div>
           <button
             onClick={onClose}
-            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -65,9 +152,9 @@ export function AppearancePanel({
                 key={t.id}
                 onClick={() => onChange({ theme: t.id })}
                 style={{ backgroundColor: t.bg, color: t.fg }}
-                className={`py-2 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+                className={`py-2 rounded-lg text-xs font-medium border transition-all cursor-pointer ${
                   settings.theme === t.id
-                    ? "ring-2 ring-amber-600 border-amber-600"
+                    ? "ring-2 ring-[var(--accent)] border-transparent"
                     : "border-black/15"
                 }`}
               >
@@ -93,10 +180,8 @@ export function AppearancePanel({
                 <button
                   key={item.id}
                   onClick={() => onChange({ flow: item.id })}
-                  className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                    active
-                      ? "bg-amber-600/15 border-amber-600 text-amber-700 dark:text-amber-400"
-                      : "border-[var(--border-subtle)] hover:bg-black/5 dark:hover:bg-white/5"
+                  className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
+                    active ? segActive : segIdle
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -116,10 +201,8 @@ export function AppearancePanel({
             <div className="grid grid-cols-2 gap-2">
               <button
                 onClick={() => onChange({ spread: "none" })}
-                className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium border cursor-pointer ${
-                  settings.spread === "none"
-                    ? "bg-amber-600/15 border-amber-600 text-amber-700 dark:text-amber-400"
-                    : "border-[var(--border-subtle)]"
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
+                  settings.spread === "none" ? segActive : segIdle
                 }`}
               >
                 <Square className="w-3.5 h-3.5" />
@@ -127,10 +210,8 @@ export function AppearancePanel({
               </button>
               <button
                 onClick={() => onChange({ spread: "auto" })}
-                className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium border cursor-pointer ${
-                  settings.spread === "auto"
-                    ? "bg-amber-600/15 border-amber-600 text-amber-700 dark:text-amber-400"
-                    : "border-[var(--border-subtle)]"
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
+                  settings.spread === "auto" ? segActive : segIdle
                 }`}
               >
                 <Columns2 className="w-3.5 h-3.5" />
@@ -140,38 +221,105 @@ export function AppearancePanel({
           </div>
         )}
 
-        {/* Font family */}
-        <div>
-          <div className="text-xs text-[var(--text-muted)] mb-2">字体</div>
-          <div className="grid grid-cols-3 gap-1.5">
-            {FONTS.map((f) => (
-              <button
-                key={f.id}
-                onClick={() => onChange({ fontFamily: f.id })}
-                className={`py-1.5 px-2 rounded-xl text-xs border transition-colors cursor-pointer ${
-                  settings.fontFamily === f.id
-                    ? "bg-amber-600/15 border-amber-600 text-amber-700 dark:text-amber-400 font-medium"
-                    : "border-[var(--border-subtle)]"
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
+        {/* Font family + Local custom fonts */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-[var(--text-muted)]">字体</span>
+            <button
+              onClick={() => fontInputRef.current?.click()}
+              disabled={uploadingFont}
+              className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer disabled:opacity-50"
+              title="上传本地 .woff2 / .ttf / .otf 字体文件到服务器"
+            >
+              {uploadingFont ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Upload className="w-3 h-3" />
+              )}
+              <span>上传本地字体</span>
+            </button>
+            <input
+              ref={fontInputRef}
+              type="file"
+              accept=".woff2,.woff,.ttf,.otf"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleUploadFont(f);
+              }}
+            />
           </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {FONTS.map((f) => {
+              const active = settings.fontFamily === f.id;
+              return (
+                <button
+                  key={f.id}
+                  onClick={() => onChange({ fontFamily: f.id, customFont: "" })}
+                  className={`py-1.5 px-2 rounded-lg text-xs border transition-colors cursor-pointer ${
+                    active ? segActive : segIdle
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {customFonts.length > 0 && (
+            <div className="space-y-1 pt-1">
+              {customFonts.map((font) => {
+                const active =
+                  settings.fontFamily === "custom" &&
+                  settings.customFont === font.file;
+                return (
+                  <div
+                    key={font.file}
+                    className={`flex items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                      active ? segActive : segIdle
+                    }`}
+                  >
+                    <button
+                      onClick={() =>
+                        onChange({ fontFamily: "custom", customFont: font.file })
+                      }
+                      className="flex-1 text-left truncate cursor-pointer"
+                    >
+                      {font.name}
+                    </button>
+                    <button
+                      onClick={() => handleDeleteFont(font.file)}
+                      className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+                      title="删除字体"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {fontError && (
+            <p className="text-[11px] text-red-500">{fontError}</p>
+          )}
         </div>
 
         {/* Font Size */}
         <div>
           <div className="flex items-center justify-between text-xs mb-1.5">
             <span className="text-[var(--text-muted)]">字号</span>
-            <span className="font-medium tabular-nums">{settings.fontSize}px</span>
+            <span className="font-medium tabular-nums">
+              {settings.fontSize}px
+            </span>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <button
               onClick={() =>
                 onChange({ fontSize: Math.max(14, settings.fontSize - 1) })
               }
-              className="w-8 h-8 rounded-lg border border-[var(--border-subtle)] text-sm font-medium cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+              className="w-8 h-8 rounded-lg border border-[var(--border-subtle)] text-xs font-medium cursor-pointer hover:bg-[var(--bg-hover)]"
             >
               A-
             </button>
@@ -182,16 +330,34 @@ export function AppearancePanel({
               step={1}
               value={settings.fontSize}
               onChange={(e) => onChange({ fontSize: Number(e.target.value) })}
-              className="flex-1 accent-amber-600"
+              className="flex-1 accent-[var(--accent)]"
             />
             <button
               onClick={() =>
                 onChange({ fontSize: Math.min(28, settings.fontSize + 1) })
               }
-              className="w-8 h-8 rounded-lg border border-[var(--border-subtle)] text-sm font-medium cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+              className="w-8 h-8 rounded-lg border border-[var(--border-subtle)] text-xs font-medium cursor-pointer hover:bg-[var(--bg-hover)]"
             >
               A+
             </button>
+          </div>
+        </div>
+
+        {/* Font Weight */}
+        <div>
+          <div className="text-xs text-[var(--text-muted)] mb-1.5">字重</div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {WEIGHTS.map((w) => (
+              <button
+                key={w.value}
+                onClick={() => onChange({ fontWeight: w.value })}
+                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
+                  (settings.fontWeight || 400) === w.value ? segActive : segIdle
+                }`}
+              >
+                {w.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -210,7 +376,28 @@ export function AppearancePanel({
             step={0.05}
             value={settings.lineHeight}
             onChange={(e) => onChange({ lineHeight: Number(e.target.value) })}
-            className="w-full accent-amber-600"
+            className="w-full accent-[var(--accent)]"
+          />
+        </div>
+
+        {/* Paragraph Spacing */}
+        <div>
+          <div className="flex items-center justify-between text-xs mb-1.5">
+            <span className="text-[var(--text-muted)]">段间距</span>
+            <span className="font-medium tabular-nums">
+              {(settings.paragraphSpacing ?? 0.75).toFixed(2)}em
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0.3}
+            max={1.5}
+            step={0.05}
+            value={settings.paragraphSpacing ?? 0.75}
+            onChange={(e) =>
+              onChange({ paragraphSpacing: Number(e.target.value) })
+            }
+            className="w-full accent-[var(--accent)]"
           />
         </div>
 
@@ -231,9 +418,78 @@ export function AppearancePanel({
             onChange={(e) =>
               onChange({ marginHorizontal: Number(e.target.value) })
             }
-            className="w-full accent-amber-600"
+            className="w-full accent-[var(--accent)]"
           />
         </div>
+
+        {/* Alignment & First-line Indent */}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <div className="text-xs text-[var(--text-muted)] mb-1.5">对齐</div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                onClick={() => onChange({ textAlign: "left" })}
+                className={`flex items-center justify-center py-1.5 rounded-lg text-xs border cursor-pointer ${
+                  (settings.textAlign || "left") === "left" ? segActive : segIdle
+                }`}
+                title="左对齐"
+              >
+                <AlignLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => onChange({ textAlign: "justify" })}
+                className={`flex items-center justify-center py-1.5 rounded-lg text-xs border cursor-pointer ${
+                  settings.textAlign === "justify" ? segActive : segIdle
+                }`}
+                title="两端对齐"
+              >
+                <AlignJustify className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs text-[var(--text-muted)] mb-1.5">
+              首行缩进
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                onClick={() => onChange({ textIndent: 0 })}
+                className={`py-1.5 rounded-lg text-xs border cursor-pointer ${
+                  (settings.textIndent ?? 0) === 0 ? segActive : segIdle
+                }`}
+              >
+                无
+              </button>
+              <button
+                onClick={() => onChange({ textIndent: 2 })}
+                className={`py-1.5 rounded-lg text-xs border cursor-pointer ${
+                  settings.textIndent === 2 ? segActive : segIdle
+                }`}
+              >
+                空两格
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Override book styles toggle */}
+        <label className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)] cursor-pointer select-none">
+          <div>
+            <div className="text-xs font-medium">覆盖原书内置排版</div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              关闭后尽量保留出版社原始字体与缩进
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.overrideBookStyles ?? true}
+            onChange={(e) =>
+              onChange({ overrideBookStyles: e.target.checked })
+            }
+            className="w-4 h-4 accent-[var(--accent)] cursor-pointer"
+          />
+        </label>
       </div>
     </div>
   );

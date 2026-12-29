@@ -6,6 +6,8 @@ import {
   Highlighter,
   List,
   Loader2,
+  Pin,
+  PinOff,
   Search,
   Trash2,
   X,
@@ -23,6 +25,8 @@ export type NavTab = "toc" | "bookmarks" | "highlights" | "search";
 
 interface NavigationDrawerProps {
   open: boolean;
+  pinned: boolean;
+  onTogglePin: () => void;
   activeTab: NavTab;
   onTabChange: (tab: NavTab) => void;
   onClose: () => void;
@@ -46,6 +50,8 @@ const HIGHLIGHT_DOT: Record<string, string> = {
 
 export function NavigationDrawer({
   open,
+  pinned,
+  onTogglePin,
   activeTab,
   onTabChange,
   onClose,
@@ -67,6 +73,14 @@ export function NavigationDrawer({
   const [editingNoteText, setEditingNoteText] = useState("");
 
   if (!open) return null;
+
+  function handleJump(target: string) {
+    onNavigate(target);
+    // Keep pinned desktop sidebar open; close overlay drawer on mobile or unpinned mode
+    if (!pinned || (typeof window !== "undefined" && window.innerWidth < 1024)) {
+      onClose();
+    }
+  }
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -118,15 +132,12 @@ export function NavigationDrawer({
       return (
         <div key={`${item.id || item.href}-${idx}`}>
           <button
-            onClick={() => {
-              onNavigate(item.href);
-              onClose();
-            }}
+            onClick={() => handleJump(item.href)}
             style={{ paddingLeft: `${14 + depth * 14}px` }}
-            className={`w-full text-left pr-4 py-2.5 text-sm border-b border-[var(--border-subtle)]/50 transition-colors cursor-pointer ${
+            className={`w-full text-left pr-4 py-2.5 text-[13px] border-b border-[var(--border-subtle)]/60 transition-colors cursor-pointer ${
               isActive
-                ? "text-amber-700 dark:text-amber-400 font-medium bg-amber-600/8"
-                : "hover:bg-black/4 dark:hover:bg-white/5"
+                ? "text-[var(--text-ink)] font-semibold bg-[var(--accent-soft)] border-l-2 border-l-[var(--accent)]"
+                : "text-[var(--text-soft)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-ink)]"
             }`}
           >
             <span className="line-clamp-2">{item.label.trim()}</span>
@@ -139,273 +150,308 @@ export function NavigationDrawer({
     });
   }
 
-  return (
-    <div className="fixed inset-0 z-40 flex">
-      <div
-        className="fixed inset-0 bg-black/40 backdrop-blur-[1px]"
-        onClick={onClose}
-      />
-
-      <aside className="relative z-10 w-[86vw] max-w-sm h-full bg-[var(--bg-card)] text-[var(--text-ink)] border-r border-[var(--border-subtle)] shadow-2xl flex flex-col safe-top safe-bottom">
-        {/* Tabs header */}
-        <div className="flex items-center justify-between px-3 pt-3 pb-2 border-b border-[var(--border-subtle)]">
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { id: "toc", label: "目录", icon: List },
-                {
-                  id: "bookmarks",
-                  label: `书签`,
-                  count: bookmarks.length,
-                  icon: BookmarkIcon,
-                },
-                {
-                  id: "highlights",
-                  label: `笔记`,
-                  count: highlights.length,
-                  icon: Highlighter,
-                },
-                { id: "search", label: "搜索", icon: Search },
-              ] as Array<{
-                id: NavTab;
-                label: string;
-                count?: number;
-                icon: typeof List;
-              }>
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => onTabChange(tab.id)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? "bg-amber-600/15 text-amber-700 dark:text-amber-400"
-                      : "text-[var(--text-muted)] hover:bg-black/5 dark:hover:bg-white/10"
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{tab.label}</span>
-                  {typeof tab.count === "number" && tab.count > 0 && (
-                    <span className="text-[10px] opacity-75">{tab.count}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+  const panelBody = (
+    <aside
+      className={`h-full bg-[var(--bg-card)] text-[var(--text-ink)] border-r border-[var(--border-subtle)] flex flex-col safe-top safe-bottom ${
+        pinned
+          ? "w-[86vw] max-w-sm lg:w-[296px] lg:max-w-[296px] shadow-2xl lg:shadow-none"
+          : "w-[86vw] max-w-sm shadow-2xl"
+      }`}
+    >
+      {/* Tabs header */}
+      <div className="flex items-center justify-between px-3 pt-3 pb-2 border-b border-[var(--border-subtle)]">
+        <div className="flex items-center gap-0.5">
+          {(
+            [
+              { id: "toc", label: "目录", icon: List },
+              {
+                id: "bookmarks",
+                label: "书签",
+                count: bookmarks.length,
+                icon: BookmarkIcon,
+              },
+              {
+                id: "highlights",
+                label: "笔记",
+                count: highlights.length,
+                icon: Highlighter,
+              },
+              { id: "search", label: "搜索", icon: Search },
+            ] as Array<{
+              id: NavTab;
+              label: string;
+              count?: number;
+              icon: typeof List;
+            }>
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => onTabChange(tab.id)}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  active
+                    ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-ink)]"
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+                {typeof tab.count === "number" && tab.count > 0 && (
+                  <span className="text-[10px] opacity-75 tabular-nums">
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-0.5">
+          <button
+            onClick={onTogglePin}
+            className={`hidden lg:inline-flex p-1.5 rounded-lg transition-colors cursor-pointer ${
+              pinned
+                ? "bg-[var(--accent-soft)] text-[var(--text-ink)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-ink)]"
+            }`}
+            title={pinned ? "取消固定侧边栏" : "固定侧边栏到左侧"}
+          >
+            {pinned ? (
+              <PinOff className="w-3.5 h-3.5" />
+            ) : (
+              <Pin className="w-3.5 h-3.5" />
+            )}
+          </button>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            title="关闭"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+      </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto">
-          {activeTab === "toc" && (
-            <div>
-              {toc.length === 0 ? (
-                <p className="p-8 text-center text-sm text-[var(--text-muted)]">
-                  此书未包含目录信息
-                </p>
-              ) : (
-                renderTocItems(toc)
-              )}
-            </div>
-          )}
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto">
+        {activeTab === "toc" && (
+          <div>
+            {toc.length === 0 ? (
+              <p className="p-8 text-center text-sm text-[var(--text-muted)]">
+                此书未包含目录信息
+              </p>
+            ) : (
+              renderTocItems(toc)
+            )}
+          </div>
+        )}
 
-          {activeTab === "bookmarks" && (
-            <div className="divide-y divide-[var(--border-subtle)]/60">
-              {bookmarks.length === 0 ? (
-                <p className="p-8 text-center text-sm text-[var(--text-muted)]">
-                  暂无书签，点击顶部书签图标即可添加。
-                </p>
-              ) : (
-                bookmarks.map((bm) => (
-                  <div
-                    key={bm.id}
-                    className="flex items-start justify-between gap-2 px-4 py-3 hover:bg-black/3 dark:hover:bg-white/5"
+        {activeTab === "bookmarks" && (
+          <div className="divide-y divide-[var(--border-subtle)]/60">
+            {bookmarks.length === 0 ? (
+              <p className="p-8 text-center text-sm text-[var(--text-muted)]">
+                暂无书签，点击顶部书签图标或按 B 键即可添加。
+              </p>
+            ) : (
+              bookmarks.map((bm) => (
+                <div
+                  key={bm.id}
+                  className="flex items-start justify-between gap-2 px-4 py-3 hover:bg-[var(--bg-hover)]"
+                >
+                  <button
+                    onClick={() => handleJump(bm.cfi)}
+                    className="flex-1 text-left cursor-pointer"
                   >
+                    <div className="text-[13px] font-medium line-clamp-2">
+                      {bm.label}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] mt-1 tabular-nums">
+                      {Math.round(bm.percentage)}% ·{" "}
+                      {new Date(bm.created_at).toLocaleString("zh-CN", {
+                        month: "numeric",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </div>
+                  </button>
+                  <button
+                    onClick={() => onDeleteBookmark(bm.id)}
+                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                    title="删除书签"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {activeTab === "highlights" && (
+          <div className="divide-y divide-[var(--border-subtle)]/60">
+            {highlights.length === 0 ? (
+              <p className="p-8 text-center text-sm text-[var(--text-muted)]">
+                暂无划线与笔记，在正文中选中文字即可高亮或添加批注。
+              </p>
+            ) : (
+              highlights.map((hl) => (
+                <div key={hl.id} className="p-4 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
                     <button
-                      onClick={() => {
-                        onNavigate(bm.cfi);
-                        onClose();
-                      }}
+                      onClick={() => handleJump(hl.cfi_range)}
                       className="flex-1 text-left cursor-pointer"
                     >
-                      <div className="text-sm font-medium line-clamp-2">
-                        {bm.label}
+                      <div className="flex items-center gap-1.5 mb-1">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full ${
+                            HIGHLIGHT_DOT[hl.color] || "bg-amber-300"
+                          }`}
+                        />
+                        <span className="text-[11px] text-[var(--text-muted)] truncate">
+                          {hl.chapter_title || "正文摘录"}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)] mt-1">
-                        {Math.round(bm.percentage)}% ·{" "}
-                        {new Date(bm.created_at).toLocaleString("zh-CN", {
-                          month: "numeric",
-                          day: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </div>
+                      <blockquote className="text-xs leading-relaxed border-l-2 border-[var(--border-strong)] pl-2.5 line-clamp-4">
+                        {hl.text}
+                      </blockquote>
                     </button>
                     <button
-                      onClick={() => onDeleteBookmark(bm.id)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
-                      title="删除书签"
+                      onClick={() => onDeleteHighlight(hl.id)}
+                      className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                      title="删除划线"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                ))
-              )}
-            </div>
-          )}
 
-          {activeTab === "highlights" && (
-            <div className="divide-y divide-[var(--border-subtle)]/60">
-              {highlights.length === 0 ? (
-                <p className="p-8 text-center text-sm text-[var(--text-muted)]">
-                  暂无划线与笔记，在正文中选中文字即可高亮或添加批注。
-                </p>
-              ) : (
-                highlights.map((hl) => (
-                  <div key={hl.id} className="p-4 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <button
-                        onClick={() => {
-                          onNavigate(hl.cfi_range);
-                          onClose();
-                        }}
-                        className="flex-1 text-left cursor-pointer"
-                      >
-                        <div className="flex items-center gap-1.5 mb-1">
-                          <span
-                            className={`w-2.5 h-2.5 rounded-full ${
-                              HIGHLIGHT_DOT[hl.color] || "bg-amber-300"
-                            }`}
-                          />
-                          <span className="text-[11px] text-[var(--text-muted)] truncate">
-                            {hl.chapter_title || "正文摘录"}
-                          </span>
-                        </div>
-                        <blockquote className="text-xs leading-relaxed border-l-2 border-amber-500/60 pl-2.5 line-clamp-4">
-                          {hl.text}
-                        </blockquote>
-                      </button>
-                      <button
-                        onClick={() => onDeleteHighlight(hl.id)}
-                        className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
-                        title="删除划线"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    {editingNoteId === hl.id ? (
-                      <div className="space-y-1.5">
-                        <textarea
-                          rows={2}
-                          value={editingNoteText}
-                          onChange={(e) => setEditingNoteText(e.target.value)}
-                          placeholder="输入你的想法或批注…"
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-transparent text-xs focus:outline-none focus:ring-1 focus:ring-amber-600"
-                        />
-                        <div className="flex justify-end gap-1.5">
-                          <button
-                            onClick={() => setEditingNoteId(null)}
-                            className="px-2 py-1 text-[11px] text-[var(--text-muted)] cursor-pointer"
-                          >
-                            取消
-                          </button>
-                          <button
-                            onClick={() => {
-                              onUpdateHighlightNote(hl.id, editingNoteText);
-                              setEditingNoteId(null);
-                            }}
-                            className="px-2.5 py-1 rounded-md bg-amber-700 text-white text-[11px] cursor-pointer"
-                          >
-                            保存
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex items-center justify-between gap-2">
-                        {hl.note ? (
-                          <p className="text-xs text-[var(--text-muted)] bg-black/[0.03] dark:bg-white/[0.05] px-2.5 py-1.5 rounded-lg flex-1">
-                            {hl.note}
-                          </p>
-                        ) : (
-                          <span />
-                        )}
+                  {editingNoteId === hl.id ? (
+                    <div className="space-y-1.5">
+                      <textarea
+                        rows={2}
+                        value={editingNoteText}
+                        onChange={(e) => setEditingNoteText(e.target.value)}
+                        placeholder="输入你的想法或批注…"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-transparent text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          onClick={() => setEditingNoteId(null)}
+                          className="px-2 py-1 text-[11px] text-[var(--text-muted)] cursor-pointer"
+                        >
+                          取消
+                        </button>
                         <button
                           onClick={() => {
-                            setEditingNoteId(hl.id);
-                            setEditingNoteText(hl.note || "");
+                            onUpdateHighlightNote(hl.id, editingNoteText);
+                            setEditingNoteId(null);
                           }}
-                          className="text-[11px] text-amber-700 dark:text-amber-400 hover:underline shrink-0 cursor-pointer"
+                          className="px-2.5 py-1 rounded-md bg-[var(--accent)] text-[var(--accent-contrast)] text-[11px] cursor-pointer"
                         >
-                          {hl.note ? "编辑笔记" : "+ 写笔记"}
+                          保存
                         </button>
                       </div>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {activeTab === "search" && (
-            <div className="p-4 space-y-4">
-              <form onSubmit={handleSearch} className="flex gap-2">
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="全书关键词搜索…"
-                  className="flex-1 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/40"
-                />
-                <button
-                  type="submit"
-                  disabled={searching || !searchQuery.trim()}
-                  className="px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
-                >
-                  {searching ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    "搜索"
-                  )}
-                </button>
-              </form>
-
-              {hasSearched && !searching && searchResults.length === 0 && (
-                <p className="text-center text-xs text-[var(--text-muted)] py-8">
-                  未找到包含「{searchQuery}」的内容
-                </p>
-              )}
-
-              <div className="space-y-2">
-                {searchResults.map((match, idx) => (
-                  <button
-                    key={`${match.href}-${idx}`}
-                    onClick={() => {
-                      onNavigate(match.href);
-                      onClose();
-                    }}
-                    className="w-full text-left p-3 rounded-xl border border-[var(--border-subtle)] hover:border-amber-600/50 transition-colors cursor-pointer"
-                  >
-                    <div className="text-[11px] font-medium text-amber-700 dark:text-amber-400 mb-1">
-                      {match.chapterTitle}
                     </div>
-                    <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                      {match.excerpt}
-                    </p>
-                  </button>
-                ))}
-              </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2">
+                      {hl.note ? (
+                        <p className="text-xs text-[var(--text-soft)] bg-[var(--accent-soft)] px-2.5 py-1.5 rounded-lg flex-1">
+                          {hl.note}
+                        </p>
+                      ) : (
+                        <span />
+                      )}
+                      <button
+                        onClick={() => {
+                          setEditingNoteId(hl.id);
+                          setEditingNoteText(hl.note || "");
+                        }}
+                        className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:underline shrink-0 cursor-pointer"
+                      >
+                        {hl.note ? "编辑笔记" : "+ 写笔记"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {activeTab === "search" && (
+          <div className="p-4 space-y-4">
+            <form onSubmit={handleSearch} className="flex gap-2">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="全书关键词搜索…"
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              />
+              <button
+                type="submit"
+                disabled={searching || !searchQuery.trim()}
+                className="px-3 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] text-xs font-medium cursor-pointer shrink-0"
+              >
+                {searching ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  "搜索"
+                )}
+              </button>
+            </form>
+
+            {hasSearched && !searching && searchResults.length === 0 && (
+              <p className="text-center text-xs text-[var(--text-muted)] py-8">
+                未找到包含「{searchQuery}」的内容
+              </p>
+            )}
+
+            <div className="space-y-2">
+              {searchResults.map((match, idx) => (
+                <button
+                  key={`${match.href}-${idx}`}
+                  onClick={() => handleJump(match.href)}
+                  className="w-full text-left p-3 rounded-lg border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                >
+                  <div className="text-[11px] font-semibold text-[var(--text-ink)] mb-1">
+                    {match.chapterTitle}
+                  </div>
+                  <p className="text-xs leading-relaxed text-[var(--text-muted)]">
+                    {match.excerpt}
+                  </p>
+                </button>
+              ))}
             </div>
-          )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+
+  // When pinned on desktop (lg+), render inline without scrim; on mobile (<lg), render as overlay drawer
+  if (pinned) {
+    return (
+      <>
+        <div
+          className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px] lg:hidden"
+          onClick={onClose}
+        />
+        <div className="fixed inset-y-0 left-0 z-40 lg:static lg:z-20 lg:h-full shrink-0">
+          {panelBody}
         </div>
-      </aside>
+      </>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-40 flex">
+      <div
+        className="fixed inset-0 bg-black/35 backdrop-blur-[1px]"
+        onClick={onClose}
+      />
+      <div className="relative z-10 h-full">{panelBody}</div>
     </div>
   );
 }

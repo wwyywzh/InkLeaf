@@ -14,10 +14,14 @@ import {
   Headphones,
   List,
   Loader2,
+  NotebookPen,
   Search,
   Sparkles,
   Type,
+  Undo2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type BookType from "epubjs/types/book";
 import type RenditionType from "epubjs/types/rendition";
@@ -25,7 +29,9 @@ import type { NavItem } from "epubjs/types/navigation";
 import {
   Book,
   Bookmark,
+  CustomFontInfo,
   DEFAULT_READER_SETTINGS,
+  DeviceLayoutSettings,
   Highlight,
   HighlightColor,
   ReaderSettings,
@@ -48,37 +54,52 @@ interface EpubReaderProps {
   bookId: string;
 }
 
+interface NavHistoryEntry {
+  cfi: string;
+  label: string;
+  percentage: number;
+}
+
+interface FootnotePreview {
+  title: string;
+  text: string;
+  targetHref?: string;
+}
+
+const NAV_PIN_STORAGE_KEY = "inkleaf_nav_pinned";
+const CUSTOM_FONT_FAMILY_NAME = "InkLeafCustomFont";
+
 const THEME_STYLES: Record<
   ReaderSettings["theme"],
   { bg: string; fg: string; link: string; chromeBg: string; border: string }
 > = {
   light: {
     bg: "#ffffff",
-    fg: "#1c1917",
-    link: "#b45309",
+    fg: "#18181b",
+    link: "#27272a",
     chromeBg: "rgba(255,255,255,0.94)",
-    border: "#e7e5e4",
+    border: "rgba(24,24,27,0.1)",
   },
   sepia: {
     bg: "#f4ecd8",
-    fg: "#433422",
-    link: "#9a3412",
+    fg: "#3f3222",
+    link: "#6b4f2b",
     chromeBg: "rgba(244,236,216,0.95)",
-    border: "#dfd2b5",
+    border: "rgba(63,50,34,0.14)",
   },
   dark: {
-    bg: "#161618",
+    bg: "#121214",
     fg: "#e4e4e7",
-    link: "#f59e0b",
-    chromeBg: "rgba(24,24,27,0.94)",
-    border: "#2e2e34",
+    link: "#d4d4d8",
+    chromeBg: "rgba(20,20,22,0.94)",
+    border: "rgba(255,255,255,0.1)",
   },
 };
 
-const FONT_STACKS: Record<ReaderSettings["fontFamily"], string> = {
+const FONT_STACKS: Record<Exclude<ReaderSettings["fontFamily"], "custom">, string> = {
   serif:
     '"Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, "Times New Roman", serif',
-  sans: '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif',
+  sans: 'Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif',
   system:
     '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
 };
@@ -89,6 +110,101 @@ const HIGHLIGHT_FILLS: Record<HighlightColor, string> = {
   blue: "rgba(96, 165, 250, 0.32)",
   pink: "rgba(251, 113, 133, 0.32)",
 };
+
+function detectDeviceProfile(): "mobile" | "desktop" {
+  if (typeof window === "undefined") return "desktop";
+  return window.innerWidth < 640 ? "mobile" : "desktop";
+}
+
+function resolveSettingsForDevice(
+  raw: ReaderSettings,
+  profile: "mobile" | "desktop"
+): ReaderSettings {
+  const layoutOverride: Partial<DeviceLayoutSettings> | undefined =
+    profile === "mobile" ? raw.mobileLayout : raw.desktopLayout;
+  const fallbackMargin = profile === "mobile" ? 16 : 48;
+  const fallbackSpread = profile === "mobile" ? "none" : "auto";
+  return {
+    ...DEFAULT_READER_SETTINGS,
+    ...raw,
+    fontSize: layoutOverride?.fontSize ?? raw.fontSize ?? 18,
+    lineHeight: layoutOverride?.lineHeight ?? raw.lineHeight ?? 1.75,
+    marginHorizontal:
+      layoutOverride?.marginHorizontal ?? raw.marginHorizontal ?? fallbackMargin,
+    spread:
+      profile === "mobile"
+        ? "none"
+        : layoutOverride?.spread ?? raw.spread ?? fallbackSpread,
+  };
+}
+
+function getFontFormatForCss(filename: string): string {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".woff2")) return "woff2";
+  if (lower.endsWith(".woff")) return "woff";
+  if (lower.endsWith(".otf")) return "opentype";
+  return "truetype";
+}
+
+function injectCustomFontIntoDoc(doc: Document | undefined, customFont: string) {
+  if (!doc || !doc.head) return;
+  const existing = doc.getElementById("inkleaf-custom-font");
+  if (!customFont) {
+    existing?.remove();
+    return;
+  }
+  const url = `/api/fonts/${encodeURIComponent(customFont)}`;
+  const fmt = getFontFormatForCss(customFont);
+  const css = `@font-face { font-family: "${CUSTOM_FONT_FAMILY_NAME}"; src: url("${url}") format("${fmt}"); font-display: swap; }`;
+  if (existing) {
+    if (existing.textContent !== css) existing.textContent = css;
+  } else {
+    const style = doc.createElement("style");
+    style.id = "inkleaf-custom-font";
+    style.textContent = css;
+    doc.head.appendChild(style);
+  }
+}
+
+function isFootnoteAnchor(anchor: HTMLAnchorElement): boolean {
+  const href = anchor.getAttribute("href") || "";
+  if (!href || /^https?:\/\//i.test(href) || href.startsWith("mailto:")) {
+    return false;
+  }
+  const epubType =
+    anchor.getAttribute("epub:type") || anchor.getAttribute("type") || "";
+  const role = anchor.getAttribute("role") || "";
+  if (/\bnoteref\b/i.test(epubType) || /doc-noteref/i.test(role)) return true;
+
+  const hashIdx = href.indexOf("#");
+  if (hashIdx < 0) return false;
+  const hash = href.slice(hashIdx + 1).toLowerCase();
+  const text = (anchor.textContent || "").trim();
+
+  if (anchor.closest("sup") || anchor.querySelector("sup")) {
+    return text.length > 0 && text.length <= 12;
+  }
+  if (/^(\[\d+\]|\(\d+\)|[①-⑳]|注\s*\d+|\*+|†+|‡+|\d{1,3})$/.test(text)) {
+    return true;
+  }
+  if (
+    /(^|[-_])(fn|ftn|note|footnote|endnote|ref)\d*/i.test(hash) &&
+    text.length <= 16
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractFootnoteText(el: Element): string {
+  const clone = el.cloneNode(true) as Element;
+  // Remove back-links like "↩" or "[返回]"
+  clone.querySelectorAll("a").forEach((a) => {
+    const t = (a.textContent || "").trim();
+    if (/^[↩↵↑←]/.test(t) || /返回|back/i.test(t)) a.remove();
+  });
+  return (clone.textContent || "").replace(/\s+/g, " ").trim();
+}
 
 function mapToc(items: NavItem[] | undefined): TocEntry[] {
   if (!items) return [];
@@ -147,9 +263,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  const [deviceProfile, setDeviceProfile] = useState<"mobile" | "desktop">(
+    detectDeviceProfile
+  );
   const [settings, setSettings] = useState<ReaderSettings>(
     DEFAULT_READER_SETTINGS
   );
+  const [customFonts, setCustomFonts] = useState<CustomFontInfo[]>([]);
   const [toc, setToc] = useState<TocEntry[]>([]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [highlights, setHighlights] = useState<Highlight[]>([]);
@@ -169,6 +289,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
   // Panels
   const [navOpen, setNavOpen] = useState(false);
+  const [navPinned, setNavPinned] = useState(false);
   const [navTab, setNavTab] = useState<NavTab>("toc");
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
@@ -179,11 +300,21 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [pendingAiAction, setPendingAiAction] =
     useState<PendingAiAction | null>(null);
 
-  // Text selection popover
+  // Micro-interaction states
+  const [navHistory, setNavHistory] = useState<NavHistoryEntry[]>([]);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState<number>(1);
+  const [footnote, setFootnote] = useState<FootnotePreview | null>(null);
+
+  // Text selection popover + inline note composer
   const [selection, setSelection] = useState<{
     cfiRange: string;
     text: string;
   } | null>(null);
+  const [selectionNoteOpen, setSelectionNoteOpen] = useState(false);
+  const [selectionNoteText, setSelectionNoteText] = useState("");
+  const [selectionNoteColor, setSelectionNoteColor] =
+    useState<HighlightColor>("yellow");
 
   // Refs for epubjs lifecycle
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -192,6 +323,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const tocRef = useRef<TocEntry[]>([]);
   const currentCfiRef = useRef("");
   const chapterTitleRef = useRef("");
+  const percentageRef = useRef(0);
+  const spineIndexRef = useRef(0);
   const ttsDrivingUntilRef = useRef(0);
   const latestProgressRef = useRef<{
     cfi: string;
@@ -204,52 +337,183 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const settingsRef = useRef(settings);
   const highlightsRef = useRef(highlights);
   const appliedHighlightCfisRef = useRef<Set<string>>(new Set());
+  const pendingMarkCfiRef = useRef<string | null>(null);
+  const navPinnedRef = useRef(navPinned);
+  const toggleBookmarkRef = useRef<() => void>(() => {});
+  const jumpBackRef = useRef<() => void>(() => {});
 
   settingsRef.current = settings;
   highlightsRef.current = highlights;
+  percentageRef.current = percentage;
+  spineIndexRef.current = spineIndex;
+  navPinnedRef.current = navPinned;
+
+  // Restore desktop pinned sidebar preference
+  useEffect(() => {
+    try {
+      const savedPin = localStorage.getItem(NAV_PIN_STORAGE_KEY) === "true";
+      if (savedPin && window.innerWidth >= 1024) {
+        setNavPinned(true);
+        setNavOpen(true);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Track responsive mobile/desktop profile switches
+  useEffect(() => {
+    const onResize = () => {
+      const nextProfile = detectDeviceProfile();
+      setDeviceProfile((prev) => {
+        if (prev === nextProfile) return prev;
+        setSettings((cur) => resolveSettingsForDevice(cur, nextProfile));
+        return nextProfile;
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Paint a temporary highlight while the selection bar / note composer is open
+  // so focusing the note textarea never loses sight of the selected text
+  useEffect(() => {
+    const rendition = renditionRef.current;
+    const prevPending = pendingMarkCfiRef.current;
+    if (prevPending && rendition) {
+      if (!appliedHighlightCfisRef.current.has(prevPending)) {
+        try {
+          rendition.annotations.remove(prevPending, "highlight");
+        } catch {
+          // ignore
+        }
+      }
+      pendingMarkCfiRef.current = null;
+    }
+
+    if (selection?.cfiRange && rendition) {
+      if (!appliedHighlightCfisRef.current.has(selection.cfiRange)) {
+        try {
+          rendition.annotations.highlight(
+            selection.cfiRange,
+            {},
+            undefined,
+            "inkleaf-pending-hl",
+            {
+              fill: "rgba(96, 165, 250, 0.28)",
+              "fill-opacity": "1",
+              "mix-blend-mode": "multiply",
+            }
+          );
+          pendingMarkCfiRef.current = selection.cfiRange;
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      setSelectionNoteOpen(false);
+      setSelectionNoteText("");
+    }
+  }, [selection]);
+
+  const pushNavHistory = useCallback(() => {
+    const cfi = currentCfiRef.current;
+    if (!cfi) return;
+    setNavHistory((prev) => {
+      if (prev.length > 0 && prev[prev.length - 1].cfi === cfi) return prev;
+      return [
+        ...prev.slice(-19),
+        {
+          cfi,
+          label: chapterTitleRef.current || "上一位置",
+          percentage: percentageRef.current,
+        },
+      ];
+    });
+  }, []);
+
+  const handleJumpBack = useCallback(() => {
+    setNavHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      renditionRef.current?.display(last.cfi);
+      return prev.slice(0, -1);
+    });
+  }, []);
+  jumpBackRef.current = handleJumpBack;
 
   const applyThemeToRendition = useCallback(
     (rendition: RenditionType, s: ReaderSettings) => {
       const t = THEME_STYLES[s.theme];
-      const font = FONT_STACKS[s.fontFamily];
+      const useCustom = s.fontFamily === "custom" && Boolean(s.customFont);
+      const font = useCustom
+        ? `"${CUSTOM_FONT_FAMILY_NAME}", ${FONT_STACKS.serif}`
+        : FONT_STACKS[s.fontFamily === "custom" ? "serif" : s.fontFamily];
+      const weight = s.fontWeight || 400;
+      const paraSpacing = s.paragraphSpacing ?? 0.75;
+      const indent = s.textIndent ?? 0;
+      const align = s.textAlign || "left";
+      const force = s.overrideBookStyles ?? true;
+      const imp = force ? " !important" : "";
 
       const contents = rendition.getContents() as unknown as Array<{
         document?: Document;
       }>;
       contents?.forEach((c) => {
         c.document?.getElementById("epubjs-inserted-css-default")?.replaceChildren();
+        injectCustomFontIntoDoc(c.document, useCustom ? s.customFont : "");
       });
 
-      rendition.themes.default({
+      const rules: Record<string, Record<string, string>> = {
         html: {
           background: `${t.bg} !important`,
         },
         body: {
           background: `${t.bg} !important`,
           color: `${t.fg} !important`,
-          "font-family": `${font} !important`,
-          "font-size": `${s.fontSize}px !important`,
-          "line-height": `${s.lineHeight} !important`,
+          "font-family": `${font}${imp}`,
+          "font-size": `${s.fontSize}px${imp}`,
+          "font-weight": `${weight}${imp}`,
+          "line-height": `${s.lineHeight}${imp}`,
+          "text-align": `${align}${imp}`,
           "padding-top": "12px !important",
           "padding-bottom": "24px !important",
           "-webkit-font-smoothing": "antialiased",
         },
-        "p, div, span, li, blockquote": {
-          color: `${t.fg} !important`,
-          "line-height": `${s.lineHeight} !important`,
-        },
         a: {
           color: `${t.link} !important`,
+          "text-decoration-color": "rgba(113,113,122,0.45)",
         },
         img: {
           "max-width": "100% !important",
           height: "auto !important",
+          cursor: "zoom-in",
         },
-      });
+      };
 
-      rendition.themes.override("font-size", `${s.fontSize}px`, true);
-      rendition.themes.override("line-height", String(s.lineHeight), true);
-      rendition.themes.override("font-family", font, true);
+      if (force) {
+        rules["p, div, span, li, blockquote"] = {
+          color: `${t.fg} !important`,
+          "font-family": `${font} !important`,
+          "font-weight": `${weight} !important`,
+          "line-height": `${s.lineHeight} !important`,
+        };
+        rules["p"] = {
+          "margin-bottom": `${paraSpacing}em !important`,
+          "text-indent": `${indent}em !important`,
+          "text-align": `${align} !important`,
+        };
+      } else {
+        rules["p"] = {
+          "margin-bottom": `${paraSpacing}em`,
+        };
+      }
+
+      rendition.themes.default(rules);
+
+      rendition.themes.override("font-size", `${s.fontSize}px`, force);
+      rendition.themes.override("line-height", String(s.lineHeight), force);
+      rendition.themes.override("font-family", font, force);
       rendition.themes.override("color", t.fg, true);
       rendition.themes.override("background", t.bg, true);
     },
@@ -454,11 +718,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         }
       );
 
-      // Attach keyboard, touch swipe, iOS-safe tap & desktop click inside rendered iframe
+      // Attach keyboard, touch swipe, iOS-safe tap, lightbox, footnotes & click inside rendered iframe
       rendition.on(
         "rendered",
         (
-          _section: unknown,
+          section: { href?: string } | undefined,
           view: {
             document?: Document;
             window?: Window;
@@ -468,6 +732,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           const doc = view?.document;
           const win = view?.window;
           if (!doc || !win) return;
+
+          // Inject active local custom font into newly rendered chapter iframe
+          const curS = settingsRef.current;
+          injectCustomFontIntoDoc(
+            doc,
+            curS.fontFamily === "custom" ? curS.customFont : ""
+          );
 
           // Prevent duplicate listener binding if epubjs re-emits rendered for same doc
           const flaggedDoc = doc as Document & { __inkleafBound?: boolean };
@@ -505,6 +776,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
           const handleZoneTap = (clientX: number, screenX?: number) => {
             setSelection(null);
+            setFootnote(null);
             if (settingsRef.current.flow !== "paginated") {
               setBarsVisible((v) => !v);
               return;
@@ -517,6 +789,94 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             } else {
               setBarsVisible((v) => !v);
             }
+          };
+
+          const tryOpenImage = (target: HTMLElement | null): boolean => {
+            const imgEl = target?.closest("img") as HTMLImageElement | null;
+            if (imgEl && imgEl.src) {
+              setLightboxZoom(1);
+              setLightboxSrc(imgEl.src);
+              return true;
+            }
+            const svgImage = target?.closest("image") as SVGImageElement | null;
+            if (svgImage) {
+              const href =
+                svgImage.getAttribute("href") ||
+                svgImage.getAttribute("xlink:href") ||
+                "";
+              if (href) {
+                setLightboxZoom(1);
+                setLightboxSrc(href);
+                return true;
+              }
+            }
+            return false;
+          };
+
+          const resolveFootnotePreview = async (
+            anchor: HTMLAnchorElement
+          ): Promise<boolean> => {
+            const rawHref = anchor.getAttribute("href") || "";
+            const hashIdx = rawHref.indexOf("#");
+            if (hashIdx < 0) return false;
+            const filePart = rawHref.slice(0, hashIdx);
+            const targetId = decodeURIComponent(rawHref.slice(hashIdx + 1));
+            if (!targetId) return false;
+
+            const titleLabel = (anchor.textContent || "注释").trim();
+            let foundText = "";
+            let resolvedTargetHref = rawHref;
+
+            // 1. Same-document footnote lookup
+            if (!filePart) {
+              const el = doc.getElementById(targetId);
+              if (el) {
+                const container =
+                  el.closest("aside, li, dd, p, div") || el;
+                foundText = extractFootnoteText(container);
+              }
+            } else {
+              // 2. Cross-document footnote lookup via epubjs book.load
+              try {
+                const baseHref = section?.href || "";
+                const baseDir = baseHref.includes("/")
+                  ? baseHref.slice(0, baseHref.lastIndexOf("/") + 1)
+                  : "";
+                const resolvedPath = normalizeHref(baseDir + filePart);
+                resolvedTargetHref = `${resolvedPath}#${targetId}`;
+                const loaded = (await book.load(resolvedPath)) as
+                  | Document
+                  | string
+                  | null;
+                let targetDoc: Document | null = null;
+                if (typeof loaded === "string") {
+                  targetDoc = new DOMParser().parseFromString(
+                    loaded,
+                    "application/xhtml+xml"
+                  );
+                } else if (loaded && typeof loaded.getElementById === "function") {
+                  targetDoc = loaded;
+                }
+                const el = targetDoc?.getElementById(targetId);
+                if (el) {
+                  const container =
+                    el.closest("aside, li, dd, p, div") || el;
+                  foundText = extractFootnoteText(container);
+                }
+              } catch {
+                // fallback to normal navigation
+              }
+            }
+
+            if (foundText) {
+              setFootnote({
+                title: `注释 ${titleLabel}`,
+                text: foundText.slice(0, 1200),
+                targetHref: resolvedTargetHref,
+              });
+              return true;
+            }
+            return false;
           };
 
           doc.addEventListener(
@@ -576,6 +936,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               // 2. Direct tap detection (reliable on iPhone Safari where click may not fire)
               if (!touchMoved && Math.abs(dx) < 14 && Math.abs(dy) < 14 && dt < 400) {
                 lastTouchHandledAt = Date.now();
+                if (tryOpenImage(target)) return;
                 handleZoneTap(touch.clientX, touch.screenX);
               }
             },
@@ -589,12 +950,41 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             const selText = win.getSelection()?.toString()?.trim();
             if (selText) return;
             const target = e.target as HTMLElement | null;
-            if (target?.closest("a")) return;
+
+            const anchor = target?.closest("a") as HTMLAnchorElement | null;
+            if (anchor) {
+              if (isFootnoteAnchor(anchor)) {
+                e.preventDefault();
+                e.stopPropagation();
+                resolveFootnotePreview(anchor).then((shown) => {
+                  if (!shown) {
+                    const href = anchor.getAttribute("href");
+                    if (href) {
+                      pushNavHistory();
+                      rendition.display(href);
+                    }
+                  }
+                });
+                return;
+              }
+              // Regular internal book link: record jump-back location
+              const href = anchor.getAttribute("href") || "";
+              if (href && !/^https?:\/\//i.test(href)) {
+                pushNavHistory();
+              }
+              return;
+            }
+
+            if (tryOpenImage(target)) {
+              e.preventDefault();
+              return;
+            }
 
             handleZoneTap(e.clientX, e.screenX);
           });
 
           doc.addEventListener("keydown", (e: KeyboardEvent) => {
+            if (e.metaKey || e.ctrlKey) return;
             if (
               e.key === "ArrowRight" ||
               e.key === "PageDown" ||
@@ -609,11 +999,46 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             ) {
               e.preventDefault();
               rendition.prev();
+            } else if (e.key === "t" || e.key === "T") {
+              e.preventDefault();
+              setNavTab("toc");
+              setNavOpen((v) => !v);
+            } else if (e.key === "f" || e.key === "F" || e.key === "/") {
+              e.preventDefault();
+              setNavTab("search");
+              setNavOpen(true);
+            } else if (e.key === "b" || e.key === "B") {
+              e.preventDefault();
+              toggleBookmarkRef.current();
+            } else if (e.key === "[") {
+              e.preventDefault();
+              const prevIdx = Math.max(0, spineIndexRef.current - 1);
+              const item = book.spine.get(prevIdx) as { href?: string } | null;
+              if (item?.href) {
+                pushNavHistory();
+                rendition.display(item.href);
+              }
+            } else if (e.key === "]") {
+              e.preventDefault();
+              const nextIdx = spineIndexRef.current + 1;
+              const item = book.spine.get(nextIdx) as { href?: string } | null;
+              if (item?.href) {
+                pushNavHistory();
+                rendition.display(item.href);
+              }
+            } else if (
+              e.key === "Backspace" ||
+              (e.altKey && e.key === "ArrowLeft")
+            ) {
+              e.preventDefault();
+              jumpBackRef.current();
             } else if (e.key === "Escape") {
-              setNavOpen(false);
+              setLightboxSrc(null);
+              setFootnote(null);
               setAiOpen(false);
               setAppearanceOpen(false);
               setSelection(null);
+              if (!navPinnedRef.current) setNavOpen(false);
             }
           });
 
@@ -627,10 +1052,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         rendition.display();
       }
     },
-    [applyThemeToRendition, scheduleProgressSync, syncHighlightsToRendition]
+    [applyThemeToRendition, pushNavHistory, scheduleProgressSync, syncHighlightsToRendition]
   );
 
-  // Initial load: fetch metadata + settings + EPUB binary
+  // Initial load: fetch metadata + settings + local custom fonts + EPUB binary
   useEffect(() => {
     let cancelled = false;
 
@@ -639,9 +1064,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       setError("");
 
       try {
-        const [metaRes, settingsRes] = await Promise.all([
+        const [metaRes, settingsRes, fontsRes] = await Promise.all([
           fetch(`/api/books/${bookId}`, { cache: "no-store" }),
           fetch("/api/settings", { cache: "no-store" }),
+          fetch("/api/fonts", { cache: "no-store" }),
         ]);
 
         if (metaRes.status === 401 || settingsRes.status === 401) {
@@ -661,11 +1087,16 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         } = await metaRes.json();
 
         const settingsData = settingsRes.ok ? await settingsRes.json() : null;
-        const loadedSettings: ReaderSettings = settingsData?.reader
+        const fontsData = fontsRes.ok ? await fontsRes.json() : null;
+        const rawSettings: ReaderSettings = settingsData?.reader
           ? { ...DEFAULT_READER_SETTINGS, ...settingsData.reader }
           : DEFAULT_READER_SETTINGS;
+        const profile = detectDeviceProfile();
+        const loadedSettings = resolveSettingsForDevice(rawSettings, profile);
 
         if (cancelled) return;
+        setDeviceProfile(profile);
+        setCustomFonts(fontsData?.fonts || []);
         setBookMeta(metaData.book);
         setBookmarks(metaData.bookmarks || []);
         setHighlights(metaData.highlights || []);
@@ -805,8 +1236,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) {
+        if (e.key === "Escape") {
+          (target as HTMLElement).blur?.();
+        }
         return;
       }
+      if (e.metaKey || e.ctrlKey) return;
+
       if (
         e.key === "ArrowRight" ||
         e.key === "PageDown" ||
@@ -821,23 +1257,93 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       ) {
         e.preventDefault();
         renditionRef.current?.prev();
+      } else if (e.key === "t" || e.key === "T") {
+        e.preventDefault();
+        setNavTab("toc");
+        setNavOpen((v) => !v);
+      } else if (e.key === "f" || e.key === "F" || e.key === "/") {
+        e.preventDefault();
+        setNavTab("search");
+        setNavOpen(true);
+      } else if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        toggleBookmarkRef.current();
+      } else if (e.key === "[") {
+        e.preventDefault();
+        const book = epubBookRef.current;
+        if (book) {
+          const prevIdx = Math.max(0, spineIndexRef.current - 1);
+          const item = book.spine.get(prevIdx) as { href?: string } | null;
+          if (item?.href) {
+            pushNavHistory();
+            renditionRef.current?.display(item.href);
+          }
+        }
+      } else if (e.key === "]") {
+        e.preventDefault();
+        const book = epubBookRef.current;
+        if (book) {
+          const nextIdx = spineIndexRef.current + 1;
+          const item = book.spine.get(nextIdx) as { href?: string } | null;
+          if (item?.href) {
+            pushNavHistory();
+            renditionRef.current?.display(item.href);
+          }
+        }
+      } else if (
+        e.key === "Backspace" ||
+        (e.altKey && e.key === "ArrowLeft")
+      ) {
+        e.preventDefault();
+        jumpBackRef.current();
       } else if (e.key === "Escape") {
-        setNavOpen(false);
+        setLightboxSrc(null);
+        setFootnote(null);
         setAiOpen(false);
         setAppearanceOpen(false);
         setSelection(null);
+        if (!navPinnedRef.current) setNavOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [pushNavHistory]);
 
-  // Update appearance settings
+  // Update appearance settings (layout properties saved per device profile: mobile vs desktop)
   async function handleUpdateSettings(patch: Partial<ReaderSettings>) {
-    const next = { ...settings, ...patch };
+    const profile = detectDeviceProfile();
+    const layoutKeys: Array<keyof DeviceLayoutSettings> = [
+      "fontSize",
+      "lineHeight",
+      "marginHorizontal",
+      "spread",
+    ];
+    const layoutPatch: Partial<DeviceLayoutSettings> = {};
+    for (const key of layoutKeys) {
+      if (patch[key] !== undefined) {
+        (layoutPatch as Record<string, unknown>)[key] = patch[key];
+      }
+    }
+
+    const nextMobileLayout =
+      profile === "mobile"
+        ? { ...(settings.mobileLayout || {}), ...layoutPatch }
+        : settings.mobileLayout;
+    const nextDesktopLayout =
+      profile === "desktop"
+        ? { ...(settings.desktopLayout || {}), ...layoutPatch }
+        : settings.desktopLayout;
+
+    const next: ReaderSettings = {
+      ...settings,
+      ...patch,
+      mobileLayout: nextMobileLayout,
+      desktopLayout: nextDesktopLayout,
+    };
+
     const needRemount =
-      patch.flow !== undefined && patch.flow !== settings.flow ||
-      patch.spread !== undefined && patch.spread !== settings.spread;
+      (patch.flow !== undefined && patch.flow !== settings.flow) ||
+      (patch.spread !== undefined && patch.spread !== settings.spread);
 
     setSettings(next);
 
@@ -851,15 +1357,48 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       applyThemeToRendition(renditionRef.current, next);
     }
 
-    // Persist reader settings to SQLite so other devices inherit preferences too
+    // Only overwrite top-level global fields + current device's layout bucket in SQLite
+    const serverPatch: Partial<ReaderSettings> = {};
+    if (patch.theme !== undefined) serverPatch.theme = patch.theme;
+    if (patch.flow !== undefined) serverPatch.flow = patch.flow;
+    if (patch.fontFamily !== undefined) serverPatch.fontFamily = patch.fontFamily;
+    if (patch.customFont !== undefined) serverPatch.customFont = patch.customFont;
+    if (patch.fontWeight !== undefined) serverPatch.fontWeight = patch.fontWeight;
+    if (patch.paragraphSpacing !== undefined)
+      serverPatch.paragraphSpacing = patch.paragraphSpacing;
+    if (patch.textIndent !== undefined) serverPatch.textIndent = patch.textIndent;
+    if (patch.textAlign !== undefined) serverPatch.textAlign = patch.textAlign;
+    if (patch.overrideBookStyles !== undefined)
+      serverPatch.overrideBookStyles = patch.overrideBookStyles;
+
+    if (Object.keys(layoutPatch).length > 0) {
+      if (profile === "mobile") {
+        serverPatch.mobileLayout = nextMobileLayout;
+      } else {
+        serverPatch.desktopLayout = nextDesktopLayout;
+      }
+    }
+
     fetch("/api/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reader: next }),
+      body: JSON.stringify({ reader: serverPatch }),
     }).catch(() => {});
   }
 
-  // Resize epub.js rendition after React commits updated horizontal margin padding
+  function handleToggleNavPin() {
+    setNavPinned((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(NAV_PIN_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  // Resize epub.js rendition after React commits updated horizontal margin or pinned sidebar width
   useEffect(() => {
     const rendition = renditionRef.current as unknown as {
       resize?: (w?: number, h?: number, cfi?: string) => void;
@@ -873,10 +1412,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       if (w > 0 && h > 0) {
         rendition.resize?.(w, h, currentCfiRef.current || undefined);
       }
-    }, 50);
+    }, 60);
 
     return () => clearTimeout(timer);
-  }, [settings.marginHorizontal]);
+  }, [settings.marginHorizontal, navPinned, navOpen]);
 
   // Bookmarks
   const existingBookmark = bookmarks.find((b) => b.cfi === currentCfi);
@@ -901,6 +1440,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       setBookmarks((prev) => [data.bookmark, ...prev]);
     }
   }
+  toggleBookmarkRef.current = handleToggleBookmark;
 
   async function handleDeleteBookmark(id: string) {
     const res = await fetch(
@@ -913,10 +1453,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   }
 
   // Highlights
-  async function handleCreateHighlight(color: HighlightColor) {
+  async function handleCreateHighlight(color: HighlightColor, note = "") {
     if (!selection) return;
     const { cfiRange, text } = selection;
     setSelection(null);
+    setSelectionNoteOpen(false);
+    setSelectionNoteText("");
 
     const res = await fetch(`/api/books/${bookId}/highlights`, {
       method: "POST",
@@ -924,6 +1466,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       body: JSON.stringify({
         cfi_range: cfiRange,
         text,
+        note: note.trim(),
         color,
         chapter_title: chapterTitle,
       }),
@@ -995,10 +1538,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   }
 
   function handleNavigate(target: string) {
+    pushNavHistory();
     renditionRef.current?.display(target);
   }
 
   function handleSliderChange(nextPct: number) {
+    pushNavHistory();
     setPercentage(nextPct);
     const book = epubBookRef.current;
     if (!book) return;
@@ -1224,314 +1769,521 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
   const themeStyle = THEME_STYLES[settings.theme];
 
+  const lastJump = navHistory.length > 0 ? navHistory[navHistory.length - 1] : null;
+
   return (
     <div
-      className="fixed inset-0 flex flex-col overflow-hidden transition-colors duration-200"
+      className="fixed inset-0 flex overflow-hidden transition-colors duration-200"
       style={{ backgroundColor: themeStyle.bg, color: themeStyle.fg }}
     >
-      {/* Top Toolbar */}
-      <header
-        style={{
-          backgroundColor: themeStyle.chromeBg,
-          borderColor: themeStyle.border,
-        }}
-        className={`fixed top-0 inset-x-0 z-30 border-b backdrop-blur-md transition-transform duration-200 safe-top ${
-          barsVisible ? "translate-y-0" : "-translate-y-full"
-        }`}
-      >
-        <div className="h-14 px-2 sm:px-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Link
-              href="/"
-              className="p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
-              title="返回书架"
-            >
-              <ArrowLeft className="w-5 h-5" />
-            </Link>
-            <div className="min-w-0">
-              <h1 className="text-sm font-medium truncate">
-                {bookMeta?.title || "加载中…"}
-              </h1>
-              <div className="flex items-center gap-1.5 text-[11px] opacity-65 truncate">
-                <span className="truncate">{chapterTitle || "正文"}</span>
-                <span>·</span>
-                <span className="inline-flex items-center gap-0.5 shrink-0">
-                  {syncState === "synced" && (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-600" />
-                      已同步
-                    </>
-                  )}
-                  {syncState === "syncing" && (
-                    <>
-                      <Cloud className="w-3 h-3 animate-pulse text-amber-600" />
-                      同步中
-                    </>
-                  )}
-                  {syncState === "offline" && (
-                    <>
-                      <CloudOff className="w-3 h-3 text-amber-600" />
-                      离线
-                    </>
-                  )}
-                </span>
-              </div>
-            </div>
-          </div>
+      {/* Left Navigation Sidebar (docks inline on desktop when pinned) */}
+      <NavigationDrawer
+        open={navOpen}
+        pinned={navPinned}
+        onTogglePin={handleToggleNavPin}
+        activeTab={navTab}
+        onTabChange={setNavTab}
+        onClose={() => setNavOpen(false)}
+        bookId={bookId}
+        toc={toc}
+        currentHref={currentHref}
+        bookmarks={bookmarks}
+        highlights={highlights}
+        onNavigate={handleNavigate}
+        onDeleteBookmark={handleDeleteBookmark}
+        onDeleteHighlight={handleDeleteHighlight}
+        onUpdateHighlightNote={handleUpdateHighlightNote}
+      />
 
-          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-            <button
-              onClick={() => {
-                setNavTab("toc");
-                setNavOpen(true);
-              }}
-              className="p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-              title="目录与笔记"
-            >
-              <List className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
-            <button
-              onClick={() => {
-                setNavTab("search");
-                setNavOpen(true);
-              }}
-              className="p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-              title="全书搜索"
-            >
-              <Search className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
-            <button
-              onClick={handleToggleBookmark}
-              className={`p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
-                existingBookmark ? "text-amber-600" : ""
-              }`}
-              title={existingBookmark ? "取消书签" : "添加书签"}
-            >
-              {existingBookmark ? (
-                <BookmarkCheck className="w-4 h-4 sm:w-5 sm:h-5" />
-              ) : (
-                <BookmarkIcon className="w-4 h-4 sm:w-5 sm:h-5" />
-              )}
-            </button>
-            <button
-              onClick={() => setTtsOpen((v) => !v)}
-              className={`p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
-                ttsOpen ? "text-amber-600 bg-amber-600/12" : ""
-              }`}
-              title="听书 (TTS 朗读)"
-            >
-              <Headphones className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
-            <button
-              onClick={() => setAppearanceOpen((v) => !v)}
-              className="p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-              title="排版与主题"
-            >
-              <Type className="w-4 h-4 sm:w-5 sm:h-5" />
-            </button>
-            <button
-              onClick={() => setAiOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 ml-0.5 rounded-xl bg-amber-600/15 text-amber-700 dark:text-amber-400 hover:bg-amber-600/25 text-xs font-medium transition-colors cursor-pointer"
-              title="AI 伴读助手"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">AI 伴读</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Sync Toast Notice */}
-      {syncNotice && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-stone-900/90 text-white text-xs shadow-lg">
-          {syncNotice}
-        </div>
-      )}
-
-      {/* Main Reader Viewport */}
-      <div
-        className="relative flex-1 w-full h-full pt-14 pb-12"
-        onClick={(e) => {
-          const target = e.target as HTMLElement | null;
-          if (target?.closest("button, a, input, textarea")) return;
-          if (settingsRef.current.flow !== "paginated") {
-            setBarsVisible((v) => !v);
-            return;
-          }
-          const rect = e.currentTarget.getBoundingClientRect();
-          if (rect.width <= 0) return;
-          const ratio = (e.clientX - rect.left) / rect.width;
-          if (ratio < 0.3) renditionRef.current?.prev();
-          else if (ratio > 0.7) renditionRef.current?.next();
-          else setBarsVisible((v) => !v);
-        }}
-      >
-        {loading && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 opacity-70">
-            <Loader2 className="w-6 h-6 animate-spin" />
-            <span className="text-sm">正在打开电子书…</span>
-          </div>
-        )}
-
-        {error && (
-          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center">
-            <p className="text-sm text-red-500 mb-4">{error}</p>
-            <Link
-              href="/"
-              className="px-4 py-2 rounded-xl bg-amber-700 text-white text-sm"
-            >
-              返回书架
-            </Link>
-          </div>
-        )}
-
-        {/* Desktop Left/Right Page Turn Buttons */}
-        {settings.flow === "paginated" && !loading && !error && (
-          <>
-            <button
-              onClick={() => renditionRef.current?.prev()}
-              className="hidden sm:flex fixed left-1 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-xl opacity-25 hover:opacity-85 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer"
-              aria-label="上一页"
-            >
-              <ChevronLeft className="w-6 h-6" />
-            </button>
-            <button
-              onClick={() => renditionRef.current?.next()}
-              className="hidden sm:flex fixed right-1 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-xl opacity-25 hover:opacity-85 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer"
-              aria-label="下一页"
-            >
-              <ChevronRight className="w-6 h-6" />
-            </button>
-          </>
-        )}
-
-        <div
-          className="w-full h-full max-w-5xl mx-auto"
+      {/* Reader Column */}
+      <div className="relative flex-1 min-w-0 flex flex-col h-full overflow-hidden">
+        {/* Top Toolbar */}
+        <header
           style={{
-            paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
-            paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+            backgroundColor: themeStyle.chromeBg,
+            borderColor: themeStyle.border,
           }}
-        >
-          <div ref={viewerRef} className="w-full h-full" />
-        </div>
-      </div>
-
-      {/* Text Selection Floating Action Bar */}
-      {selection && (
-        <div
-          className={`fixed left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-3 space-y-2.5 ${
-            ttsOpen ? "bottom-44" : "bottom-16"
+          className={`absolute top-0 inset-x-0 z-30 border-b backdrop-blur-md transition-transform duration-200 safe-top ${
+            barsVisible ? "translate-y-0" : "-translate-y-full"
           }`}
         >
-          <div className="flex items-start justify-between gap-2">
-            <p className="text-xs text-[var(--text-muted)] line-clamp-2">
-              「{selection.text}」
+          <div className="h-13 px-2 sm:px-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Link
+                href="/"
+                className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+                title="返回书架"
+              >
+                <ArrowLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+              </Link>
+              <div className="min-w-0">
+                <h1 className="text-[13px] sm:text-sm font-medium truncate">
+                  {bookMeta?.title || "加载中…"}
+                </h1>
+                <div className="flex items-center gap-1.5 text-[11px] opacity-60 truncate">
+                  <span className="truncate">{chapterTitle || "正文"}</span>
+                  <span>·</span>
+                  <span className="inline-flex items-center gap-0.5 shrink-0">
+                    {syncState === "synced" && (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        已同步
+                      </>
+                    )}
+                    {syncState === "syncing" && (
+                      <>
+                        <Cloud className="w-3 h-3 animate-pulse opacity-70" />
+                        同步中
+                      </>
+                    )}
+                    {syncState === "offline" && (
+                      <>
+                        <CloudOff className="w-3 h-3 opacity-70" />
+                        离线
+                      </>
+                    )}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+              <button
+                onClick={() => {
+                  if (navOpen && navTab === "toc") {
+                    setNavOpen(false);
+                  } else {
+                    setNavTab("toc");
+                    setNavOpen(true);
+                  }
+                }}
+                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
+                  navOpen && navTab === "toc"
+                    ? "bg-black/8 dark:bg-white/15"
+                    : ""
+                }`}
+                title="目录与笔记 (T)"
+              >
+                <List className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+              <button
+                onClick={() => {
+                  setNavTab("search");
+                  setNavOpen(true);
+                }}
+                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
+                  navOpen && navTab === "search"
+                    ? "bg-black/8 dark:bg-white/15"
+                    : ""
+                }`}
+                title="全书搜索 (/)"
+              >
+                <Search className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+              <button
+                onClick={handleToggleBookmark}
+                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
+                  existingBookmark ? "bg-black/8 dark:bg-white/15" : ""
+                }`}
+                title={existingBookmark ? "取消书签 (B)" : "添加书签 (B)"}
+              >
+                {existingBookmark ? (
+                  <BookmarkCheck className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                ) : (
+                  <BookmarkIcon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                )}
+              </button>
+              <button
+                onClick={() => setTtsOpen((v) => !v)}
+                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
+                  ttsOpen ? "bg-black/10 dark:bg-white/15" : ""
+                }`}
+                title="听书 (TTS 朗读)"
+              >
+                <Headphones className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+              <button
+                onClick={() => setAppearanceOpen((v) => !v)}
+                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
+                  appearanceOpen ? "bg-black/10 dark:bg-white/15" : ""
+                }`}
+                title="排版与主题"
+              >
+                <Type className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+              <button
+                onClick={() => setAiOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 ml-0.5 rounded-lg bg-black/[0.07] dark:bg-white/[0.1] hover:bg-black/[0.12] dark:hover:bg-white/[0.16] text-xs font-medium transition-colors cursor-pointer"
+                title="AI 伴读助手"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">AI 伴读</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Sync Toast Notice */}
+        {syncNotice && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-zinc-900/92 text-zinc-100 text-xs shadow-lg">
+            {syncNotice}
+          </div>
+        )}
+
+        {/* Main Reader Viewport */}
+        <div
+          className="relative flex-1 w-full h-full pt-13 pb-12"
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("button, a, input, textarea")) return;
+            setFootnote(null);
+            if (settingsRef.current.flow !== "paginated") {
+              setBarsVisible((v) => !v);
+              return;
+            }
+            const rect = e.currentTarget.getBoundingClientRect();
+            if (rect.width <= 0) return;
+            const ratio = (e.clientX - rect.left) / rect.width;
+            if (ratio < 0.3) renditionRef.current?.prev();
+            else if (ratio > 0.7) renditionRef.current?.next();
+            else setBarsVisible((v) => !v);
+          }}
+        >
+          {loading && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 opacity-70">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              <span className="text-sm">正在打开电子书…</span>
+            </div>
+          )}
+
+          {error && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center">
+              <p className="text-sm text-red-500 mb-4">{error}</p>
+              <Link
+                href="/"
+                className="px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] text-sm"
+              >
+                返回书架
+              </Link>
+            </div>
+          )}
+
+          {/* Desktop Left/Right Page Turn Buttons */}
+          {settings.flow === "paginated" && !loading && !error && (
+            <>
+              <button
+                onClick={() => renditionRef.current?.prev()}
+                className="hidden sm:flex absolute left-1.5 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-20 hover:opacity-80 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer"
+                aria-label="上一页"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                onClick={() => renditionRef.current?.next()}
+                className="hidden sm:flex absolute right-1.5 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-20 hover:opacity-80 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer"
+                aria-label="下一页"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </>
+          )}
+
+          <div
+            className="w-full h-full max-w-5xl mx-auto"
+            style={{
+              paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
+              paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+            }}
+          >
+            <div ref={viewerRef} className="w-full h-full" />
+          </div>
+        </div>
+
+        {/* Jump-back Floating Pill (Kindle-style Back) */}
+        {lastJump && !selection && !footnote && (
+          <button
+            onClick={handleJumpBack}
+            className={`absolute left-4 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-md hover:bg-[var(--bg-muted)] text-xs font-medium transition-all cursor-pointer ${
+              ttsOpen ? "bottom-44" : barsVisible ? "bottom-15" : "bottom-4"
+            }`}
+            title="返回跳转前的位置 (Backspace)"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span className="max-w-[160px] truncate">
+              返回 · {lastJump.label}
+            </span>
+          </button>
+        )}
+
+        {/* Footnote Preview Popover */}
+        {footnote && (
+          <div
+            className={`absolute left-1/2 -translate-x-1/2 z-40 w-[92vw] max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-4 space-y-2.5 ${
+              ttsOpen ? "bottom-44" : "bottom-16"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--text-ink)]">
+                {footnote.title}
+              </span>
+              <button
+                onClick={() => setFootnote(null)}
+                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-[13px] leading-relaxed text-[var(--text-soft)] max-h-44 overflow-y-auto">
+              {footnote.text}
             </p>
+            {footnote.targetHref && (
+              <div className="flex justify-end pt-1 border-t border-[var(--border-subtle)]">
+                <button
+                  onClick={() => {
+                    const href = footnote.targetHref;
+                    setFootnote(null);
+                    if (href) handleNavigate(href);
+                  }}
+                  className="text-xs text-[var(--text-muted)] hover:text-[var(--text-ink)] underline cursor-pointer"
+                >
+                  跳转到注释原处
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Text Selection Floating Action Bar + Inline Note Composer */}
+        {selection && (
+          <div
+            className={`absolute left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-3 space-y-2.5 ${
+              ttsOpen ? "bottom-44" : "bottom-16"
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-xs text-[var(--text-muted)] line-clamp-2">
+                「{selection.text}」
+              </p>
+              <button
+                onClick={() => setSelection(null)}
+                className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              {/* Highlight colors + Note button */}
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-[var(--text-muted)] mr-0.5">
+                  划线
+                </span>
+                {(
+                  [
+                    { id: "yellow", cls: "bg-amber-300" },
+                    { id: "green", cls: "bg-emerald-300" },
+                    { id: "blue", cls: "bg-sky-300" },
+                    { id: "pink", cls: "bg-rose-300" },
+                  ] as Array<{ id: HighlightColor; cls: string }>
+                ).map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => {
+                      if (selectionNoteOpen) {
+                        setSelectionNoteColor(c.id);
+                      } else {
+                        handleCreateHighlight(c.id);
+                      }
+                    }}
+                    className={`w-5 h-5 rounded-full ${c.cls} ring-1 ring-black/15 hover:scale-110 transition-transform cursor-pointer ${
+                      selectionNoteOpen && selectionNoteColor === c.id
+                        ? "ring-2 ring-[var(--accent)] ring-offset-1"
+                        : ""
+                    }`}
+                    title="添加高亮"
+                  />
+                ))}
+                <button
+                  onClick={() => setSelectionNoteOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 ml-1 px-2 py-1 rounded-md text-xs transition-colors cursor-pointer ${
+                    selectionNoteOpen
+                      ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
+                      : "bg-[var(--accent-soft)] text-[var(--text-ink)] hover:bg-[var(--bg-muted)]"
+                  }`}
+                >
+                  <NotebookPen className="w-3 h-3" />
+                  笔记
+                </button>
+              </div>
+
+              {/* AI quick actions */}
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => triggerSelectionAi("explain")}
+                  className="px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--text-ink)] text-xs font-medium hover:bg-[var(--bg-muted)] cursor-pointer"
+                >
+                  解释
+                </button>
+                <button
+                  onClick={() => triggerSelectionAi("translate")}
+                  className="px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--text-ink)] text-xs font-medium hover:bg-[var(--bg-muted)] cursor-pointer"
+                >
+                  翻译
+                </button>
+                <button
+                  onClick={() => triggerSelectionAi("simplify")}
+                  className="px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--text-ink)] text-xs font-medium hover:bg-[var(--bg-muted)] cursor-pointer"
+                >
+                  提炼
+                </button>
+                <button
+                  onClick={() => triggerSelectionAi("chat")}
+                  className="px-2 py-1 rounded-md bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-medium hover:bg-[var(--accent-hover)] cursor-pointer"
+                >
+                  问 AI
+                </button>
+              </div>
+            </div>
+
+            {selectionNoteOpen && (
+              <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                <textarea
+                  autoFocus
+                  rows={2}
+                  value={selectionNoteText}
+                  onChange={(e) => setSelectionNoteText(e.target.value)}
+                  placeholder="写下你的想法或批注…（选中文本将保持高亮）"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-transparent text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                />
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    onClick={() => {
+                      setSelectionNoteOpen(false);
+                      setSelectionNoteText("");
+                    }}
+                    className="px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    onClick={() =>
+                      handleCreateHighlight(
+                        selectionNoteColor,
+                        selectionNoteText
+                      )
+                    }
+                    className="px-3 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-medium cursor-pointer"
+                  >
+                    保存划线与笔记
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Bottom Progress Bar */}
+        <footer
+          style={{
+            backgroundColor: themeStyle.chromeBg,
+            borderColor: themeStyle.border,
+          }}
+          className={`absolute bottom-0 inset-x-0 z-30 border-t backdrop-blur-md transition-transform duration-200 safe-bottom ${
+            barsVisible ? "translate-y-0" : "translate-y-full"
+          }`}
+        >
+          <div className="max-w-4xl mx-auto px-4 h-12 flex items-center gap-3">
             <button
-              onClick={() => setSelection(null)}
-              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer"
+              onClick={() => renditionRef.current?.prev()}
+              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              title="上一页"
             >
-              <X className="w-3.5 h-3.5" />
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={0.5}
+              value={percentage}
+              onChange={(e) => handleSliderChange(Number(e.target.value))}
+              className="flex-1 accent-[var(--accent)] h-1.5"
+              aria-label="阅读进度"
+            />
+
+            <span className="text-xs font-medium tabular-nums w-12 text-right opacity-75">
+              {percentage.toFixed(1)}%
+            </span>
+
+            <button
+              onClick={() => renditionRef.current?.next()}
+              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              title="下一页"
+            >
+              <ChevronRight className="w-4 h-4" />
             </button>
           </div>
+        </footer>
+      </div>
 
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            {/* Highlight colors */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-[var(--text-muted)] mr-0.5">
-                划线:
+      {/* Image Lightbox Modal */}
+      {lightboxSrc && (
+        <div
+          className="fixed inset-0 z-50 bg-black/88 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          onClick={() => setLightboxSrc(null)}
+        >
+          <div
+            className="fixed top-4 right-4 z-10 flex items-center gap-1.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              onClick={() =>
+                setLightboxZoom((z) => Math.max(1, Math.round((z - 0.5) * 10) / 10))
+              }
+              className="p-2 rounded-lg bg-white/12 hover:bg-white/22 text-white cursor-pointer"
+              title="缩小"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() =>
+                setLightboxZoom((z) => (z >= 2.5 ? 1 : Math.round((z + 0.75) * 100) / 100))
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-white/12 hover:bg-white/22 text-white text-xs tabular-nums cursor-pointer"
+              title="放大"
+            >
+              <span className="inline-flex items-center gap-1">
+                <ZoomIn className="w-3.5 h-3.5" />
+                {Math.round(lightboxZoom * 100)}%
               </span>
-              {(
-                [
-                  { id: "yellow", cls: "bg-amber-300" },
-                  { id: "green", cls: "bg-emerald-300" },
-                  { id: "blue", cls: "bg-sky-300" },
-                  { id: "pink", cls: "bg-rose-300" },
-                ] as Array<{ id: HighlightColor; cls: string }>
-              ).map((c) => (
-                <button
-                  key={c.id}
-                  onClick={() => handleCreateHighlight(c.id)}
-                  className={`w-5 h-5 rounded-full ${c.cls} ring-1 ring-black/15 hover:scale-110 transition-transform cursor-pointer`}
-                  title="添加高亮"
-                />
-              ))}
-            </div>
-
-            {/* AI quick actions */}
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => triggerSelectionAi("explain")}
-                className="px-2 py-1 rounded-lg bg-amber-600/12 text-amber-700 dark:text-amber-400 text-xs font-medium hover:bg-amber-600/20 cursor-pointer"
-              >
-                解释
-              </button>
-              <button
-                onClick={() => triggerSelectionAi("translate")}
-                className="px-2 py-1 rounded-lg bg-amber-600/12 text-amber-700 dark:text-amber-400 text-xs font-medium hover:bg-amber-600/20 cursor-pointer"
-              >
-                翻译
-              </button>
-              <button
-                onClick={() => triggerSelectionAi("simplify")}
-                className="px-2 py-1 rounded-lg bg-amber-600/12 text-amber-700 dark:text-amber-400 text-xs font-medium hover:bg-amber-600/20 cursor-pointer"
-              >
-                提炼
-              </button>
-              <button
-                onClick={() => triggerSelectionAi("chat")}
-                className="px-2 py-1 rounded-lg bg-amber-700 text-white text-xs font-medium hover:bg-amber-800 cursor-pointer"
-              >
-                问 AI
-              </button>
-            </div>
+            </button>
+            <button
+              onClick={() => setLightboxSrc(null)}
+              className="p-2 rounded-lg bg-white/12 hover:bg-white/22 text-white cursor-pointer"
+              title="关闭 (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div
+            className="max-w-[94vw] max-h-[88vh] overflow-auto flex items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={lightboxSrc}
+              alt="插图预览"
+              onClick={() => setLightboxZoom((z) => (z === 1 ? 1.75 : 1))}
+              style={{
+                transform: `scale(${lightboxZoom})`,
+                transformOrigin: "center center",
+              }}
+              className="max-w-full max-h-[84vh] object-contain rounded-lg transition-transform duration-150 cursor-zoom-in"
+            />
           </div>
         </div>
       )}
-
-      {/* Bottom Progress Bar */}
-      <footer
-        style={{
-          backgroundColor: themeStyle.chromeBg,
-          borderColor: themeStyle.border,
-        }}
-        className={`fixed bottom-0 inset-x-0 z-30 border-t backdrop-blur-md transition-transform duration-200 safe-bottom ${
-          barsVisible ? "translate-y-0" : "translate-y-full"
-        }`}
-      >
-        <div className="max-w-4xl mx-auto px-4 h-12 flex items-center gap-3">
-          <button
-            onClick={() => renditionRef.current?.prev()}
-            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-            title="上一页"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={0.5}
-            value={percentage}
-            onChange={(e) => handleSliderChange(Number(e.target.value))}
-            className="flex-1 accent-amber-600 h-1.5"
-            aria-label="阅读进度"
-          />
-
-          <span className="text-xs font-medium tabular-nums w-12 text-right opacity-80">
-            {percentage.toFixed(1)}%
-          </span>
-
-          <button
-            onClick={() => renditionRef.current?.next()}
-            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-            title="下一页"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
-      </footer>
 
       <TtsPlayerBar
         open={ttsOpen}
@@ -1553,26 +2305,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {/* Drawers & Popovers */}
-      <NavigationDrawer
-        open={navOpen}
-        activeTab={navTab}
-        onTabChange={setNavTab}
-        onClose={() => setNavOpen(false)}
-        bookId={bookId}
-        toc={toc}
-        currentHref={currentHref}
-        bookmarks={bookmarks}
-        highlights={highlights}
-        onNavigate={handleNavigate}
-        onDeleteBookmark={handleDeleteBookmark}
-        onDeleteHighlight={handleDeleteHighlight}
-        onUpdateHighlightNote={handleUpdateHighlightNote}
-      />
-
       <AppearancePanel
         open={appearanceOpen}
         settings={settings}
+        deviceProfile={deviceProfile}
+        customFonts={customFonts}
+        onFontsChange={setCustomFonts}
         onChange={handleUpdateSettings}
         onClose={() => setAppearanceOpen(false)}
       />

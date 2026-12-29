@@ -50,16 +50,36 @@ export interface Highlight {
 
 export type ReaderTheme = "light" | "sepia" | "dark";
 export type ReaderFlow = "paginated" | "scrolled";
-export type ReaderFont = "system" | "serif" | "sans";
+export type ReaderFont = "system" | "serif" | "sans" | "custom";
+export type ReaderTextAlign = "left" | "justify";
 
-export interface ReaderSettings {
-  theme: ReaderTheme;
-  flow: ReaderFlow;
-  fontFamily: ReaderFont;
+export interface DeviceLayoutSettings {
   fontSize: number; // 14 - 28
   lineHeight: number; // 1.4 - 2.2
   marginHorizontal: number; // 8 - 120
-  spread: "auto" | "none"; // desktop 2-column vs 1-column
+  spread: "auto" | "none"; // 2-column vs 1-column
+}
+
+export interface ReaderSettings extends DeviceLayoutSettings {
+  theme: ReaderTheme;
+  flow: ReaderFlow;
+  fontFamily: ReaderFont;
+  customFont: string; // filename in data/fonts
+  fontWeight: number; // 300 | 400 | 500 | 600
+  paragraphSpacing: number; // 0.3 - 1.5 (em)
+  textIndent: number; // 0 | 2 (em)
+  textAlign: ReaderTextAlign;
+  overrideBookStyles: boolean;
+  // Separate layout memory for phone (<640px) vs desktop (>=640px)
+  mobileLayout?: Partial<DeviceLayoutSettings>;
+  desktopLayout?: Partial<DeviceLayoutSettings>;
+}
+
+export interface CustomFontInfo {
+  file: string;
+  name: string;
+  size: number;
+  url: string;
 }
 
 export interface AiSettings {
@@ -225,10 +245,28 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   theme: "light",
   flow: "paginated",
   fontFamily: "serif",
+  customFont: "",
   fontSize: 18,
   lineHeight: 1.75,
   marginHorizontal: 40,
   spread: "auto",
+  fontWeight: 400,
+  paragraphSpacing: 0.75,
+  textIndent: 0,
+  textAlign: "left",
+  overrideBookStyles: true,
+  mobileLayout: {
+    fontSize: 18,
+    lineHeight: 1.75,
+    marginHorizontal: 16,
+    spread: "none",
+  },
+  desktopLayout: {
+    fontSize: 18,
+    lineHeight: 1.75,
+    marginHorizontal: 48,
+    spread: "auto",
+  },
 };
 
 export const DEFAULT_AI_SETTINGS: AiSettings = {

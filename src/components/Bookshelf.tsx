@@ -22,12 +22,12 @@ import { AuthGate } from "./AuthGate";
 import { SettingsModal } from "./SettingsModal";
 
 const COVER_PALETTES = [
-  "from-amber-800 to-stone-900",
-  "from-emerald-800 to-teal-950",
-  "from-slate-700 to-zinc-900",
-  "from-rose-900 to-stone-900",
-  "from-indigo-900 to-slate-950",
-  "from-yellow-800 to-amber-950",
+  "from-zinc-800 to-zinc-950",
+  "from-neutral-700 to-neutral-900",
+  "from-stone-700 to-stone-900",
+  "from-slate-800 to-zinc-950",
+  "from-zinc-700 to-neutral-900",
+  "from-neutral-800 to-zinc-950",
 ];
 
 function getPaletteForId(id: string) {
@@ -202,23 +202,23 @@ export function Bookshelf() {
     >
       {/* Drag overlay */}
       {dragActive && (
-        <div className="fixed inset-0 z-50 bg-amber-900/20 backdrop-blur-xs border-4 border-dashed border-amber-600 flex items-center justify-center pointer-events-none">
-          <div className="bg-[var(--bg-card)] px-8 py-6 rounded-2xl shadow-lg text-center">
-            <Upload className="w-8 h-8 text-amber-600 mx-auto mb-2" />
-            <p className="text-base font-medium">松开鼠标导入 EPUB 电子书</p>
+        <div className="fixed inset-0 z-50 bg-black/20 backdrop-blur-xs border-2 border-dashed border-[var(--accent)] flex items-center justify-center pointer-events-none">
+          <div className="bg-[var(--bg-card)] px-8 py-6 rounded-xl border border-[var(--border-strong)] shadow-xl text-center">
+            <Upload className="w-7 h-7 text-[var(--text-ink)] mx-auto mb-2" />
+            <p className="text-sm font-medium">松开鼠标导入 EPUB 电子书</p>
           </div>
         </div>
       )}
 
       {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/90 backdrop-blur-md">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/92 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-700 text-white flex items-center justify-center shrink-0 shadow-xs">
-              <BookOpen className="w-5 h-5" />
+            <div className="w-8 h-8 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] flex items-center justify-center shrink-0">
+              <BookOpen className="w-4 h-4" />
             </div>
             <div className="truncate">
-              <h1 className="text-base font-semibold tracking-tight leading-tight">
+              <h1 className="text-sm font-semibold tracking-tight leading-tight">
                 墨笺阅读
               </h1>
               <p className="text-[11px] text-[var(--text-muted)]">
@@ -235,55 +235,55 @@ export function Bookshelf() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索书名或作者…"
-              className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/30"
+              className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-sm focus:outline-none focus:border-[var(--border-strong)]"
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             {offline && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-400 text-xs">
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-muted)] text-[var(--text-soft)] text-xs">
                 <WifiOff className="w-3.5 h-3.5" />
                 离线
               </span>
             )}
 
-            <div className="hidden sm:flex items-center rounded-xl border border-[var(--border-subtle)] p-0.5 bg-[var(--bg-card)]">
+            <div className="hidden sm:flex items-center rounded-lg border border-[var(--border-subtle)] p-0.5 bg-[var(--bg-card)]">
               <button
                 onClick={() => setViewMode("grid")}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                   viewMode === "grid"
-                    ? "bg-amber-600/15 text-amber-700 dark:text-amber-400"
-                    : "text-[var(--text-muted)]"
+                    ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-ink)]"
                 }`}
                 title="网格视图"
               >
-                <LayoutGrid className="w-4 h-4" />
+                <LayoutGrid className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => setViewMode("list")}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                   viewMode === "list"
-                    ? "bg-amber-600/15 text-amber-700 dark:text-amber-400"
-                    : "text-[var(--text-muted)]"
+                    ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-ink)]"
                 }`}
                 title="列表视图"
               >
-                <List className="w-4 h-4" />
+                <List className="w-3.5 h-3.5" />
               </button>
             </div>
 
             <Link
               href="/opds"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-black/5 dark:hover:bg-white/10 text-xs sm:text-sm font-medium transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors"
               title="OPDS 书库集成"
             >
-              <Rss className="w-4 h-4 text-amber-600" />
+              <Rss className="w-3.5 h-3.5 text-[var(--text-soft)]" />
               <span className="hidden sm:inline">OPDS</span>
             </Link>
 
             <button
               onClick={() => setSettingsOpen(true)}
-              className="p-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+              className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
               title="AI 与系统设置"
             >
               <Settings className="w-4 h-4" />
@@ -302,7 +302,7 @@ export function Bookshelf() {
             <button
               onClick={() => fileInputRef.current?.click()}
               disabled={uploading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-sm font-medium transition-colors cursor-pointer shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[var(--accent-contrast)] text-xs sm:text-sm font-medium transition-colors cursor-pointer"
             >
               {uploading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -326,12 +326,12 @@ export function Bookshelf() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索书名或作者…"
-            className="w-full pl-9 pr-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-2 focus:ring-amber-600/30"
+            className="w-full pl-9 pr-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-sm focus:outline-none focus:border-[var(--border-strong)]"
           />
         </div>
 
         {uploadError && (
-          <div className="px-4 py-3 rounded-xl bg-red-500/10 text-red-600 dark:text-red-400 text-sm flex items-center justify-between">
+          <div className="px-4 py-3 rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 text-sm flex items-center justify-between">
             <span>{uploadError}</span>
             <button
               onClick={() => setUploadError("")}
@@ -345,15 +345,15 @@ export function Bookshelf() {
         {/* Continue Reading Hero */}
         {recentBook && (
           <section>
-            <div className="text-xs font-medium uppercase tracking-wider text-[var(--text-muted)] mb-2.5 flex items-center gap-1.5">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] mb-2.5 flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5" />
               继续阅读
             </div>
             <Link
               href={`/read/${recentBook.id}`}
-              className="group flex items-center gap-4 sm:gap-6 p-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-amber-600/50 transition-all shadow-xs"
+              className="group flex items-center gap-4 sm:gap-6 p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)] transition-all"
             >
-              <div className="w-16 sm:w-20 aspect-[2/3] rounded-lg overflow-hidden shrink-0 shadow-sm bg-stone-200 dark:bg-stone-800">
+              <div className="w-16 sm:w-20 aspect-[2/3] rounded-md overflow-hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--bg-muted)]">
                 {recentBook.cover_path ? (
                   <img
                     src={`/api/books/${recentBook.id}/cover`}
@@ -374,7 +374,7 @@ export function Bookshelf() {
               </div>
 
               <div className="flex-1 min-w-0">
-                <h2 className="text-base sm:text-lg font-semibold truncate group-hover:text-amber-700 dark:group-hover:text-amber-400 transition-colors">
+                <h2 className="text-base sm:text-lg font-semibold truncate group-hover:underline underline-offset-4 transition-colors">
                   {recentBook.title}
                 </h2>
                 <p className="text-xs sm:text-sm text-[var(--text-muted)] truncate mt-0.5">
@@ -383,9 +383,9 @@ export function Bookshelf() {
                 </p>
 
                 <div className="mt-3 flex items-center gap-3">
-                  <div className="flex-1 h-1.5 rounded-full bg-black/8 dark:bg-white/10 overflow-hidden">
+                  <div className="flex-1 h-1 rounded-full bg-[var(--bg-muted)] overflow-hidden">
                     <div
-                      className="h-full bg-amber-600 rounded-full transition-all"
+                      className="h-full bg-[var(--accent)] rounded-full transition-all"
                       style={{
                         width: `${Math.min(100, Math.round(recentBook.percentage || 0))}%`,
                       }}
@@ -406,13 +406,13 @@ export function Bookshelf() {
         {/* Library Grid / List */}
         {loading ? (
           <div className="py-24 flex flex-col items-center justify-center text-[var(--text-muted)]">
-            <Loader2 className="w-6 h-6 animate-spin mb-2" />
+            <Loader2 className="w-5 h-5 animate-spin mb-2" />
             <span className="text-sm">正在加载书架…</span>
           </div>
         ) : filteredBooks.length === 0 ? (
-          <div className="py-20 px-6 rounded-2xl border-2 border-dashed border-[var(--border-subtle)] text-center">
-            <div className="w-14 h-14 rounded-2xl bg-amber-600/10 text-amber-700 dark:text-amber-400 flex items-center justify-center mx-auto mb-4">
-              <Upload className="w-7 h-7" />
+          <div className="py-20 px-6 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-card)]/50 text-center">
+            <div className="w-12 h-12 rounded-xl bg-[var(--accent-soft)] text-[var(--text-ink)] flex items-center justify-center mx-auto mb-4">
+              <Upload className="w-6 h-6" />
             </div>
             <h2 className="text-base font-semibold">
               {books.length === 0 ? "书架还是空的" : "没有找到匹配的书籍"}
@@ -425,7 +425,7 @@ export function Bookshelf() {
             {books.length === 0 && (
               <button
                 onClick={() => fileInputRef.current?.click()}
-                className="mt-5 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-sm font-medium transition-colors cursor-pointer"
+                className="mt-5 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-sm font-medium transition-colors cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 导入第一本电子书
@@ -442,7 +442,7 @@ export function Bookshelf() {
                   href={`/read/${book.id}`}
                   className="group relative flex flex-col"
                 >
-                  <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-xs group-hover:shadow-md group-hover:-translate-y-0.5 transition-all">
+                  <div className="relative aspect-[2/3] w-full rounded-lg overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-xs group-hover:shadow-md group-hover:-translate-y-0.5 transition-all">
                     {book.cover_path ? (
                       <img
                         src={`/api/books/${book.id}/cover`}
@@ -456,12 +456,12 @@ export function Bookshelf() {
                           book.id
                         )} p-4 flex flex-col justify-between text-white`}
                       >
-                        <div className="w-6 h-0.5 bg-white/40 rounded-full" />
+                        <div className="w-6 h-0.5 bg-white/35 rounded-full" />
                         <div>
                           <h3 className="font-serif text-sm sm:text-base font-semibold leading-snug line-clamp-4">
                             {book.title}
                           </h3>
-                          <p className="text-[11px] text-white/75 mt-2 truncate">
+                          <p className="text-[11px] text-white/70 mt-2 truncate">
                             {book.author}
                           </p>
                         </div>
@@ -470,9 +470,9 @@ export function Bookshelf() {
 
                     {/* Progress bar at bottom of cover */}
                     {pct > 0 && (
-                      <div className="absolute bottom-0 inset-x-0 h-1 bg-black/30">
+                      <div className="absolute bottom-0 inset-x-0 h-1 bg-black/25">
                         <div
-                          className="h-full bg-amber-500"
+                          className="h-full bg-white"
                           style={{ width: `${pct}%` }}
                         />
                       </div>
@@ -482,7 +482,7 @@ export function Bookshelf() {
                     <button
                       onClick={(e) => handleDelete(e, book)}
                       disabled={deletingId === book.id}
-                      className="absolute top-2 right-2 p-1.5 rounded-lg bg-black/55 text-white opacity-0 group-hover:opacity-100 focus:opacity-100 sm:transition-opacity hover:bg-red-600 cursor-pointer"
+                      className="absolute top-2 right-2 p-1.5 rounded-md bg-black/60 text-white opacity-0 group-hover:opacity-100 focus:opacity-100 sm:transition-opacity hover:bg-red-600 cursor-pointer"
                       title="删除书籍"
                     >
                       {deletingId === book.id ? (
@@ -494,7 +494,7 @@ export function Bookshelf() {
                   </div>
 
                   <div className="mt-2.5 px-0.5">
-                    <h3 className="text-sm font-medium leading-snug line-clamp-2 group-hover:text-amber-700 dark:group-hover:text-amber-400 transition-colors">
+                    <h3 className="text-[13px] font-medium leading-snug line-clamp-2 group-hover:underline underline-offset-4 transition-colors">
                       {book.title}
                     </h3>
                     <div className="flex items-center justify-between gap-2 mt-1 text-[11px] text-[var(--text-muted)]">
