@@ -300,7 +300,7 @@ export function OpdsBrowser() {
           <div className="flex items-center gap-2.5 min-w-0">
             <Link
               href="/"
-              className="p-2 -ml-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              className="p-2 -ml-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors"
               title="返回书架"
             >
               <ArrowLeft className="w-5 h-5" />

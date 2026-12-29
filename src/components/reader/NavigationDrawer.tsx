@@ -159,8 +159,8 @@ export function NavigationDrawer({
       }`}
     >
       {/* Tabs header */}
-      <div className="flex items-center justify-between px-3 pt-3 pb-2 border-b border-[var(--border-subtle)]">
-        <div className="flex items-center gap-0.5">
+      <div className="flex items-center justify-between gap-1 px-2.5 pt-3 pb-2 border-b border-[var(--border-subtle)]">
+        <div className="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto no-scrollbar">
           {(
             [
               { id: "toc", label: "目录", icon: List },
@@ -190,13 +190,13 @@ export function NavigationDrawer({
               <button
                 key={tab.id}
                 onClick={() => onTabChange(tab.id)}
-                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                   active
                     ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
                     : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-ink)]"
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{tab.label}</span>
                 {typeof tab.count === "number" && tab.count > 0 && (
                   <span className="text-[10px] opacity-75 tabular-nums">
@@ -207,7 +207,7 @@ export function NavigationDrawer({
             );
           })}
         </div>
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             onClick={onTogglePin}
             className={`hidden lg:inline-flex p-1.5 rounded-lg transition-colors cursor-pointer ${

@@ -13,25 +13,46 @@ export async function GET(
   const denied = await requireAuth(req);
   if (denied) return denied;
 
+  // Next.js already URL-decodes route params
   const { file } = await context.params;
-  let decoded = file;
-  try {
-    decoded = decodeURIComponent(file);
-  } catch {
+  const fullPath = resolveSafeFontPath(file);
+  if (!fullPath) {
     return NextResponse.json({ error: "无效字体文件名" }, { status: 400 });
   }
 
-  const fullPath = resolveSafeFontPath(decoded);
-  if (!fullPath || !fs.existsSync(fullPath)) {
-    return NextResponse.json({ error: "字体文件不存在" }, { status: 404 });
-  }
+  try {
+    const stat = await fs.promises.stat(fullPath);
+    if (!stat.isFile()) {
+      return NextResponse.json({ error: "字体文件不存在" }, { status: 404 });
+    }
 
-  const data = fs.readFileSync(fullPath);
-  return new NextResponse(data, {
-    status: 200,
-    headers: {
-      "Content-Type": getFontMimeType(decoded),
-      "Cache-Control": "public, max-age=31536000, immutable",
-    },
-  });
+    const etag = `"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+    if (req.headers.get("if-none-match") === etag) {
+      return new NextResponse(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          "Cache-Control": "private, max-age=86400, must-revalidate",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
+    const data = await fs.promises.readFile(fullPath);
+    return new NextResponse(data, {
+      status: 200,
+      headers: {
+        "Content-Type": getFontMimeType(file),
+        ETag: etag,
+        "Cache-Control": "private, max-age=86400, must-revalidate",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      return NextResponse.json({ error: "字体文件不存在" }, { status: 404 });
+    }
+    return NextResponse.json({ error: "读取字体失败" }, { status: 500 });
+  }
 }

@@ -541,16 +541,33 @@ export function getReaderSettings(): ReaderSettings {
   if (!raw) return DEFAULT_READER_SETTINGS;
   try {
     const parsed = JSON.parse(raw) as Partial<ReaderSettings>;
+    const legacyLayout = {
+      ...(typeof parsed.fontSize === "number" ? { fontSize: parsed.fontSize } : {}),
+      ...(typeof parsed.lineHeight === "number"
+        ? { lineHeight: parsed.lineHeight }
+        : {}),
+      ...(typeof parsed.marginHorizontal === "number"
+        ? { marginHorizontal: parsed.marginHorizontal }
+        : {}),
+      ...(parsed.spread === "auto" || parsed.spread === "none"
+        ? { spread: parsed.spread }
+        : {}),
+    };
     return {
       ...DEFAULT_READER_SETTINGS,
       ...parsed,
       mobileLayout: {
         ...DEFAULT_READER_SETTINGS.mobileLayout,
-        ...(parsed.mobileLayout || {}),
+        ...(parsed.mobileLayout
+          ? parsed.mobileLayout
+          : {
+              ...legacyLayout,
+              spread: "none" as const,
+            }),
       },
       desktopLayout: {
         ...DEFAULT_READER_SETTINGS.desktopLayout,
-        ...(parsed.desktopLayout || {}),
+        ...(parsed.desktopLayout ? parsed.desktopLayout : legacyLayout),
       },
     };
   } catch {

@@ -59,6 +59,75 @@ const VALID_PROVIDERS = new Set<TtsProvider>([
   "deepgram",
   "browser",
 ]);
+const VALID_THEMES = new Set(["light", "sepia", "dark"]);
+const VALID_FLOWS = new Set(["paginated", "scrolled"]);
+const VALID_FONTS = new Set(["system", "serif", "sans", "custom"]);
+const VALID_ALIGNS = new Set(["left", "justify"]);
+const VALID_SPREADS = new Set(["auto", "none"]);
+const VALID_WEIGHTS = new Set([300, 400, 500, 600]);
+
+function clampNum(v: unknown, min: number, max: number): number | undefined {
+  if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
+  return Math.max(min, Math.min(max, v));
+}
+
+function sanitizeLayoutPatch(raw: unknown) {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const fontSize = clampNum(obj.fontSize, 14, 28);
+  if (fontSize !== undefined) out.fontSize = Math.round(fontSize);
+  const lineHeight = clampNum(obj.lineHeight, 1.4, 2.2);
+  if (lineHeight !== undefined) out.lineHeight = Math.round(lineHeight * 100) / 100;
+  const marginHorizontal = clampNum(obj.marginHorizontal, 8, 120);
+  if (marginHorizontal !== undefined)
+    out.marginHorizontal = Math.round(marginHorizontal);
+  if (typeof obj.spread === "string" && VALID_SPREADS.has(obj.spread)) {
+    out.spread = obj.spread;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeReaderPatch(raw: Record<string, unknown>) {
+  const out: Record<string, unknown> = {};
+  if (typeof raw.theme === "string" && VALID_THEMES.has(raw.theme)) {
+    out.theme = raw.theme;
+  }
+  if (typeof raw.flow === "string" && VALID_FLOWS.has(raw.flow)) {
+    out.flow = raw.flow;
+  }
+  if (typeof raw.fontFamily === "string" && VALID_FONTS.has(raw.fontFamily)) {
+    out.fontFamily = raw.fontFamily;
+  }
+  if (typeof raw.customFont === "string" && raw.customFont.length <= 160) {
+    out.customFont = raw.customFont;
+  }
+  if (typeof raw.fontWeight === "number" && VALID_WEIGHTS.has(raw.fontWeight)) {
+    out.fontWeight = raw.fontWeight;
+  }
+  const paragraphSpacing = clampNum(raw.paragraphSpacing, 0.3, 1.5);
+  if (paragraphSpacing !== undefined) {
+    out.paragraphSpacing = Math.round(paragraphSpacing * 100) / 100;
+  }
+  if (raw.textIndent === 0 || raw.textIndent === 2) {
+    out.textIndent = raw.textIndent;
+  }
+  if (typeof raw.textAlign === "string" && VALID_ALIGNS.has(raw.textAlign)) {
+    out.textAlign = raw.textAlign;
+  }
+  if (typeof raw.overrideBookStyles === "boolean") {
+    out.overrideBookStyles = raw.overrideBookStyles;
+  }
+
+  const topLayout = sanitizeLayoutPatch(raw);
+  if (topLayout) Object.assign(out, topLayout);
+  const mobileLayout = sanitizeLayoutPatch(raw.mobileLayout);
+  if (mobileLayout) out.mobileLayout = mobileLayout;
+  const desktopLayout = sanitizeLayoutPatch(raw.desktopLayout);
+  if (desktopLayout) out.desktopLayout = desktopLayout;
+
+  return out;
+}
 
 export async function GET(req: NextRequest) {
   const denied = await requireAuth(req);
@@ -83,7 +152,12 @@ export async function PUT(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
 
   if (body.reader && typeof body.reader === "object") {
-    saveReaderSettings(body.reader);
+    const cleanPatch = sanitizeReaderPatch(
+      body.reader as Record<string, unknown>
+    );
+    if (Object.keys(cleanPatch).length > 0) {
+      saveReaderSettings(cleanPatch);
+    }
   }
 
   if (body.ai && typeof body.ai === "object") {

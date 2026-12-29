@@ -146,16 +146,24 @@ function getFontFormatForCss(filename: string): string {
   return "truetype";
 }
 
-function injectCustomFontIntoDoc(doc: Document | undefined, customFont: string) {
+function injectCustomFontIntoDoc(
+  doc: Document | undefined,
+  customFont: string,
+  fontUrl?: string
+) {
   if (!doc || !doc.head) return;
   const existing = doc.getElementById("inkleaf-custom-font");
   if (!customFont) {
     existing?.remove();
     return;
   }
-  const url = `/api/fonts/${encodeURIComponent(customFont)}`;
+  const relUrl = fontUrl || `/api/fonts/${encodeURIComponent(customFont)}`;
+  const absUrl =
+    typeof window !== "undefined" && relUrl.startsWith("/")
+      ? `${window.location.origin}${relUrl}`
+      : relUrl;
   const fmt = getFontFormatForCss(customFont);
-  const css = `@font-face { font-family: "${CUSTOM_FONT_FAMILY_NAME}"; src: url("${url}") format("${fmt}"); font-display: swap; }`;
+  const css = `@font-face { font-family: "${CUSTOM_FONT_FAMILY_NAME}"; src: url("${absUrl}") format("${fmt}"); font-display: swap; }`;
   if (existing) {
     if (existing.textContent !== css) existing.textContent = css;
   } else {
@@ -164,6 +172,10 @@ function injectCustomFontIntoDoc(doc: Document | undefined, customFont: string) 
     style.textContent = css;
     doc.head.appendChild(style);
   }
+}
+
+function isSafeLightboxUrl(url: string): boolean {
+  return url.startsWith("blob:") || url.startsWith("data:image/");
 }
 
 function isFootnoteAnchor(anchor: HTMLAnchorElement): boolean {
@@ -264,7 +276,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [error, setError] = useState("");
 
   const [deviceProfile, setDeviceProfile] = useState<"mobile" | "desktop">(
-    detectDeviceProfile
+    "desktop"
   );
   const [settings, setSettings] = useState<ReaderSettings>(
     DEFAULT_READER_SETTINGS
@@ -315,6 +327,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [selectionNoteText, setSelectionNoteText] = useState("");
   const [selectionNoteColor, setSelectionNoteColor] =
     useState<HighlightColor>("yellow");
+  const [selectionError, setSelectionError] = useState("");
 
   // Refs for epubjs lifecycle
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -334,22 +347,35 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     updated_at: number;
   } | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSettingsPatchRef = useRef<Partial<ReaderSettings>>({});
   const settingsRef = useRef(settings);
+  const customFontsRef = useRef(customFonts);
+  const deviceProfileRef = useRef(deviceProfile);
   const highlightsRef = useRef(highlights);
   const appliedHighlightCfisRef = useRef<Set<string>>(new Set());
   const pendingMarkCfiRef = useRef<string | null>(null);
   const navPinnedRef = useRef(navPinned);
+  const navHistoryRef = useRef(navHistory);
+  const modalOpenRef = useRef(false);
+  const sliderStartCfiRef = useRef<string | null>(null);
   const toggleBookmarkRef = useRef<() => void>(() => {});
   const jumpBackRef = useRef<() => void>(() => {});
 
   settingsRef.current = settings;
+  customFontsRef.current = customFonts;
+  deviceProfileRef.current = deviceProfile;
   highlightsRef.current = highlights;
   percentageRef.current = percentage;
   spineIndexRef.current = spineIndex;
   navPinnedRef.current = navPinned;
+  navHistoryRef.current = navHistory;
+  modalOpenRef.current =
+    settingsOpen || appearanceOpen || Boolean(lightboxSrc);
 
-  // Restore desktop pinned sidebar preference
+  // Sync deviceProfile & desktop pinned sidebar preference on client mount (SSR-safe)
   useEffect(() => {
+    setDeviceProfile(detectDeviceProfile());
     try {
       const savedPin = localStorage.getItem(NAV_PIN_STORAGE_KEY) === "true";
       if (savedPin && window.innerWidth >= 1024) {
@@ -361,63 +387,53 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     }
   }, []);
 
-  // Track responsive mobile/desktop profile switches
-  useEffect(() => {
-    const onResize = () => {
-      const nextProfile = detectDeviceProfile();
-      setDeviceProfile((prev) => {
-        if (prev === nextProfile) return prev;
-        setSettings((cur) => resolveSettingsForDevice(cur, nextProfile));
-        return nextProfile;
-      });
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  // Paint a temporary highlight while the selection bar / note composer is open
-  // so focusing the note textarea never loses sight of the selected text
-  useEffect(() => {
+  const clearPendingSelectionMark = useCallback(() => {
     const rendition = renditionRef.current;
     const prevPending = pendingMarkCfiRef.current;
     if (prevPending && rendition) {
-      if (!appliedHighlightCfisRef.current.has(prevPending)) {
-        try {
-          rendition.annotations.remove(prevPending, "highlight");
-        } catch {
-          // ignore
-        }
+      try {
+        rendition.annotations.remove(prevPending, "underline");
+      } catch {
+        // ignore
       }
       pendingMarkCfiRef.current = null;
     }
+  }, []);
+
+  // Paint a temporary underline mark (separate type from permanent "highlight" so it never collides)
+  // while the selection bar / note composer is open
+  useEffect(() => {
+    clearPendingSelectionMark();
+    const rendition = renditionRef.current;
 
     if (selection?.cfiRange && rendition) {
-      if (!appliedHighlightCfisRef.current.has(selection.cfiRange)) {
-        try {
-          rendition.annotations.highlight(
-            selection.cfiRange,
-            {},
-            undefined,
-            "inkleaf-pending-hl",
-            {
-              fill: "rgba(96, 165, 250, 0.28)",
-              "fill-opacity": "1",
-              "mix-blend-mode": "multiply",
-            }
-          );
-          pendingMarkCfiRef.current = selection.cfiRange;
-        } catch {
-          // ignore
-        }
+      setSelectionError("");
+      try {
+        rendition.annotations.underline(
+          selection.cfiRange,
+          {},
+          undefined,
+          "inkleaf-pending-hl",
+          {
+            stroke: "rgba(96, 165, 250, 0.9)",
+            "stroke-width": "2px",
+            fill: "rgba(96, 165, 250, 0.2)",
+            "fill-opacity": "1",
+          }
+        );
+        pendingMarkCfiRef.current = selection.cfiRange;
+      } catch {
+        // ignore
       }
     } else {
       setSelectionNoteOpen(false);
       setSelectionNoteText("");
+      setSelectionError("");
     }
-  }, [selection]);
+  }, [selection, clearPendingSelectionMark]);
 
-  const pushNavHistory = useCallback(() => {
-    const cfi = currentCfiRef.current;
+  const pushNavHistory = useCallback((overrideCfi?: string) => {
+    const cfi = overrideCfi || currentCfiRef.current;
     if (!cfi) return;
     setNavHistory((prev) => {
       if (prev.length > 0 && prev[prev.length - 1].cfi === cfi) return prev;
@@ -433,53 +449,92 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   }, []);
 
   const handleJumpBack = useCallback(() => {
-    setNavHistory((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      renditionRef.current?.display(last.cfi);
-      return prev.slice(0, -1);
-    });
+    const cur = navHistoryRef.current;
+    if (cur.length === 0) return;
+    const last = cur[cur.length - 1];
+    setNavHistory(cur.slice(0, -1));
+    renditionRef.current?.display(last.cfi);
   }, []);
   jumpBackRef.current = handleJumpBack;
 
+  const scheduleFontReadyReflow = useCallback(
+    (doc: Document | undefined, rendition: RenditionType) => {
+      const fonts = doc?.fonts;
+      if (!fonts?.ready) return;
+      fonts.ready
+        .then(() => {
+          if (renditionRef.current !== rendition) return;
+          const viewer = viewerRef.current;
+          const r = rendition as unknown as {
+            resize?: (w?: number, h?: number, cfi?: string) => void;
+          };
+          if (viewer && viewer.clientWidth > 0 && viewer.clientHeight > 0) {
+            r.resize?.(
+              viewer.clientWidth,
+              viewer.clientHeight,
+              currentCfiRef.current || undefined
+            );
+          }
+        })
+        .catch(() => {});
+    },
+    []
+  );
+
   const applyThemeToRendition = useCallback(
     (rendition: RenditionType, s: ReaderSettings) => {
-      const t = THEME_STYLES[s.theme];
+      const t = THEME_STYLES[s.theme] ?? THEME_STYLES.light;
       const useCustom = s.fontFamily === "custom" && Boolean(s.customFont);
+      const customFontEntry = useCustom
+        ? customFontsRef.current.find((f) => f.file === s.customFont)
+        : undefined;
       const font = useCustom
         ? `"${CUSTOM_FONT_FAMILY_NAME}", ${FONT_STACKS.serif}`
-        : FONT_STACKS[s.fontFamily === "custom" ? "serif" : s.fontFamily];
+        : FONT_STACKS[s.fontFamily === "custom" ? "serif" : s.fontFamily] ||
+          FONT_STACKS.serif;
       const weight = s.fontWeight || 400;
       const paraSpacing = s.paragraphSpacing ?? 0.75;
       const indent = s.textIndent ?? 0;
       const align = s.textAlign || "left";
       const force = s.overrideBookStyles ?? true;
-      const imp = force ? " !important" : "";
 
       const contents = rendition.getContents() as unknown as Array<{
         document?: Document;
       }>;
       contents?.forEach((c) => {
-        c.document?.getElementById("epubjs-inserted-css-default")?.replaceChildren();
-        injectCustomFontIntoDoc(c.document, useCustom ? s.customFont : "");
+        // Remove the old CSSOM stylesheet element so insertRule() rules don't accumulate or linger
+        c.document?.getElementById("epubjs-inserted-css-default")?.remove();
+        injectCustomFontIntoDoc(
+          c.document,
+          useCustom ? s.customFont : "",
+          customFontEntry?.url
+        );
+        if (useCustom) {
+          scheduleFontReadyReflow(c.document, rendition);
+        }
       });
+
+      const bodyRules: Record<string, string> = {
+        background: `${t.bg} !important`,
+        color: `${t.fg} !important`,
+        "font-size": `${s.fontSize}px${force ? " !important" : ""}`,
+        "padding-top": "12px !important",
+        "padding-bottom": "24px !important",
+        "-webkit-font-smoothing": "antialiased",
+      };
+
+      if (force) {
+        bodyRules["font-family"] = `${font} !important`;
+        bodyRules["font-weight"] = `${weight} !important`;
+        bodyRules["line-height"] = `${s.lineHeight} !important`;
+        bodyRules["text-align"] = `${align} !important`;
+      }
 
       const rules: Record<string, Record<string, string>> = {
         html: {
           background: `${t.bg} !important`,
         },
-        body: {
-          background: `${t.bg} !important`,
-          color: `${t.fg} !important`,
-          "font-family": `${font}${imp}`,
-          "font-size": `${s.fontSize}px${imp}`,
-          "font-weight": `${weight}${imp}`,
-          "line-height": `${s.lineHeight}${imp}`,
-          "text-align": `${align}${imp}`,
-          "padding-top": "12px !important",
-          "padding-bottom": "24px !important",
-          "-webkit-font-smoothing": "antialiased",
-        },
+        body: bodyRules,
         a: {
           color: `${t.link} !important`,
           "text-decoration-color": "rgba(113,113,122,0.45)",
@@ -511,13 +566,22 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
       rendition.themes.default(rules);
 
-      rendition.themes.override("font-size", `${s.fontSize}px`, force);
-      rendition.themes.override("line-height", String(s.lineHeight), force);
-      rendition.themes.override("font-family", font, force);
-      rendition.themes.override("color", t.fg, true);
-      rendition.themes.override("background", t.bg, true);
+      const themesApi = rendition.themes as unknown as {
+        override: (name: string, value: string, priority?: boolean) => void;
+        removeOverride?: (name: string) => void;
+      };
+      themesApi.override("font-size", `${s.fontSize}px`, force);
+      if (force) {
+        themesApi.override("line-height", String(s.lineHeight), true);
+        themesApi.override("font-family", font, true);
+      } else {
+        themesApi.removeOverride?.("line-height");
+        themesApi.removeOverride?.("font-family");
+      }
+      themesApi.override("color", t.fg, true);
+      themesApi.override("background", t.bg, true);
     },
-    []
+    [scheduleFontReadyReflow]
   );
 
   const syncHighlightsToRendition = useCallback(
@@ -644,6 +708,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       }
       viewerRef.current.innerHTML = "";
       appliedHighlightCfisRef.current.clear();
+      pendingMarkCfiRef.current = null;
+      setSelection(null);
 
       const isScrolled = s.flow === "scrolled";
       const rendition = book.renderTo(viewerRef.current, {
@@ -733,12 +799,21 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           const win = view?.window;
           if (!doc || !win) return;
 
-          // Inject active local custom font into newly rendered chapter iframe
+          // Inject active local custom font into newly rendered chapter iframe & reflow on load
           const curS = settingsRef.current;
+          const useCustom =
+            curS.fontFamily === "custom" && Boolean(curS.customFont);
+          const customFontEntry = useCustom
+            ? customFontsRef.current.find((f) => f.file === curS.customFont)
+            : undefined;
           injectCustomFontIntoDoc(
             doc,
-            curS.fontFamily === "custom" ? curS.customFont : ""
+            useCustom ? curS.customFont : "",
+            customFontEntry?.url
           );
+          if (useCustom) {
+            scheduleFontReadyReflow(doc, rendition);
+          }
 
           // Prevent duplicate listener binding if epubjs re-emits rendered for same doc
           const flaggedDoc = doc as Document & { __inkleafBound?: boolean };
@@ -753,6 +828,21 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           let touchStartTime = 0;
           let touchMoved = false;
           let lastTouchHandledAt = 0;
+
+          const resolveSectionRelativeHref = (rawHref: string): string => {
+            const hashIdx = rawHref.indexOf("#");
+            const filePart = hashIdx >= 0 ? rawHref.slice(0, hashIdx) : rawHref;
+            const fragPart = hashIdx >= 0 ? rawHref.slice(hashIdx) : "";
+            const baseHref = section?.href || "";
+            if (!filePart) {
+              return baseHref ? `${baseHref}${fragPart}` : rawHref;
+            }
+            const baseDir = baseHref.includes("/")
+              ? baseHref.slice(0, baseHref.lastIndexOf("/") + 1)
+              : "";
+            const resolvedPath = normalizeHref(baseDir + filePart);
+            return `${resolvedPath}${fragPart}`;
+          };
 
           const computeViewportRatio = (clientX: number, screenX?: number): number => {
             const containerEl = viewerRef.current;
@@ -794,23 +884,61 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           const tryOpenImage = (target: HTMLElement | null): boolean => {
             const imgEl = target?.closest("img") as HTMLImageElement | null;
             if (imgEl && imgEl.src) {
-              setLightboxZoom(1);
-              setLightboxSrc(imgEl.src);
-              return true;
+              if (isSafeLightboxUrl(imgEl.src)) {
+                setLightboxZoom(1);
+                setLightboxSrc(imgEl.src);
+                return true;
+              }
+              return false;
             }
             const svgImage = target?.closest("image") as SVGImageElement | null;
             if (svgImage) {
-              const href =
+              const rawHref =
                 svgImage.getAttribute("href") ||
                 svgImage.getAttribute("xlink:href") ||
                 "";
-              if (href) {
+              if (!rawHref) return false;
+              if (isSafeLightboxUrl(rawHref)) {
                 setLightboxZoom(1);
-                setLightboxSrc(href);
+                setLightboxSrc(rawHref);
+                return true;
+              }
+              // Resolve relative EPUB archive path for SVG <image>
+              const resolvedPath = resolveSectionRelativeHref(rawHref).split("#")[0];
+              const archive = (
+                book as unknown as {
+                  archive?: { createUrl?: (path: string) => Promise<string> };
+                }
+              ).archive;
+              if (archive?.createUrl && resolvedPath) {
+                archive
+                  .createUrl(resolvedPath)
+                  .then((blobUrl) => {
+                    if (blobUrl && isSafeLightboxUrl(blobUrl)) {
+                      setLightboxZoom(1);
+                      setLightboxSrc(blobUrl);
+                    }
+                  })
+                  .catch(() => {});
                 return true;
               }
             }
             return false;
+          };
+
+          const findElementByIdOrName = (
+            targetDoc: Document | null,
+            id: string
+          ): Element | null => {
+            if (!targetDoc) return null;
+            const byId = targetDoc.getElementById(id);
+            if (byId) return byId;
+            // Fallback for EPUB 2 <a name="..."> anchors
+            const anchors = targetDoc.getElementsByTagName("a");
+            for (let i = 0; i < anchors.length; i++) {
+              if (anchors[i].getAttribute("name") === id) return anchors[i];
+            }
+            return null;
           };
 
           const resolveFootnotePreview = async (
@@ -820,30 +948,30 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             const hashIdx = rawHref.indexOf("#");
             if (hashIdx < 0) return false;
             const filePart = rawHref.slice(0, hashIdx);
-            const targetId = decodeURIComponent(rawHref.slice(hashIdx + 1));
+            const rawFrag = rawHref.slice(hashIdx + 1);
+            let targetId = rawFrag;
+            try {
+              targetId = decodeURIComponent(rawFrag);
+            } catch {
+              // keep raw fragment
+            }
             if (!targetId) return false;
 
             const titleLabel = (anchor.textContent || "注释").trim();
             let foundText = "";
-            let resolvedTargetHref = rawHref;
+            const resolvedTargetHref = resolveSectionRelativeHref(rawHref);
 
             // 1. Same-document footnote lookup
             if (!filePart) {
-              const el = doc.getElementById(targetId);
+              const el = findElementByIdOrName(doc, targetId);
               if (el) {
-                const container =
-                  el.closest("aside, li, dd, p, div") || el;
+                const container = el.closest("aside, li, dd, p, div") || el;
                 foundText = extractFootnoteText(container);
               }
             } else {
               // 2. Cross-document footnote lookup via epubjs book.load
               try {
-                const baseHref = section?.href || "";
-                const baseDir = baseHref.includes("/")
-                  ? baseHref.slice(0, baseHref.lastIndexOf("/") + 1)
-                  : "";
-                const resolvedPath = normalizeHref(baseDir + filePart);
-                resolvedTargetHref = `${resolvedPath}#${targetId}`;
+                const resolvedPath = resolvedTargetHref.split("#")[0];
                 const loaded = (await book.load(resolvedPath)) as
                   | Document
                   | string
@@ -857,10 +985,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                 } else if (loaded && typeof loaded.getElementById === "function") {
                   targetDoc = loaded;
                 }
-                const el = targetDoc?.getElementById(targetId);
+                const el = findElementByIdOrName(targetDoc, targetId);
                 if (el) {
-                  const container =
-                    el.closest("aside, li, dd, p, div") || el;
+                  const container = el.closest("aside, li, dd, p, div") || el;
                   foundText = extractFootnoteText(container);
                 }
               } catch {
@@ -943,59 +1070,72 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             { passive: true }
           );
 
-          doc.addEventListener("click", (e: MouseEvent) => {
-            // Skip synthetic click fired right after touch handling
-            if (Date.now() - lastTouchHandledAt < 500) return;
-
-            const selText = win.getSelection()?.toString()?.trim();
-            if (selText) return;
-            const target = e.target as HTMLElement | null;
-
-            const anchor = target?.closest("a") as HTMLAnchorElement | null;
-            if (anchor) {
-              if (isFootnoteAnchor(anchor)) {
-                e.preventDefault();
-                e.stopPropagation();
-                resolveFootnotePreview(anchor).then((shown) => {
-                  if (!shown) {
-                    const href = anchor.getAttribute("href");
-                    if (href) {
-                      pushNavHistory();
-                      rendition.display(href);
+          // Capture phase ensures footnote interception runs BEFORE epubjs's link.onclick handler
+          doc.addEventListener(
+            "click",
+            (e: MouseEvent) => {
+              const target = e.target as HTMLElement | null;
+              const anchor = target?.closest("a") as HTMLAnchorElement | null;
+              if (anchor) {
+                if (isFootnoteAnchor(anchor)) {
+                  e.preventDefault();
+                  e.stopImmediatePropagation();
+                  resolveFootnotePreview(anchor).then((shown) => {
+                    if (!shown) {
+                      const rawHref = anchor.getAttribute("href");
+                      if (rawHref) {
+                        pushNavHistory();
+                        rendition.display(resolveSectionRelativeHref(rawHref));
+                      }
                     }
-                  }
-                });
+                  });
+                  return;
+                }
+                // Regular internal book link: record jump-back location before epubjs navigates
+                const href = anchor.getAttribute("href") || "";
+                if (href && !/^https?:\/\//i.test(href)) {
+                  pushNavHistory();
+                }
                 return;
               }
-              // Regular internal book link: record jump-back location
-              const href = anchor.getAttribute("href") || "";
-              if (href && !/^https?:\/\//i.test(href)) {
-                pushNavHistory();
+
+              // Skip synthetic click fired right after touch handling
+              if (Date.now() - lastTouchHandledAt < 500) return;
+
+              const selText = win.getSelection()?.toString()?.trim();
+              if (selText) return;
+
+              if (tryOpenImage(target)) {
+                e.preventDefault();
+                return;
               }
-              return;
-            }
 
-            if (tryOpenImage(target)) {
-              e.preventDefault();
-              return;
-            }
-
-            handleZoneTap(e.clientX, e.screenX);
-          });
+              handleZoneTap(e.clientX, e.screenX);
+            },
+            true
+          );
 
           doc.addEventListener("keydown", (e: KeyboardEvent) => {
             if (e.metaKey || e.ctrlKey) return;
             if (
-              e.key === "ArrowRight" ||
-              e.key === "PageDown" ||
-              (e.key === " " && !e.shiftKey)
+              e.key === "Backspace" ||
+              (e.altKey && e.key === "ArrowLeft")
+            ) {
+              e.preventDefault();
+              jumpBackRef.current();
+            } else if (
+              !e.altKey &&
+              (e.key === "ArrowRight" ||
+                e.key === "PageDown" ||
+                (e.key === " " && !e.shiftKey))
             ) {
               e.preventDefault();
               rendition.next();
             } else if (
-              e.key === "ArrowLeft" ||
-              e.key === "PageUp" ||
-              (e.key === " " && e.shiftKey)
+              !e.altKey &&
+              (e.key === "ArrowLeft" ||
+                e.key === "PageUp" ||
+                (e.key === " " && e.shiftKey))
             ) {
               e.preventDefault();
               rendition.prev();
@@ -1012,7 +1152,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               toggleBookmarkRef.current();
             } else if (e.key === "[") {
               e.preventDefault();
-              const prevIdx = Math.max(0, spineIndexRef.current - 1);
+              if (spineIndexRef.current <= 0) return;
+              const prevIdx = spineIndexRef.current - 1;
               const item = book.spine.get(prevIdx) as { href?: string } | null;
               if (item?.href) {
                 pushNavHistory();
@@ -1026,12 +1167,6 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                 pushNavHistory();
                 rendition.display(item.href);
               }
-            } else if (
-              e.key === "Backspace" ||
-              (e.altKey && e.key === "ArrowLeft")
-            ) {
-              e.preventDefault();
-              jumpBackRef.current();
             } else if (e.key === "Escape") {
               setLightboxSrc(null);
               setFootnote(null);
@@ -1052,8 +1187,40 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         rendition.display();
       }
     },
-    [applyThemeToRendition, pushNavHistory, scheduleProgressSync, syncHighlightsToRendition]
+    [
+      applyThemeToRendition,
+      pushNavHistory,
+      scheduleFontReadyReflow,
+      scheduleProgressSync,
+      syncHighlightsToRendition,
+    ]
   );
+
+  // Reapply typography or remount spread when window crosses mobile/desktop breakpoint
+  useEffect(() => {
+    const onResize = () => {
+      const nextProfile = detectDeviceProfile();
+      if (nextProfile === deviceProfileRef.current) return;
+      deviceProfileRef.current = nextProfile;
+      setDeviceProfile(nextProfile);
+
+      const prev = settingsRef.current;
+      const next = resolveSettingsForDevice(prev, nextProfile);
+      setSettings(next);
+
+      if (epubBookRef.current && next.spread !== prev.spread) {
+        mountRendition(
+          epubBookRef.current,
+          currentCfiRef.current || undefined,
+          next
+        );
+      } else if (renditionRef.current) {
+        applyThemeToRendition(renditionRef.current, next);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [applyThemeToRendition, mountRendition]);
 
   // Initial load: fetch metadata + settings + local custom fonts + EPUB binary
   useEffect(() => {
@@ -1088,15 +1255,28 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
         const settingsData = settingsRes.ok ? await settingsRes.json() : null;
         const fontsData = fontsRes.ok ? await fontsRes.json() : null;
+        const availableFonts: CustomFontInfo[] = fontsData?.fonts || [];
         const rawSettings: ReaderSettings = settingsData?.reader
           ? { ...DEFAULT_READER_SETTINGS, ...settingsData.reader }
           : DEFAULT_READER_SETTINGS;
         const profile = detectDeviceProfile();
         const loadedSettings = resolveSettingsForDevice(rawSettings, profile);
 
+        // Fallback gracefully if customFont was deleted on another device
+        if (
+          loadedSettings.fontFamily === "custom" &&
+          (!loadedSettings.customFont ||
+            !availableFonts.some((f) => f.file === loadedSettings.customFont))
+        ) {
+          loadedSettings.fontFamily = "serif";
+          loadedSettings.customFont = "";
+        }
+
         if (cancelled) return;
+        customFontsRef.current = availableFonts;
+        deviceProfileRef.current = profile;
         setDeviceProfile(profile);
-        setCustomFonts(fontsData?.fonts || []);
+        setCustomFonts(availableFonts);
         setBookMeta(metaData.book);
         setBookmarks(metaData.bookmarks || []);
         setHighlights(metaData.highlights || []);
@@ -1235,7 +1415,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) {
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
         if (e.key === "Escape") {
           (target as HTMLElement).blur?.();
         }
@@ -1243,17 +1428,35 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       }
       if (e.metaKey || e.ctrlKey) return;
 
-      if (
-        e.key === "ArrowRight" ||
-        e.key === "PageDown" ||
-        (e.key === " " && !e.shiftKey && tag !== "BUTTON" && tag !== "A")
+      if (e.key === "Escape") {
+        setLightboxSrc(null);
+        setFootnote(null);
+        setAiOpen(false);
+        setAppearanceOpen(false);
+        setSelection(null);
+        if (!navPinnedRef.current) setNavOpen(false);
+        return;
+      }
+
+      // Don't hijack reader shortcuts while a modal/popover/lightbox is open
+      if (modalOpenRef.current) return;
+
+      if (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) {
+        e.preventDefault();
+        jumpBackRef.current();
+      } else if (
+        !e.altKey &&
+        (e.key === "ArrowRight" ||
+          e.key === "PageDown" ||
+          (e.key === " " && !e.shiftKey && tag !== "BUTTON" && tag !== "A"))
       ) {
         e.preventDefault();
         renditionRef.current?.next();
       } else if (
-        e.key === "ArrowLeft" ||
-        e.key === "PageUp" ||
-        (e.key === " " && e.shiftKey && tag !== "BUTTON" && tag !== "A")
+        !e.altKey &&
+        (e.key === "ArrowLeft" ||
+          e.key === "PageUp" ||
+          (e.key === " " && e.shiftKey && tag !== "BUTTON" && tag !== "A"))
       ) {
         e.preventDefault();
         renditionRef.current?.prev();
@@ -1271,8 +1474,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       } else if (e.key === "[") {
         e.preventDefault();
         const book = epubBookRef.current;
-        if (book) {
-          const prevIdx = Math.max(0, spineIndexRef.current - 1);
+        if (book && spineIndexRef.current > 0) {
+          const prevIdx = spineIndexRef.current - 1;
           const item = book.spine.get(prevIdx) as { href?: string } | null;
           if (item?.href) {
             pushNavHistory();
@@ -1290,27 +1493,24 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             renditionRef.current?.display(item.href);
           }
         }
-      } else if (
-        e.key === "Backspace" ||
-        (e.altKey && e.key === "ArrowLeft")
-      ) {
-        e.preventDefault();
-        jumpBackRef.current();
-      } else if (e.key === "Escape") {
-        setLightboxSrc(null);
-        setFootnote(null);
-        setAiOpen(false);
-        setAppearanceOpen(false);
-        setSelection(null);
-        if (!navPinnedRef.current) setNavOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pushNavHistory]);
 
+  // Clean up debounced settings timer on unmount
+  useEffect(() => {
+    return () => {
+      if (settingsSaveTimerRef.current) {
+        clearTimeout(settingsSaveTimerRef.current);
+      }
+    };
+  }, []);
+
   // Update appearance settings (layout properties saved per device profile: mobile vs desktop)
   async function handleUpdateSettings(patch: Partial<ReaderSettings>) {
+    const cur = settingsRef.current;
     const profile = detectDeviceProfile();
     const layoutKeys: Array<keyof DeviceLayoutSettings> = [
       "fontSize",
@@ -1327,24 +1527,25 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
     const nextMobileLayout =
       profile === "mobile"
-        ? { ...(settings.mobileLayout || {}), ...layoutPatch }
-        : settings.mobileLayout;
+        ? { ...(cur.mobileLayout || {}), ...layoutPatch }
+        : cur.mobileLayout;
     const nextDesktopLayout =
       profile === "desktop"
-        ? { ...(settings.desktopLayout || {}), ...layoutPatch }
-        : settings.desktopLayout;
+        ? { ...(cur.desktopLayout || {}), ...layoutPatch }
+        : cur.desktopLayout;
 
     const next: ReaderSettings = {
-      ...settings,
+      ...cur,
       ...patch,
       mobileLayout: nextMobileLayout,
       desktopLayout: nextDesktopLayout,
     };
 
     const needRemount =
-      (patch.flow !== undefined && patch.flow !== settings.flow) ||
-      (patch.spread !== undefined && patch.spread !== settings.spread);
+      (patch.flow !== undefined && patch.flow !== cur.flow) ||
+      (patch.spread !== undefined && patch.spread !== cur.spread);
 
+    settingsRef.current = next;
     setSettings(next);
 
     if (needRemount && epubBookRef.current) {
@@ -1357,8 +1558,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       applyThemeToRendition(renditionRef.current, next);
     }
 
-    // Only overwrite top-level global fields + current device's layout bucket in SQLite
-    const serverPatch: Partial<ReaderSettings> = {};
+    // Merge and debounce PUT /api/settings so rapid slider drags never race out-of-order
+    const serverPatch: Partial<ReaderSettings> = {
+      ...pendingSettingsPatchRef.current,
+    };
     if (patch.theme !== undefined) serverPatch.theme = patch.theme;
     if (patch.flow !== undefined) serverPatch.flow = patch.flow;
     if (patch.fontFamily !== undefined) serverPatch.fontFamily = patch.fontFamily;
@@ -1379,11 +1582,18 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       }
     }
 
-    fetch("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reader: serverPatch }),
-    }).catch(() => {});
+    pendingSettingsPatchRef.current = serverPatch;
+    if (settingsSaveTimerRef.current) clearTimeout(settingsSaveTimerRef.current);
+    settingsSaveTimerRef.current = setTimeout(() => {
+      const payload = pendingSettingsPatchRef.current;
+      pendingSettingsPatchRef.current = {};
+      if (Object.keys(payload).length === 0) return;
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reader: payload }),
+      }).catch(() => {});
+    }, 300);
   }
 
   function handleToggleNavPin() {
@@ -1452,28 +1662,53 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     }
   }
 
+  function clearIframeSelection() {
+    const rendition = renditionRef.current;
+    if (!rendition) return;
+    const contents = rendition.getContents() as unknown as Array<{
+      window?: Window;
+    }>;
+    contents?.forEach((c) => {
+      try {
+        c.window?.getSelection()?.removeAllRanges();
+      } catch {
+        // ignore
+      }
+    });
+  }
+
   // Highlights
   async function handleCreateHighlight(color: HighlightColor, note = "") {
     if (!selection) return;
     const { cfiRange, text } = selection;
-    setSelection(null);
-    setSelectionNoteOpen(false);
-    setSelectionNoteText("");
+    setSelectionError("");
 
-    const res = await fetch(`/api/books/${bookId}/highlights`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        cfi_range: cfiRange,
-        text,
-        note: note.trim(),
-        color,
-        chapter_title: chapterTitle,
-      }),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetch(`/api/books/${bookId}/highlights`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cfi_range: cfiRange,
+          text,
+          note: note.trim(),
+          color,
+          chapter_title: chapterTitle,
+        }),
+      });
+      if (!res.ok) {
+        setSelectionError("保存划线失败，请重试");
+        return;
+      }
+
       const data = await res.json();
       const created: Highlight = data.highlight;
+
+      clearPendingSelectionMark();
+      clearIframeSelection();
+      setSelection(null);
+      setSelectionNoteOpen(false);
+      setSelectionNoteText("");
+
       setHighlights((prev) => {
         const exists = prev.some(
           (h) => h.id === created.id || h.cfi_range === created.cfi_range
@@ -1501,6 +1736,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         }
         syncHighlightsToRendition(renditionRef.current, [created]);
       }
+    } catch {
+      setSelectionError("网络异常，保存失败");
     }
   }
 
@@ -1542,8 +1779,21 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     renditionRef.current?.display(target);
   }
 
-  function handleSliderChange(nextPct: number) {
-    pushNavHistory();
+  function handleSliderStart() {
+    if (!sliderStartCfiRef.current && currentCfiRef.current) {
+      sliderStartCfiRef.current = currentCfiRef.current;
+    }
+  }
+
+  function handleSliderInput(nextPct: number) {
+    setPercentage(nextPct);
+  }
+
+  function handleSliderCommit(nextPct: number) {
+    const preDragCfi = sliderStartCfiRef.current || currentCfiRef.current;
+    sliderStartCfiRef.current = null;
+    if (preDragCfi) pushNavHistory(preDragCfi);
+
     setPercentage(nextPct);
     const book = epubBookRef.current;
     if (!book) return;
@@ -1767,12 +2017,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     );
   }
 
-  const themeStyle = THEME_STYLES[settings.theme];
+  const themeStyle = THEME_STYLES[settings.theme] ?? THEME_STYLES.light;
 
   const lastJump = navHistory.length > 0 ? navHistory[navHistory.length - 1] : null;
 
   return (
     <div
+      data-reader-theme={settings.theme}
       className="fixed inset-0 flex overflow-hidden transition-colors duration-200"
       style={{ backgroundColor: themeStyle.bg, color: themeStyle.fg }}
     >
@@ -1811,7 +2062,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             <div className="flex items-center gap-1.5 min-w-0">
               <Link
                 href="/"
-                className="p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors shrink-0"
+                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors shrink-0"
                 title="返回书架"
               >
                 <ArrowLeft className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -1857,10 +2108,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                     setNavOpen(true);
                   }
                 }}
-                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
-                  navOpen && navTab === "toc"
-                    ? "bg-black/8 dark:bg-white/15"
-                    : ""
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  navOpen && navTab === "toc" ? "bg-[var(--accent-soft)]" : ""
                 }`}
                 title="目录与笔记 (T)"
               >
@@ -1871,10 +2120,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                   setNavTab("search");
                   setNavOpen(true);
                 }}
-                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
-                  navOpen && navTab === "search"
-                    ? "bg-black/8 dark:bg-white/15"
-                    : ""
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  navOpen && navTab === "search" ? "bg-[var(--accent-soft)]" : ""
                 }`}
                 title="全书搜索 (/)"
               >
@@ -1882,8 +2129,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               </button>
               <button
                 onClick={handleToggleBookmark}
-                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
-                  existingBookmark ? "bg-black/8 dark:bg-white/15" : ""
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  existingBookmark ? "bg-[var(--accent-soft)]" : ""
                 }`}
                 title={existingBookmark ? "取消书签 (B)" : "添加书签 (B)"}
               >
@@ -1895,8 +2142,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               </button>
               <button
                 onClick={() => setTtsOpen((v) => !v)}
-                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
-                  ttsOpen ? "bg-black/10 dark:bg-white/15" : ""
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  ttsOpen ? "bg-[var(--accent-soft)]" : ""
                 }`}
                 title="听书 (TTS 朗读)"
               >
@@ -1904,8 +2151,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               </button>
               <button
                 onClick={() => setAppearanceOpen((v) => !v)}
-                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
-                  appearanceOpen ? "bg-black/10 dark:bg-white/15" : ""
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  appearanceOpen ? "bg-[var(--accent-soft)]" : ""
                 }`}
                 title="排版与主题"
               >
@@ -1913,7 +2160,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               </button>
               <button
                 onClick={() => setAiOpen(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 ml-0.5 rounded-lg bg-black/[0.07] dark:bg-white/[0.1] hover:bg-black/[0.12] dark:hover:bg-white/[0.16] text-xs font-medium transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 ml-0.5 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--bg-muted)] text-xs font-medium transition-colors cursor-pointer"
                 title="AI 伴读助手"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -1925,17 +2172,27 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
         {/* Sync Toast Notice */}
         {syncNotice && (
-          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-zinc-900/92 text-zinc-100 text-xs shadow-lg">
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] text-xs shadow-lg">
             {syncNotice}
           </div>
         )}
 
         {/* Main Reader Viewport */}
         <div
-          className="relative flex-1 w-full h-full pt-13 pb-12"
+          className="relative flex-1 w-full h-full"
+          style={{
+            paddingTop: "calc(3.25rem + env(safe-area-inset-top, 0px))",
+            paddingBottom: "calc(3rem + env(safe-area-inset-bottom, 0px))",
+          }}
           onClick={(e) => {
             const target = e.target as HTMLElement | null;
-            if (target?.closest("button, a, input, textarea")) return;
+            if (
+              target?.closest(
+                "button, a, input, textarea, svg, .inkleaf-hl, .inkleaf-pending-hl"
+              )
+            ) {
+              return;
+            }
             setFootnote(null);
             if (settingsRef.current.flow !== "paginated") {
               setBarsVisible((v) => !v);
@@ -1973,14 +2230,14 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             <>
               <button
                 onClick={() => renditionRef.current?.prev()}
-                className="hidden sm:flex absolute left-1.5 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-20 hover:opacity-80 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer"
+                className="hidden sm:flex absolute left-1.5 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-20 hover:opacity-80 hover:bg-[var(--bg-hover)] transition-all cursor-pointer"
                 aria-label="上一页"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
               <button
                 onClick={() => renditionRef.current?.next()}
-                className="hidden sm:flex absolute right-1.5 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-20 hover:opacity-80 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer"
+                className="hidden sm:flex absolute right-1.5 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-20 hover:opacity-80 hover:bg-[var(--bg-hover)] transition-all cursor-pointer"
                 aria-label="下一页"
               >
                 <ChevronRight className="w-5 h-5" />
@@ -2179,8 +2436,33 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                 </div>
               </div>
             )}
+
+            {selectionError && (
+              <p className="text-[11px] text-red-500">{selectionError}</p>
+            )}
           </div>
         )}
+
+        {/* TTS Player docked inside reader column so pinned sidebar never overlaps it */}
+        <TtsPlayerBar
+          open={ttsOpen}
+          onClose={() => setTtsOpen(false)}
+          bookId={bookId}
+          bookTitle={bookMeta?.title || ""}
+          bookAuthor={bookMeta?.author || ""}
+          hasCover={Boolean(bookMeta?.cover_path)}
+          spineIndex={spineIndex}
+          settingsVersion={settingsVersion}
+          pageSyncVersion={pageSyncVersion}
+          getVisiblePageAnchor={getVisiblePageAnchor}
+          onSentenceChange={syncPageToSentence}
+          onAdvanceChapter={(href, nextIdx) => {
+            ttsDrivingUntilRef.current = Date.now() + 1800;
+            setSpineIndex(nextIdx);
+            renditionRef.current?.display(href);
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
 
         {/* Bottom Progress Bar */}
         <footer
@@ -2195,7 +2477,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           <div className="max-w-4xl mx-auto px-4 h-12 flex items-center gap-3">
             <button
               onClick={() => renditionRef.current?.prev()}
-              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
               title="上一页"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -2207,7 +2489,19 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               max={100}
               step={0.5}
               value={percentage}
-              onChange={(e) => handleSliderChange(Number(e.target.value))}
+              onPointerDown={handleSliderStart}
+              onTouchStart={handleSliderStart}
+              onKeyDown={handleSliderStart}
+              onChange={(e) => handleSliderInput(Number(e.target.value))}
+              onPointerUp={(e) =>
+                handleSliderCommit(Number((e.target as HTMLInputElement).value))
+              }
+              onTouchEnd={(e) =>
+                handleSliderCommit(Number((e.target as HTMLInputElement).value))
+              }
+              onKeyUp={(e) =>
+                handleSliderCommit(Number((e.target as HTMLInputElement).value))
+              }
               className="flex-1 accent-[var(--accent)] h-1.5"
               aria-label="阅读进度"
             />
@@ -2218,7 +2512,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
             <button
               onClick={() => renditionRef.current?.next()}
-              className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
               title="下一页"
             >
               <ChevronRight className="w-4 h-4" />
@@ -2230,7 +2524,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       {/* Image Lightbox Modal */}
       {lightboxSrc && (
         <div
-          className="fixed inset-0 z-50 bg-black/88 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/88 backdrop-blur-xs flex p-4 overflow-auto"
           onClick={() => setLightboxSrc(null)}
         >
           <div
@@ -2267,7 +2561,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             </button>
           </div>
           <div
-            className="max-w-[94vw] max-h-[88vh] overflow-auto flex items-center justify-center"
+            className="m-auto p-2"
             onClick={(e) => e.stopPropagation()}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -2275,35 +2569,20 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               src={lightboxSrc}
               alt="插图预览"
               onClick={() => setLightboxZoom((z) => (z === 1 ? 1.75 : 1))}
-              style={{
-                transform: `scale(${lightboxZoom})`,
-                transformOrigin: "center center",
-              }}
-              className="max-w-full max-h-[84vh] object-contain rounded-lg transition-transform duration-150 cursor-zoom-in"
+              style={
+                lightboxZoom > 1
+                  ? { width: `${Math.round(lightboxZoom * 70)}vw`, maxWidth: "none" }
+                  : undefined
+              }
+              className={`block rounded-lg transition-all duration-150 ${
+                lightboxZoom > 1
+                  ? "h-auto cursor-zoom-out"
+                  : "max-w-[92vw] max-h-[84vh] object-contain cursor-zoom-in"
+              }`}
             />
           </div>
         </div>
       )}
-
-      <TtsPlayerBar
-        open={ttsOpen}
-        onClose={() => setTtsOpen(false)}
-        bookId={bookId}
-        bookTitle={bookMeta?.title || ""}
-        bookAuthor={bookMeta?.author || ""}
-        hasCover={Boolean(bookMeta?.cover_path)}
-        spineIndex={spineIndex}
-        settingsVersion={settingsVersion}
-        pageSyncVersion={pageSyncVersion}
-        getVisiblePageAnchor={getVisiblePageAnchor}
-        onSentenceChange={syncPageToSentence}
-        onAdvanceChapter={(href, nextIdx) => {
-          ttsDrivingUntilRef.current = Date.now() + 1800;
-          setSpineIndex(nextIdx);
-          renditionRef.current?.display(href);
-        }}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
 
       <AppearancePanel
         open={appearanceOpen}

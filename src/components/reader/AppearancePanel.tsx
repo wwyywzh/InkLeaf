@@ -93,19 +93,22 @@ export function AppearancePanel({
   }
 
   async function handleDeleteFont(file: string) {
+    setFontError("");
     try {
       const res = await fetch(`/api/fonts?file=${encodeURIComponent(file)}`, {
         method: "DELETE",
       });
-      if (res.ok) {
-        const data = await res.json();
-        onFontsChange(data.fonts || []);
-        if (settings.customFont === file) {
-          onChange({ fontFamily: "serif", customFont: "" });
-        }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFontError(data.error || "删除字体失败");
+        return;
+      }
+      onFontsChange(data.fonts || []);
+      if (settings.customFont === file) {
+        onChange({ fontFamily: "serif", customFont: "" });
       }
     } catch {
-      // ignore
+      setFontError("网络异常，字体删除失败");
     }
   }
 
@@ -155,7 +158,7 @@ export function AppearancePanel({
                 className={`py-2 rounded-lg text-xs font-medium border transition-all cursor-pointer ${
                   settings.theme === t.id
                     ? "ring-2 ring-[var(--accent)] border-transparent"
-                    : "border-black/15"
+                    : "border-[var(--border-strong)]"
                 }`}
               >
                 {t.label}

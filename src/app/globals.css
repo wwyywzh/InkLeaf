@@ -34,6 +34,59 @@
   }
 }
 
+/* Reader-scoped theme tokens so reader chrome, sliders, sidebars & popovers
+   always harmonize with the selected reading theme regardless of OS dark/light mode */
+[data-reader-theme="light"] {
+  --bg-paper: #f7f7f5;
+  --bg-card: #ffffff;
+  --bg-muted: #ececea;
+  --bg-hover: rgba(24, 24, 27, 0.06);
+  --text-ink: #18181b;
+  --text-soft: #3f3f46;
+  --text-muted: #71717a;
+  --border-subtle: rgba(24, 24, 27, 0.11);
+  --border-strong: rgba(24, 24, 27, 0.22);
+  --accent: #18181b;
+  --accent-hover: #27272a;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(24, 24, 27, 0.08);
+  color-scheme: light;
+}
+
+[data-reader-theme="sepia"] {
+  --bg-paper: #efe6d0;
+  --bg-card: #f8f1e1;
+  --bg-muted: #e5d9be;
+  --bg-hover: rgba(63, 50, 34, 0.07);
+  --text-ink: #3f3222;
+  --text-soft: #594732;
+  --text-muted: #7d684f;
+  --border-subtle: rgba(63, 50, 34, 0.14);
+  --border-strong: rgba(63, 50, 34, 0.26);
+  --accent: #3f3222;
+  --accent-hover: #2c2217;
+  --accent-contrast: #f8f1e1;
+  --accent-soft: rgba(63, 50, 34, 0.09);
+  color-scheme: light;
+}
+
+[data-reader-theme="dark"] {
+  --bg-paper: #0e0e10;
+  --bg-card: #18181b;
+  --bg-muted: #242428;
+  --bg-hover: rgba(255, 255, 255, 0.08);
+  --text-ink: #f4f4f5;
+  --text-soft: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --border-subtle: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --accent: #f4f4f5;
+  --accent-hover: #e4e4e7;
+  --accent-contrast: #111113;
+  --accent-soft: rgba(255, 255, 255, 0.11);
+  color-scheme: dark;
+}
+
 html,
 body {
   height: 100%;

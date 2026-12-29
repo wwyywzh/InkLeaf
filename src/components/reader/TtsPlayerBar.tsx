@@ -661,7 +661,7 @@ export function TtsPlayerBar({
   const hasNextChapter = Boolean(chapter?.nextHref && chapter.nextSpineIndex !== null);
 
   return (
-    <div className="fixed bottom-14 left-1/2 -translate-x-1/2 z-30 w-[96vw] max-w-2xl rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl overflow-hidden">
+    <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-30 w-[calc(100%-1.5rem)] max-w-2xl rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl overflow-hidden">
       {/* Quick Voice & Engine Popover */}
       {showControlsPopover && (
         <div className="p-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 space-y-3">
@@ -874,7 +874,7 @@ export function TtsPlayerBar({
           <button
             onClick={handleSkipForward}
             disabled={!chapter || (chunkIndex >= chapter.chunks.length - 1 && !hasNextChapter)}
-            className="p-2 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            className="p-2 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
             title={
               chapter && chunkIndex + 1 < chapter.chunks.length
                 ? "下一句"
@@ -890,7 +890,7 @@ export function TtsPlayerBar({
             stopPlayback();
             onClose();
           }}
-          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
           title="关闭听书"
         >
           <X className="w-4 h-4" />

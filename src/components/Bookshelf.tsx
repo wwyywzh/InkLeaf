@@ -509,14 +509,14 @@ export function Bookshelf() {
             })}
           </div>
         ) : (
-          <div className="divide-y divide-[var(--border-subtle)] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] overflow-hidden">
+          <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] overflow-hidden">
             {filteredBooks.map((book) => {
               const pct = Math.min(100, Math.round(book.percentage || 0));
               return (
                 <Link
                   key={book.id}
                   href={`/read/${book.id}`}
-                  className="flex items-center gap-4 p-3.5 hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors"
+                  className="flex items-center gap-4 p-3.5 hover:bg-[var(--bg-hover)] transition-colors"
                 >
                   <div className="w-11 aspect-[2/3] rounded-md overflow-hidden shrink-0 border border-[var(--border-subtle)]">
                     {book.cover_path ? (
