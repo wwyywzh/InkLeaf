@@ -88,11 +88,18 @@ export type ReaderTheme = "light" | "sepia" | "dark";
 export type ReaderFlow = "paginated" | "scrolled";
 export type ReaderFont = "system" | "serif" | "sans" | "custom";
 export type ReaderTextAlign = "left" | "justify";
+export type FooterProgressMode =
+  | "chapter"
+  | "percentage"
+  | "pages"
+  | "time"
+  | "hidden";
 
 export interface DeviceLayoutSettings {
   fontSize: number; // 14 - 28
   lineHeight: number; // 1.4 - 2.2
   marginHorizontal: number; // 8 - 120
+  marginVertical: number; // 16 - 96 (header & footer band width / top-bottom padding)
   spread: "auto" | "none"; // 2-column vs 1-column
 }
 
@@ -111,6 +118,7 @@ export interface ReaderSettings extends DeviceLayoutSettings {
   textIndent: number; // 0 | 2 (em)
   textAlign: ReaderTextAlign;
   overrideBookStyles: boolean;
+  footerProgressMode: FooterProgressMode;
   // Separate layout memory for phone (<640px) vs desktop (>=640px)
   mobileLayout?: Partial<DeviceLayoutSettings>;
   desktopLayout?: Partial<DeviceLayoutSettings>;
@@ -295,22 +303,26 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   fontSize: 18,
   lineHeight: 1.75,
   marginHorizontal: 40,
+  marginVertical: 40,
   spread: "auto",
   fontWeight: 400,
   paragraphSpacing: 0.75,
   textIndent: 0,
   textAlign: "left",
   overrideBookStyles: true,
+  footerProgressMode: "chapter",
   mobileLayout: {
     fontSize: 18,
     lineHeight: 1.75,
     marginHorizontal: 16,
+    marginVertical: 32,
     spread: "none",
   },
   desktopLayout: {
     fontSize: 18,
     lineHeight: 1.75,
     marginHorizontal: 48,
+    marginVertical: 44,
     spread: "auto",
   },
 };

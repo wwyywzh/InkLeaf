@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   CustomFontInfo,
+  FooterProgressMode,
   ReaderFlow,
   ReaderFont,
   ReaderSettings,
@@ -58,6 +59,14 @@ const WEIGHTS: Array<{ value: number; label: string }> = [
   { value: 400, label: "常" },
   { value: 500, label: "中" },
   { value: 600, label: "粗" },
+];
+
+const FOOTER_MODES: Array<{ id: FooterProgressMode; label: string }> = [
+  { id: "chapter", label: "本章页数" },
+  { id: "percentage", label: "百分比" },
+  { id: "pages", label: "全书页码" },
+  { id: "time", label: "预计用时" },
+  { id: "hidden", label: "隐藏" },
 ];
 
 export function AppearancePanel({
@@ -533,7 +542,7 @@ export function AppearancePanel({
         {/* Horizontal Margin */}
         <div>
           <div className="flex items-center justify-between text-xs mb-1.5">
-            <span className="text-[var(--text-muted)]">页边距</span>
+            <span className="text-[var(--text-muted)]">左右页边距</span>
             <span className="font-medium tabular-nums">
               {settings.marginHorizontal}px
             </span>
@@ -549,6 +558,52 @@ export function AppearancePanel({
             }
             className="w-full accent-[var(--accent)]"
           />
+        </div>
+
+        {/* Header & Footer Width (Vertical Margin) */}
+        <div>
+          <div className="flex items-center justify-between text-xs mb-1.5">
+            <span className="text-[var(--text-muted)]">页眉页脚宽度</span>
+            <span className="font-medium tabular-nums">
+              {settings.marginVertical ?? 40}px
+            </span>
+          </div>
+          <input
+            type="range"
+            min={16}
+            max={96}
+            step={4}
+            value={settings.marginVertical ?? 40}
+            onChange={(e) =>
+              onChange({ marginVertical: Number(e.target.value) })
+            }
+            className="w-full accent-[var(--accent)]"
+          />
+        </div>
+
+        {/* Paper-book Footer Progress Display */}
+        <div>
+          <div className="flex items-center justify-between text-xs mb-1.5">
+            <span className="text-[var(--text-muted)]">纸书页脚进度</span>
+            <span className="text-[10px] text-[var(--text-muted)]">
+              点击页脚也可切换
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {FOOTER_MODES.map((m) => (
+              <button
+                key={m.id}
+                onClick={() => onChange({ footerProgressMode: m.id })}
+                className={`py-1.5 rounded-lg text-[11px] border transition-colors cursor-pointer ${
+                  (settings.footerProgressMode || "chapter") === m.id
+                    ? segActive
+                    : segIdle
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Alignment & First-line Indent */}

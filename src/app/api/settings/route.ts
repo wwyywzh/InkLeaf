@@ -71,6 +71,13 @@ const VALID_FONTS = new Set(["system", "serif", "sans", "custom"]);
 const VALID_ALIGNS = new Set(["left", "justify"]);
 const VALID_SPREADS = new Set(["auto", "none"]);
 const VALID_WEIGHTS = new Set([300, 400, 500, 600]);
+const VALID_FOOTER_MODES = new Set([
+  "chapter",
+  "percentage",
+  "pages",
+  "time",
+  "hidden",
+]);
 
 function clampNum(v: unknown, min: number, max: number): number | undefined {
   if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
@@ -88,6 +95,9 @@ function sanitizeLayoutPatch(raw: unknown) {
   const marginHorizontal = clampNum(obj.marginHorizontal, 8, 120);
   if (marginHorizontal !== undefined)
     out.marginHorizontal = Math.round(marginHorizontal);
+  const marginVertical = clampNum(obj.marginVertical, 16, 96);
+  if (marginVertical !== undefined)
+    out.marginVertical = Math.round(marginVertical);
   if (typeof obj.spread === "string" && VALID_SPREADS.has(obj.spread)) {
     out.spread = obj.spread;
   }
@@ -135,6 +145,12 @@ function sanitizeReaderPatch(raw: Record<string, unknown>) {
   }
   if (typeof raw.overrideBookStyles === "boolean") {
     out.overrideBookStyles = raw.overrideBookStyles;
+  }
+  if (
+    typeof raw.footerProgressMode === "string" &&
+    VALID_FOOTER_MODES.has(raw.footerProgressMode)
+  ) {
+    out.footerProgressMode = raw.footerProgressMode;
   }
 
   const topLayout = sanitizeLayoutPatch(raw);

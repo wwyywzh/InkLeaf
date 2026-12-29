@@ -33,6 +33,7 @@ import {
   CustomFontInfo,
   DEFAULT_READER_SETTINGS,
   DeviceLayoutSettings,
+  FooterProgressMode,
   Highlight,
   HighlightColor,
   ReaderSettings,
@@ -118,6 +119,72 @@ const HIGHLIGHT_FILLS: Record<HighlightColor, string> = {
   pink: "rgba(251, 113, 133, 0.32)",
 };
 
+const FOOTER_MODE_ORDER: FooterProgressMode[] = [
+  "chapter",
+  "percentage",
+  "pages",
+  "time",
+  "hidden",
+];
+
+const FOOTER_MODE_LABELS: Record<FooterProgressMode, string> = {
+  chapter: "本章页数",
+  percentage: "百分比",
+  pages: "全书页码",
+  time: "预计用时",
+  hidden: "隐藏",
+};
+
+function formatEpubFooterProgress(
+  mode: FooterProgressMode,
+  stats: {
+    chapterPage: number;
+    chapterTotalPages: number;
+    bookPage: number;
+    bookTotalPages: number;
+    percentage: number;
+  }
+): string {
+  const { chapterPage, chapterTotalPages, bookPage, bookTotalPages, percentage } =
+    stats;
+  if (mode === "hidden") return "";
+  if (mode === "percentage") {
+    return `${percentage.toFixed(1)}%`;
+  }
+  if (mode === "pages") {
+    if (bookTotalPages > 0 && bookPage > 0) {
+      return `${bookPage} / ${bookTotalPages} 页`;
+    }
+    return `${percentage.toFixed(1)}%`;
+  }
+  if (mode === "time") {
+    if (chapterTotalPages > 0 && chapterPage > 0) {
+      const remPages = Math.max(0, chapterTotalPages - chapterPage);
+      if (remPages === 0) return "本章约 1 分钟";
+      const mins = Math.max(1, Math.round((remPages + 1) * 0.9));
+      return `本章约 ${mins} 分钟`;
+    }
+    if (bookTotalPages > 0 && bookPage > 0) {
+      const remBookPages = Math.max(1, bookTotalPages - bookPage + 1);
+      const mins = Math.max(1, Math.round(remBookPages * 0.9));
+      if (mins >= 60) {
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        return m > 0 ? `全书约 ${h} 小时 ${m} 分` : `全书约 ${h} 小时`;
+      }
+      return `全书约 ${mins} 分钟`;
+    }
+    return `${percentage.toFixed(1)}%`;
+  }
+  // Default: "chapter"
+  if (chapterTotalPages > 0 && chapterPage > 0) {
+    const rem = chapterTotalPages - chapterPage;
+    if (rem <= 0) return "本章末页";
+    return `本章剩 ${rem} 页`;
+  }
+  return `${percentage.toFixed(1)}%`;
+}
+
 function detectDeviceProfile(): "mobile" | "desktop" {
   if (typeof window === "undefined") return "desktop";
   return window.innerWidth < 640 ? "mobile" : "desktop";
@@ -130,6 +197,7 @@ function resolveSettingsForDevice(
   const layoutOverride: Partial<DeviceLayoutSettings> | undefined =
     profile === "mobile" ? raw.mobileLayout : raw.desktopLayout;
   const fallbackMargin = profile === "mobile" ? 16 : 48;
+  const fallbackVertical = profile === "mobile" ? 32 : 44;
   const fallbackSpread = profile === "mobile" ? "none" : "auto";
   return {
     ...DEFAULT_READER_SETTINGS,
@@ -138,10 +206,14 @@ function resolveSettingsForDevice(
     lineHeight: layoutOverride?.lineHeight ?? raw.lineHeight ?? 1.75,
     marginHorizontal:
       layoutOverride?.marginHorizontal ?? raw.marginHorizontal ?? fallbackMargin,
+    marginVertical:
+      layoutOverride?.marginVertical ?? raw.marginVertical ?? fallbackVertical,
     spread:
       profile === "mobile"
         ? "none"
         : layoutOverride?.spread ?? raw.spread ?? fallbackSpread,
+    footerProgressMode:
+      raw.footerProgressMode ?? DEFAULT_READER_SETTINGS.footerProgressMode,
   };
 }
 
@@ -298,9 +370,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [chapterTitle, setChapterTitle] = useState("");
   const [spineIndex, setSpineIndex] = useState(0);
   const [percentage, setPercentage] = useState(0);
+  const [chapterPage, setChapterPage] = useState(0);
+  const [chapterTotalPages, setChapterTotalPages] = useState(0);
+  const [bookPage, setBookPage] = useState(0);
+  const [bookTotalPages, setBookTotalPages] = useState(0);
   const [locationsReady, setLocationsReady] = useState(false);
 
-  const [barsVisible, setBarsVisible] = useState(true);
+  const [barsVisible, setBarsVisible] = useState(false);
   const [syncState, setSyncState] = useState<"synced" | "syncing" | "offline">(
     "synced"
   );
@@ -985,11 +1061,30 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         const sIdx = typeof start.index === "number" ? start.index : 0;
         setSpineIndex(sIdx);
 
+        if (
+          typeof start.displayed?.page === "number" &&
+          typeof start.displayed?.total === "number" &&
+          start.displayed.total > 0
+        ) {
+          setChapterPage(start.displayed.page);
+          setChapterTotalPages(start.displayed.total);
+        }
+
         let pct = 0;
         if (book.locations && book.locations.length() > 0) {
+          const totalLocs = book.locations.length();
+          setBookTotalPages(totalLocs);
           const locPct = book.locations.percentageFromCfi(start.cfi);
           if (typeof locPct === "number" && Number.isFinite(locPct)) {
             pct = Math.round(locPct * 1000) / 10;
+          }
+          const locIdx = (
+            book.locations as unknown as {
+              locationFromCfi?: (cfi: string) => number;
+            }
+          ).locationFromCfi?.(start.cfi);
+          if (typeof locIdx === "number" && Number.isFinite(locIdx) && locIdx >= 0) {
+            setBookPage(locIdx + 1);
           }
         } else if (typeof start.percentage === "number" && start.percentage > 0) {
           pct = Math.round(start.percentage * 1000) / 10;
@@ -1685,16 +1780,28 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         );
         setLoading(false);
 
-        // Generate locations in background for accurate percentage & slider
+        // Generate locations in background for accurate percentage, page count & slider
         book.locations
           .generate(1200)
           .then(() => {
             if (cancelled) return;
             setLocationsReady(true);
+            const totalLocs = book.locations.length();
+            if (totalLocs > 0) {
+              setBookTotalPages(totalLocs);
+            }
             if (currentCfiRef.current) {
               const p = book.locations.percentageFromCfi(currentCfiRef.current);
               if (typeof p === "number" && Number.isFinite(p)) {
                 setPercentage(Math.round(p * 1000) / 10);
+              }
+              const locIdx = (
+                book.locations as unknown as {
+                  locationFromCfi?: (cfi: string) => number;
+                }
+              ).locationFromCfi?.(currentCfiRef.current);
+              if (typeof locIdx === "number" && Number.isFinite(locIdx) && locIdx >= 0) {
+                setBookPage(locIdx + 1);
               }
             }
           })
@@ -1837,6 +1944,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       "fontSize",
       "lineHeight",
       "marginHorizontal",
+      "marginVertical",
       "spread",
     ];
     const layoutPatch: Partial<DeviceLayoutSettings> = {};
@@ -1900,6 +2008,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     if (patch.textAlign !== undefined) serverPatch.textAlign = patch.textAlign;
     if (patch.overrideBookStyles !== undefined)
       serverPatch.overrideBookStyles = patch.overrideBookStyles;
+    if (patch.footerProgressMode !== undefined)
+      serverPatch.footerProgressMode = patch.footerProgressMode;
 
     if (Object.keys(layoutPatch).length > 0) {
       if (profile === "mobile") {
@@ -1921,6 +2031,17 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         body: JSON.stringify({ reader: payload }),
       }).catch(() => {});
     }, 300);
+  }
+
+  function cycleFooterProgressMode() {
+    const curMode: FooterProgressMode = settingsRef.current.footerProgressMode || "chapter";
+    const nextIdx = (FOOTER_MODE_ORDER.indexOf(curMode) + 1) % FOOTER_MODE_ORDER.length;
+    const nextMode = FOOTER_MODE_ORDER[nextIdx];
+    handleUpdateSettings({ footerProgressMode: nextMode });
+    if (nextMode === "hidden") {
+      setSyncNotice("已隐藏纸书页脚，点击屏幕中央可随时重新开启");
+      setTimeout(() => setSyncNotice(null), 2600);
+    }
   }
 
   function openSettingsAt(section: SettingsSectionId) {
@@ -1983,7 +2104,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     });
   }
 
-  // Resize epub.js rendition after React commits updated horizontal margin or pinned sidebar width
+  // Resize epub.js rendition after React commits updated horizontal/vertical margin or pinned sidebar width
   useEffect(() => {
     const rendition = renditionRef.current as unknown as {
       resize?: (w?: number, h?: number, cfi?: string) => void;
@@ -2000,7 +2121,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     }, 60);
 
     return () => clearTimeout(timer);
-  }, [settings.marginHorizontal, navPinned, navOpen]);
+  }, [settings.marginHorizontal, settings.marginVertical, navPinned, navOpen]);
 
   // Bookmarks
   const existingBookmark = bookmarks.find((b) => b.cfi === currentCfi);
@@ -2416,6 +2537,17 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
   const lastJump = navHistory.length > 0 ? navHistory[navHistory.length - 1] : null;
 
+  const paperFooterProgressText = formatEpubFooterProgress(
+    settings.footerProgressMode || "chapter",
+    {
+      chapterPage,
+      chapterTotalPages,
+      bookPage,
+      bookTotalPages,
+      percentage,
+    }
+  );
+
   return (
     <div
       data-reader-theme={settings.theme}
@@ -2620,12 +2752,47 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           </div>
         )}
 
+        {/* Paper-book Subtle Running Header (visible during calm reading when band is wide enough) */}
+        {!barsVisible &&
+          !loading &&
+          !error &&
+          (settings.marginVertical ?? 40) >= 24 &&
+          (settings.footerProgressMode || "chapter") !== "hidden" && (
+            <div
+              style={{
+                height: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-top, 0px))`,
+                paddingTop: "env(safe-area-inset-top, 0px)",
+              }}
+              className="pointer-events-none absolute top-0 inset-x-0 z-20 flex items-center"
+            >
+              <div
+                className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4 text-[11px] leading-none"
+                style={{
+                  paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
+                  paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setBarsVisible(true);
+                  }}
+                  className="pointer-events-auto truncate opacity-40 hover:opacity-80 transition-opacity py-1 -my-1 cursor-pointer text-left"
+                  title="点击唤出顶部工具栏"
+                >
+                  {bookMeta?.title || ""}
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* Main Reader Viewport */}
         <div
           className="relative flex-1 w-full h-full"
           style={{
-            paddingTop: "calc(3.25rem + env(safe-area-inset-top, 0px))",
-            paddingBottom: "calc(3rem + env(safe-area-inset-bottom, 0px))",
+            paddingTop: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-top, 0px))`,
+            paddingBottom: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-bottom, 0px))`,
           }}
           onClick={(e) => {
             const target = e.target as HTMLElement | null;
@@ -2704,7 +2871,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           <button
             onClick={handleJumpBack}
             className={`absolute left-4 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-md hover:bg-[var(--bg-muted)] text-xs font-medium transition-all cursor-pointer ${
-              ttsOpen ? "bottom-44" : barsVisible ? "bottom-15" : "bottom-4"
+              ttsOpen ? "bottom-44" : barsVisible ? "bottom-24" : "bottom-11"
             }`}
             title="返回跳转前的位置 (Backspace)"
           >
@@ -2719,7 +2886,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         {footnote && (
           <div
             className={`absolute left-1/2 -translate-x-1/2 z-40 w-[92vw] max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-4 space-y-2.5 ${
-              ttsOpen ? "bottom-44" : "bottom-16"
+              ttsOpen ? "bottom-44" : barsVisible ? "bottom-24" : "bottom-14"
             }`}
           >
             <div className="flex items-center justify-between gap-2">
@@ -2757,7 +2924,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         {selection && (
           <div
             className={`absolute left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-3 space-y-2.5 ${
-              ttsOpen ? "bottom-44" : "bottom-16"
+              ttsOpen ? "bottom-44" : barsVisible ? "bottom-24" : "bottom-14"
             }`}
           >
             <div className="flex items-start justify-between gap-2">
@@ -2907,61 +3074,120 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           onOpenSettings={() => openSettingsAt("tts")}
         />
 
-        {/* Bottom Progress Bar */}
-        <footer
-          style={{
-            backgroundColor: themeStyle.chromeBg,
-            borderColor: themeStyle.border,
-          }}
-          className={`absolute bottom-0 inset-x-0 z-30 border-t backdrop-blur-md transition-transform duration-200 safe-bottom ${
-            barsVisible ? "translate-y-0" : "translate-y-full"
+        {/* Paper-book Minimalist Running Footer (Scheme 1 — visible during calm reading) */}
+        {!barsVisible &&
+          !loading &&
+          !error &&
+          (settings.footerProgressMode || "chapter") !== "hidden" && (
+            <div
+              style={{
+                height: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-bottom, 0px))`,
+                paddingBottom: "env(safe-area-inset-bottom, 0px)",
+              }}
+              className="pointer-events-none absolute bottom-0 inset-x-0 z-20 flex items-center"
+            >
+              <div
+                className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4 text-[11px] leading-none"
+                style={{
+                  paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
+                  paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+                }}
+              >
+                <span className="truncate opacity-45">
+                  {chapterTitle || bookMeta?.title || ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    cycleFooterProgressMode();
+                  }}
+                  className="pointer-events-auto shrink-0 tabular-nums opacity-55 hover:opacity-100 transition-opacity py-1 -my-1 cursor-pointer"
+                  title="点击切换进度显示方式（本章页数 / 百分比 / 全书页码 / 预计用时 / 隐藏）"
+                >
+                  {paperFooterProgressText}
+                </button>
+              </div>
+            </div>
+          )}
+
+        {/* Lightweight Floating Jump Capsule (only shown when chrome bars are open) */}
+        <div
+          className={`pointer-events-none absolute bottom-3 inset-x-0 z-30 flex justify-center px-3 transition-all duration-200 safe-bottom ${
+            barsVisible
+              ? "translate-y-0 opacity-100"
+              : "translate-y-6 opacity-0"
           }`}
         >
-          <div className="max-w-4xl mx-auto px-4 h-12 flex items-center gap-3">
-            <button
-              onClick={() => renditionRef.current?.prev()}
-              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
-              title="上一页"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
+          <div
+            style={{
+              backgroundColor: themeStyle.chromeBg,
+              borderColor: themeStyle.border,
+            }}
+            className={`w-full max-w-xl rounded-2xl border shadow-xl backdrop-blur-md px-3.5 py-2 space-y-1.5 ${
+              barsVisible ? "pointer-events-auto" : "pointer-events-none"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3 text-[11px]">
+              <span className="truncate opacity-70">
+                {chapterTitle || bookMeta?.title || "阅读进度"}
+              </span>
+              <button
+                type="button"
+                onClick={cycleFooterProgressMode}
+                className="shrink-0 px-2 py-0.5 rounded-full border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10px] opacity-80 hover:opacity-100 transition-colors cursor-pointer"
+                title="切换纸书页脚进度显示方式"
+              >
+                页脚：{FOOTER_MODE_LABELS[settings.footerProgressMode || "chapter"]}
+              </button>
+            </div>
 
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={0.5}
-              value={percentage}
-              onPointerDown={handleSliderStart}
-              onTouchStart={handleSliderStart}
-              onKeyDown={handleSliderStart}
-              onChange={(e) => handleSliderInput(Number(e.target.value))}
-              onPointerUp={(e) =>
-                handleSliderCommit(Number((e.target as HTMLInputElement).value))
-              }
-              onTouchEnd={(e) =>
-                handleSliderCommit(Number((e.target as HTMLInputElement).value))
-              }
-              onKeyUp={(e) =>
-                handleSliderCommit(Number((e.target as HTMLInputElement).value))
-              }
-              className="flex-1 accent-[var(--accent)] h-1.5"
-              aria-label="阅读进度"
-            />
+            <div className="flex items-center gap-2.5">
+              <button
+                onClick={() => renditionRef.current?.prev()}
+                className="p-1 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="上一页"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
 
-            <span className="text-xs font-medium tabular-nums w-12 text-right opacity-75">
-              {percentage.toFixed(1)}%
-            </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={0.5}
+                value={percentage}
+                onPointerDown={handleSliderStart}
+                onTouchStart={handleSliderStart}
+                onKeyDown={handleSliderStart}
+                onChange={(e) => handleSliderInput(Number(e.target.value))}
+                onPointerUp={(e) =>
+                  handleSliderCommit(Number((e.target as HTMLInputElement).value))
+                }
+                onTouchEnd={(e) =>
+                  handleSliderCommit(Number((e.target as HTMLInputElement).value))
+                }
+                onKeyUp={(e) =>
+                  handleSliderCommit(Number((e.target as HTMLInputElement).value))
+                }
+                className="flex-1 accent-[var(--accent)] h-1"
+                aria-label="阅读进度"
+              />
 
-            <button
-              onClick={() => renditionRef.current?.next()}
-              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
-              title="下一页"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
+              <span className="text-[11px] font-medium tabular-nums w-11 text-right opacity-75">
+                {percentage.toFixed(1)}%
+              </span>
+
+              <button
+                onClick={() => renditionRef.current?.next()}
+                className="p-1 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
+                title="下一页"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-        </footer>
+        </div>
       </div>
 
       {/* Image Lightbox Modal */}

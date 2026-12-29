@@ -30,6 +30,7 @@ import {
   DEFAULT_READER_SETTINGS,
   DEFAULT_TTS_SETTINGS,
   EDGE_TTS_VOICES,
+  FooterProgressMode,
   ReaderFlow,
   ReaderFont,
   ReaderSettings,
@@ -445,6 +446,8 @@ export function SettingsWorkspace({
           lineHeight: reader.mobileLayout?.lineHeight ?? reader.lineHeight ?? 1.75,
           marginHorizontal:
             reader.mobileLayout?.marginHorizontal ?? reader.marginHorizontal ?? 16,
+          marginVertical:
+            reader.mobileLayout?.marginVertical ?? reader.marginVertical ?? 32,
           spread: "none" as const,
         }
       : {
@@ -455,6 +458,8 @@ export function SettingsWorkspace({
             reader.desktopLayout?.marginHorizontal ??
             reader.marginHorizontal ??
             48,
+          marginVertical:
+            reader.desktopLayout?.marginVertical ?? reader.marginVertical ?? 44,
           spread: reader.desktopLayout?.spread ?? reader.spread ?? "auto",
         };
 
@@ -463,6 +468,7 @@ export function SettingsWorkspace({
       fontSize: number;
       lineHeight: number;
       marginHorizontal: number;
+      marginVertical: number;
       spread: "auto" | "none";
     }>
   ) {
@@ -560,6 +566,7 @@ export function SettingsWorkspace({
           textIndent: reader.textIndent,
           textAlign: reader.textAlign,
           overrideBookStyles: reader.overrideBookStyles,
+          footerProgressMode: reader.footerProgressMode || "chapter",
           mobileLayout: reader.mobileLayout,
           desktopLayout: reader.desktopLayout,
         },
@@ -963,7 +970,7 @@ export function SettingsWorkspace({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <div className="flex justify-between text-xs mb-1.5">
                             <span className="text-[var(--text-muted)]">字号</span>
@@ -1010,7 +1017,7 @@ export function SettingsWorkspace({
 
                         <div>
                           <div className="flex justify-between text-xs mb-1.5">
-                            <span className="text-[var(--text-muted)]">页边距</span>
+                            <span className="text-[var(--text-muted)]">左右页边距</span>
                             <span className="font-medium tabular-nums">
                               {activeLayout.marginHorizontal}px
                             </span>
@@ -1029,6 +1036,69 @@ export function SettingsWorkspace({
                             className="w-full accent-[var(--accent)]"
                           />
                         </div>
+
+                        <div>
+                          <div className="flex justify-between text-xs mb-1.5">
+                            <span className="text-[var(--text-muted)]">页眉页脚宽度</span>
+                            <span className="font-medium tabular-nums">
+                              {activeLayout.marginVertical}px
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={16}
+                            max={96}
+                            step={4}
+                            value={activeLayout.marginVertical}
+                            onChange={(e) =>
+                              updateActiveLayout({
+                                marginVertical: Number(e.target.value),
+                              })
+                            }
+                            className="w-full accent-[var(--accent)]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Paper-book Footer Progress Display */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-medium text-[var(--text-muted)]">
+                          纸书页脚进度显示
+                        </div>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          阅读时点击页脚右侧也可循环切换
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                        {(
+                          [
+                            { id: "chapter", label: "本章页数" },
+                            { id: "percentage", label: "全书百分比" },
+                            { id: "pages", label: "全书页码" },
+                            { id: "time", label: "预计用时" },
+                            { id: "hidden", label: "隐藏" },
+                          ] as Array<{ id: FooterProgressMode; label: string }>
+                        ).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() =>
+                              setReader((prev) => ({
+                                ...prev,
+                                footerProgressMode: item.id,
+                              }))
+                            }
+                            className={`py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
+                              (reader.footerProgressMode || "chapter") === item.id
+                                ? segActive
+                                : segIdle
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
                       </div>
                     </div>
 

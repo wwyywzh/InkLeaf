@@ -800,6 +800,9 @@ export function getReaderSettings(): ReaderSettings {
       ...(typeof parsed.marginHorizontal === "number"
         ? { marginHorizontal: parsed.marginHorizontal }
         : {}),
+      ...(typeof parsed.marginVertical === "number"
+        ? { marginVertical: parsed.marginVertical }
+        : {}),
       ...(parsed.spread === "auto" || parsed.spread === "none"
         ? { spread: parsed.spread }
         : {}),

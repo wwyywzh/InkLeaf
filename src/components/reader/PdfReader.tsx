@@ -22,6 +22,7 @@ import {
   Moon,
   ScrollText,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   X,
@@ -36,6 +37,8 @@ import {
   Book,
   Bookmark,
   DEFAULT_READER_SETTINGS,
+  DeviceLayoutSettings,
+  FooterProgressMode,
   Highlight,
   HighlightColor,
   ReaderSettings,
@@ -58,6 +61,92 @@ import { TtsPlayerBar } from "./TtsPlayerBar";
 
 const NAV_PIN_STORAGE_KEY = "inkleaf_nav_pinned";
 const SCROLL_RENDER_RADIUS = 3;
+
+const FOOTER_MODE_ORDER: FooterProgressMode[] = [
+  "chapter",
+  "percentage",
+  "pages",
+  "time",
+  "hidden",
+];
+
+const FOOTER_MODE_LABELS: Record<FooterProgressMode, string> = {
+  chapter: "本章页数",
+  percentage: "百分比",
+  pages: "全书页码",
+  time: "预计用时",
+  hidden: "隐藏",
+};
+
+function detectDeviceProfile(): "mobile" | "desktop" {
+  if (typeof window === "undefined") return "desktop";
+  return window.innerWidth < 640 ? "mobile" : "desktop";
+}
+
+function resolvePdfSettingsForDevice(
+  raw: ReaderSettings,
+  profile: "mobile" | "desktop"
+): ReaderSettings {
+  const layoutOverride: Partial<DeviceLayoutSettings> | undefined =
+    profile === "mobile" ? raw.mobileLayout : raw.desktopLayout;
+  const fallbackMargin = profile === "mobile" ? 16 : 48;
+  const fallbackVertical = profile === "mobile" ? 32 : 44;
+  return {
+    ...DEFAULT_READER_SETTINGS,
+    ...raw,
+    marginHorizontal:
+      layoutOverride?.marginHorizontal ?? raw.marginHorizontal ?? fallbackMargin,
+    marginVertical:
+      layoutOverride?.marginVertical ?? raw.marginVertical ?? fallbackVertical,
+    footerProgressMode:
+      raw.footerProgressMode ?? DEFAULT_READER_SETTINGS.footerProgressMode,
+  };
+}
+
+function formatPdfFooterProgress(
+  mode: FooterProgressMode,
+  currentPage: number,
+  numPages: number,
+  percentage: number,
+  outlinePages: Array<{ page: number; label: string }>
+): string {
+  if (mode === "hidden" || numPages <= 0) return "";
+  if (mode === "percentage") {
+    return `${percentage.toFixed(1)}%`;
+  }
+  if (mode === "pages") {
+    return `${currentPage} / ${numPages} 页`;
+  }
+  if (mode === "time") {
+    const remPages = Math.max(1, numPages - currentPage + 1);
+    const mins = Math.max(1, Math.round(remPages * 1.2));
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return m > 0 ? `全书约 ${h} 小时 ${m} 分` : `全书约 ${h} 小时`;
+    }
+    return `全书约 ${mins} 分钟`;
+  }
+  // "chapter": if outline has a next section, show remaining pages in section; else show current / total
+  if (outlinePages.length > 0) {
+    let nextSectionPage: number | null = null;
+    for (const item of outlinePages) {
+      if (item.page > currentPage) {
+        nextSectionPage = item.page;
+        break;
+      }
+    }
+    if (nextSectionPage !== null) {
+      const rem = nextSectionPage - currentPage - 1;
+      if (rem <= 0) return "本章末页";
+      return `本章剩 ${rem} 页`;
+    }
+    const remToEnd = numPages - currentPage;
+    if (remToEnd <= 0) return "本章末页";
+    return `本章剩 ${remToEnd} 页`;
+  }
+  return `${currentPage} / ${numPages} 页`;
+}
 
 type PdfZoomMode = "fit-width" | "fit-page" | "custom";
 type PdfViewMode = "single" | "scroll";
@@ -514,7 +603,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const [highlights, setHighlights] = useState<Highlight[]>([]);
 
   // Chrome & panels
-  const [barsVisible, setBarsVisible] = useState(true);
+  const [barsVisible, setBarsVisible] = useState(false);
   const [syncState, setSyncState] = useState<"synced" | "syncing" | "offline">("synced");
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [remoteSyncPrompt, setRemoteSyncPrompt] = useState<{
@@ -558,6 +647,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const currentPageRef = useRef(1);
   const numPagesRef = useRef(0);
   const outlinePagesRef = useRef(outlinePages);
+  const rawSettingsRef = useRef<ReaderSettings>(DEFAULT_READER_SETTINGS);
+  const settingsRef = useRef<ReaderSettings>(DEFAULT_READER_SETTINGS);
+  const deviceProfileRef = useRef<"mobile" | "desktop">(detectDeviceProfile());
   const effectiveScaleRef = useRef(1);
   const lastLocalProgressAtRef = useRef(0);
   const lastRemoteCheckRef = useRef(0);
@@ -577,6 +669,20 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   currentPageRef.current = currentPage;
   numPagesRef.current = numPages;
   outlinePagesRef.current = outlinePages;
+  settingsRef.current = settings;
+
+  // Track mobile/desktop device profile for per-device marginVertical
+  useEffect(() => {
+    const onResize = () => {
+      const next = detectDeviceProfile();
+      if (next !== deviceProfileRef.current) {
+        deviceProfileRef.current = next;
+        setSettings(resolvePdfSettingsForDevice(rawSettingsRef.current, next));
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   // Restore desktop pinned sidebar preference
   useEffect(() => {
@@ -610,7 +716,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   // Compute effective render scale
   const effectiveScale = useMemo(() => {
     const padX = viewportBox.w < 640 ? 16 : 64;
-    const padY = 48;
+    const padY = Math.max(32, (settings.marginVertical ?? 40) * 2 + 24);
     const availW = Math.max(240, viewportBox.w - padX);
     const availH = Math.max(260, viewportBox.h - padY);
 
@@ -624,7 +730,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       return Math.max(0.45, Math.min(2.2, Math.round(Math.min(fitW, fitH) * 100) / 100));
     }
     return Math.max(0.5, Math.min(2.5, customScale));
-  }, [zoomMode, customScale, viewportBox, basePageSize]);
+  }, [zoomMode, customScale, viewportBox, basePageSize, settings.marginVertical]);
   effectiveScaleRef.current = effectiveScale;
 
   const getSectionTitleForPage = useCallback((page: number, total: number): string => {
@@ -819,7 +925,12 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         if (settingsRes.ok) {
           const sData = await settingsRes.json();
           if (sData?.reader) {
-            setSettings((prev) => ({ ...prev, ...sData.reader }));
+            rawSettingsRef.current = { ...DEFAULT_READER_SETTINGS, ...sData.reader };
+            const resolved = resolvePdfSettingsForDevice(
+              rawSettingsRef.current,
+              deviceProfileRef.current
+            );
+            setSettings(resolved);
             if (sData.reader.flow === "scrolled") {
               setViewMode("scroll");
             }
@@ -1257,6 +1368,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   }
 
   function handleCycleTheme(nextTheme: ReaderTheme) {
+    rawSettingsRef.current = { ...rawSettingsRef.current, theme: nextTheme };
     setSettings((prev) => ({ ...prev, theme: nextTheme }));
     fetch("/api/settings", {
       method: "PUT",
@@ -1265,13 +1377,42 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     }).catch(() => {});
   }
 
+  function cycleFooterProgressMode() {
+    const curMode: FooterProgressMode =
+      settingsRef.current.footerProgressMode || "chapter";
+    const nextIdx =
+      (FOOTER_MODE_ORDER.indexOf(curMode) + 1) % FOOTER_MODE_ORDER.length;
+    const nextMode = FOOTER_MODE_ORDER[nextIdx];
+    rawSettingsRef.current = {
+      ...rawSettingsRef.current,
+      footerProgressMode: nextMode,
+    };
+    setSettings((prev) => ({ ...prev, footerProgressMode: nextMode }));
+    fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reader: { footerProgressMode: nextMode } }),
+    }).catch(() => {});
+    if (nextMode === "hidden") {
+      setSyncNotice("已隐藏纸书页脚，点击屏幕中央可随时重新开启");
+      if (syncNoticeTimerRef.current) clearTimeout(syncNoticeTimerRef.current);
+      syncNoticeTimerRef.current = setTimeout(() => setSyncNotice(null), 2600);
+    }
+  }
+
   async function reloadSettingsFromServer() {
     try {
       const res = await fetch("/api/settings", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         if (data?.reader) {
-          setSettings((prev) => ({ ...prev, ...data.reader }));
+          rawSettingsRef.current = { ...DEFAULT_READER_SETTINGS, ...data.reader };
+          setSettings(
+            resolvePdfSettingsForDevice(
+              rawSettingsRef.current,
+              deviceProfileRef.current
+            )
+          );
         }
       }
     } catch {
@@ -1429,6 +1570,13 @@ export function PdfReader({ bookId }: PdfReaderProps) {
 
   const themeStyle = THEME_CHROME[settings.theme] || THEME_CHROME.light;
   const displayedSliderPage = scrubPage ?? currentPage;
+  const paperFooterProgressText = formatPdfFooterProgress(
+    settings.footerProgressMode || "chapter",
+    currentPage,
+    numPages,
+    percentage,
+    outlinePages
+  );
 
   return (
     <div
@@ -1621,6 +1769,14 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 <Headphones className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </button>
 
+              <button
+                onClick={() => openSettingsAt("reading")}
+                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                title="阅读与页眉页脚设置"
+              >
+                <SlidersHorizontal className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
               <a
                 href={`/api/books/${bookId}/file?download=1`}
                 download
@@ -1689,6 +1845,41 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           </div>
         )}
 
+        {/* Paper-book Subtle Running Header (visible during calm reading when band is wide enough) */}
+        {!barsVisible &&
+          !loading &&
+          !error &&
+          (settings.marginVertical ?? 40) >= 24 &&
+          (settings.footerProgressMode || "chapter") !== "hidden" && (
+            <div
+              style={{
+                height: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-top, 0px))`,
+                paddingTop: "env(safe-area-inset-top, 0px)",
+              }}
+              className="pointer-events-none absolute top-0 inset-x-0 z-20 flex items-center"
+            >
+              <div
+                className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4 text-[11px] leading-none"
+                style={{
+                  paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
+                  paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setBarsVisible(true);
+                  }}
+                  className="pointer-events-auto truncate opacity-40 hover:opacity-80 transition-opacity py-1 -my-1 cursor-pointer text-left"
+                  title="点击唤出顶部工具栏"
+                >
+                  {bookMeta?.title || ""}
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* Desktop Single-page Prev/Next Buttons (column-relative so pinned sidebar never overlaps) */}
         {viewMode === "single" && !loading && !error && numPages > 1 && (
           <>
@@ -1719,7 +1910,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
 
         {/* Mobile Compact Zoom Pill (column-relative) */}
         {!loading && !error && barsVisible && (
-          <div className="md:hidden absolute right-3 bottom-16 z-30 flex items-center gap-0.5 px-1 py-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)]/95 shadow-lg text-[var(--text-ink)]">
+          <div className="md:hidden absolute right-3 bottom-24 z-30 flex items-center gap-0.5 px-1 py-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)]/95 shadow-lg text-[var(--text-ink)]">
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -1758,8 +1949,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           ref={scrollContainerRef}
           className="relative flex-1 w-full h-full overflow-auto"
           style={{
-            paddingTop: "calc(3.75rem + env(safe-area-inset-top, 0px))",
-            paddingBottom: "calc(3.75rem + env(safe-area-inset-bottom, 0px))",
+            paddingTop: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-top, 0px))`,
+            paddingBottom: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-bottom, 0px))`,
           }}
           onTouchStart={(e) => {
             if (e.touches.length === 1) {
@@ -1886,7 +2077,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         {selection && (
           <div
             className={`absolute left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-3 space-y-2.5 ${
-              ttsOpen ? "bottom-44" : "bottom-16"
+              ttsOpen ? "bottom-44" : barsVisible ? "bottom-24" : "bottom-14"
             }`}
           >
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2040,94 +2231,154 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           onOpenSettings={() => openSettingsAt("tts")}
         />
 
-        {/* Bottom Progress & Page Jump Bar */}
-        <footer
-          style={{
-            backgroundColor: themeStyle.chromeBg,
-            borderColor: themeStyle.border,
-          }}
-          className={`absolute bottom-0 inset-x-0 z-30 border-t backdrop-blur-md transition-transform duration-200 safe-bottom ${
-            barsVisible ? "translate-y-0" : "translate-y-full"
+        {/* Paper-book Minimalist Running Footer (Scheme 1 — visible during calm reading) */}
+        {!barsVisible &&
+          !loading &&
+          !error &&
+          numPages > 0 &&
+          (settings.footerProgressMode || "chapter") !== "hidden" && (
+            <div
+              style={{
+                height: `calc(${settings.marginVertical ?? 40}px + env(safe-area-inset-bottom, 0px))`,
+                paddingBottom: "env(safe-area-inset-bottom, 0px)",
+              }}
+              className="pointer-events-none absolute bottom-0 inset-x-0 z-20 flex items-center"
+            >
+              <div
+                className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4 text-[11px] leading-none"
+                style={{
+                  paddingLeft: `min(${settings.marginHorizontal}px, 22vw)`,
+                  paddingRight: `min(${settings.marginHorizontal}px, 22vw)`,
+                }}
+              >
+                <span className="truncate opacity-45">
+                  {currentSectionTitle || bookMeta?.title || ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    cycleFooterProgressMode();
+                  }}
+                  className="pointer-events-auto shrink-0 tabular-nums opacity-55 hover:opacity-100 transition-opacity py-1 -my-1 cursor-pointer"
+                  title="点击切换进度显示方式（本章页数 / 百分比 / 全书页码 / 预计用时 / 隐藏）"
+                >
+                  {paperFooterProgressText}
+                </button>
+              </div>
+            </div>
+          )}
+
+        {/* Lightweight Floating Jump Capsule (only shown when chrome bars are open) */}
+        <div
+          className={`pointer-events-none absolute bottom-3 inset-x-0 z-30 flex justify-center px-3 transition-all duration-200 safe-bottom ${
+            barsVisible
+              ? "translate-y-0 opacity-100"
+              : "translate-y-6 opacity-0"
           }`}
         >
-          <div className="max-w-4xl mx-auto px-3 sm:px-4 h-12 flex items-center gap-2 sm:gap-3">
-            <button
-              onClick={() => goToPage(currentPage - 1)}
-              disabled={currentPage <= 1}
-              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
-              title="上一页"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
+          <div
+            style={{
+              backgroundColor: themeStyle.chromeBg,
+              borderColor: themeStyle.border,
+            }}
+            className={`w-full max-w-xl rounded-2xl border shadow-xl backdrop-blur-md px-3.5 py-2 space-y-1.5 ${
+              barsVisible ? "pointer-events-auto" : "pointer-events-none"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3 text-[11px]">
+              <span className="truncate opacity-70">
+                {currentSectionTitle || bookMeta?.title || "阅读进度"}
+              </span>
+              <button
+                type="button"
+                onClick={cycleFooterProgressMode}
+                className="shrink-0 px-2 py-0.5 rounded-full border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[10px] opacity-80 hover:opacity-100 transition-colors cursor-pointer"
+                title="切换纸书页脚进度显示方式"
+              >
+                页脚：{FOOTER_MODE_LABELS[settings.footerProgressMode || "chapter"]}
+              </button>
+            </div>
 
-            <input
-              type="range"
-              min={1}
-              max={Math.max(1, numPages)}
-              step={1}
-              value={displayedSliderPage}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setScrubPage(v);
-                setPageInput(String(v));
-              }}
-              onPointerUp={(e) => {
-                const v = Number((e.target as HTMLInputElement).value);
-                goToPage(v);
-              }}
-              onTouchEnd={(e) => {
-                const v = Number((e.target as HTMLInputElement).value);
-                goToPage(v);
-              }}
-              onKeyUp={(e) => {
-                const v = Number((e.target as HTMLInputElement).value);
-                goToPage(v);
-              }}
-              className="flex-1 accent-[var(--accent)] h-1.5"
-              aria-label="阅读页码"
-            />
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => goToPage(currentPage - 1)}
+                disabled={currentPage <= 1}
+                className="p-1 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
+                title="上一页"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const parsed = Number(pageInput);
-                if (Number.isFinite(parsed) && parsed >= 1) {
-                  goToPage(parsed);
-                } else {
-                  setPageInput(String(currentPage));
-                }
-              }}
-              className="flex items-center gap-1 text-xs tabular-nums shrink-0"
-            >
               <input
-                type="text"
-                inputMode="numeric"
-                value={pageInput}
-                onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
-                onBlur={() => {
+                type="range"
+                min={1}
+                max={Math.max(1, numPages)}
+                step={1}
+                value={displayedSliderPage}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setScrubPage(v);
+                  setPageInput(String(v));
+                }}
+                onPointerUp={(e) => {
+                  const v = Number((e.target as HTMLInputElement).value);
+                  goToPage(v);
+                }}
+                onTouchEnd={(e) => {
+                  const v = Number((e.target as HTMLInputElement).value);
+                  goToPage(v);
+                }}
+                onKeyUp={(e) => {
+                  const v = Number((e.target as HTMLInputElement).value);
+                  goToPage(v);
+                }}
+                className="flex-1 accent-[var(--accent)] h-1"
+                aria-label="阅读页码"
+              />
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
                   const parsed = Number(pageInput);
-                  if (Number.isFinite(parsed) && parsed >= 1 && parsed !== currentPage) {
+                  if (Number.isFinite(parsed) && parsed >= 1) {
                     goToPage(parsed);
                   } else {
                     setPageInput(String(currentPage));
                   }
                 }}
-                className="w-11 px-1.5 py-0.5 text-center rounded border border-[var(--border-subtle)] bg-transparent text-xs focus:outline-none focus:border-[var(--border-strong)]"
-                aria-label="页码跳转"
-              />
-              <span className="opacity-65">/ {numPages || 1}</span>
-            </form>
+                className="flex items-center gap-1 text-[11px] tabular-nums shrink-0"
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={pageInput}
+                  onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
+                  onBlur={() => {
+                    const parsed = Number(pageInput);
+                    if (Number.isFinite(parsed) && parsed >= 1 && parsed !== currentPage) {
+                      goToPage(parsed);
+                    } else {
+                      setPageInput(String(currentPage));
+                    }
+                  }}
+                  className="w-10 px-1 py-0.5 text-center rounded border border-[var(--border-subtle)] bg-transparent text-[11px] focus:outline-none focus:border-[var(--border-strong)]"
+                  aria-label="页码跳转"
+                />
+                <span className="opacity-65">/ {numPages || 1}</span>
+              </form>
 
-            <button
-              onClick={() => goToPage(currentPage + 1)}
-              disabled={currentPage >= numPages}
-              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
-              title="下一页"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
+              <button
+                onClick={() => goToPage(currentPage + 1)}
+                disabled={currentPage >= numPages}
+                className="p-1 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
+                title="下一页"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-        </footer>
+        </div>
       </div>
 
       <AiDrawer
