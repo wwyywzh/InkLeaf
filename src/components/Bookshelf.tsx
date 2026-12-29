@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   BookOpen,
+  Download,
   LayoutGrid,
   List,
   Loader2,
@@ -21,7 +22,6 @@ import { Book } from "@/lib/types";
 import { flushPendingProgress, removeCachedEpub } from "@/lib/offline-db";
 import { AuthGate } from "./AuthGate";
 import { BookEditModal } from "./BookEditModal";
-import { SettingsModal } from "./SettingsModal";
 
 const COVER_PALETTES = [
   "from-zinc-800 to-zinc-950",
@@ -68,7 +68,6 @@ export function Bookshelf() {
 
   const [query, setQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
@@ -313,13 +312,13 @@ export function Bookshelf() {
               <span className="hidden sm:inline">OPDS</span>
             </Link>
 
-            <button
-              onClick={() => setSettingsOpen(true)}
-              className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-              title="AI 与系统设置"
+            <Link
+              href="/settings"
+              className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] transition-colors"
+              title="系统与字体设置"
             >
               <Settings className="w-4 h-4" />
-            </button>
+            </Link>
 
             <input
               ref={fileInputRef}
@@ -533,8 +532,16 @@ export function Bookshelf() {
                     </div>
                   </Link>
 
-                  {/* Quick actions: Edit & Delete (visible on touchscreens, hover-revealed on desktop) */}
+                  {/* Quick actions: Download, Edit & Delete (visible on touchscreens, hover-revealed on desktop) */}
                   <div className="absolute top-2 right-2 z-10 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 sm:transition-opacity">
+                    <a
+                      href={`/api/books/${book.id}/file?download=1`}
+                      download
+                      className="p-1.5 rounded-md bg-black/60 text-white hover:bg-black/85 cursor-pointer"
+                      title="下载电子书"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </a>
                     <button
                       type="button"
                       onClick={(e) => handleOpenEdit(e, book)}
@@ -603,6 +610,14 @@ export function Bookshelf() {
                     </div>
                   </Link>
                   <div className="flex items-center gap-1 shrink-0">
+                    <a
+                      href={`/api/books/${book.id}/file?download=1`}
+                      download
+                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      title="下载电子书"
+                    >
+                      <Download className="w-4 h-4" />
+                    </a>
                     <button
                       type="button"
                       onClick={(e) => handleOpenEdit(e, book)}
@@ -631,11 +646,6 @@ export function Bookshelf() {
         book={editingBook}
         onClose={() => setEditingBook(null)}
         onUpdated={handleBookUpdated}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
       />
     </div>
   );

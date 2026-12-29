@@ -101,6 +101,11 @@ export interface ReaderSettings extends DeviceLayoutSettings {
   flow: ReaderFlow;
   fontFamily: ReaderFont;
   customFont: string; // filename in data/fonts
+  // Categorized built-in fonts (matching TortoTech/torto-web)
+  cjkFont: string; // e.g. "LXGW WenKai GB Screen" | "Noto Serif SC" | "Noto Sans SC" | "MiSans" | "system"
+  serifFont: string; // e.g. "Bitter" | "Literata" | "Merriweather" | "Noto Serif" | "system"
+  sansFont: string; // e.g. "Roboto" | "Noto Sans" | "Open Sans" | "Inter" | "system"
+  monoFont: string; // e.g. "Fira Code" | "Roboto Mono" | "IBM Plex Mono" | "system"
   fontWeight: number; // 300 | 400 | 500 | 600
   paragraphSpacing: number; // 0.3 - 1.5 (em)
   textIndent: number; // 0 | 2 (em)
@@ -282,6 +287,10 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   flow: "paginated",
   fontFamily: "serif",
   customFont: "",
+  cjkFont: "LXGW WenKai GB Screen",
+  serifFont: "Bitter",
+  sansFont: "Roboto",
+  monoFont: "Fira Code",
   fontSize: 18,
   lineHeight: 1.75,
   marginHorizontal: 40,

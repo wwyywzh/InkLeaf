@@ -22,6 +22,12 @@ import {
   ReaderSettings,
   ReaderTheme,
 } from "@/lib/types";
+import {
+  CJK_BUILTIN_FONTS,
+  LATIN_SANS_BUILTIN_FONTS,
+  LATIN_SERIF_BUILTIN_FONTS,
+  MONO_BUILTIN_FONTS,
+} from "@/lib/reader-fonts";
 
 interface AppearancePanelProps {
   open: boolean;
@@ -30,6 +36,7 @@ interface AppearancePanelProps {
   customFonts: CustomFontInfo[];
   onFontsChange: (fonts: CustomFontInfo[]) => void;
   onChange: (patch: Partial<ReaderSettings>) => void;
+  onOpenFontSettings?: () => void;
   onClose: () => void;
 }
 
@@ -41,8 +48,8 @@ const THEMES: Array<{ id: ReaderTheme; label: string; bg: string; fg: string }> 
   ];
 
 const FONTS: Array<{ id: Exclude<ReaderFont, "custom">; label: string }> = [
-  { id: "serif", label: "宋体 / 衬线" },
-  { id: "sans", label: "黑体 / 无衬线" },
+  { id: "serif", label: "衬线" },
+  { id: "sans", label: "无衬线" },
   { id: "system", label: "系统默认" },
 ];
 
@@ -60,6 +67,7 @@ export function AppearancePanel({
   customFonts,
   onFontsChange,
   onChange,
+  onOpenFontSettings,
   onClose,
 }: AppearancePanelProps) {
   const fontInputRef = useRef<HTMLInputElement>(null);
@@ -224,23 +232,36 @@ export function AppearancePanel({
           </div>
         )}
 
-        {/* Font family + Local custom fonts */}
-        <div className="space-y-2">
+        {/* Categorized Built-in Fonts + Local Custom Fonts */}
+        <div className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-xs text-[var(--text-muted)]">字体</span>
-            <button
-              onClick={() => fontInputRef.current?.click()}
-              disabled={uploadingFont}
-              className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer disabled:opacity-50"
-              title="上传本地 .woff2 / .ttf / .otf 字体文件到服务器"
-            >
-              {uploadingFont ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <Upload className="w-3 h-3" />
+            <span className="text-xs text-[var(--text-muted)]">字体分类</span>
+            <div className="flex items-center gap-2.5">
+              {onOpenFontSettings && (
+                <button
+                  onClick={() => {
+                    onClose();
+                    onOpenFontSettings();
+                  }}
+                  className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:underline cursor-pointer"
+                >
+                  预览全部字体
+                </button>
               )}
-              <span>上传本地字体</span>
-            </button>
+              <button
+                onClick={() => fontInputRef.current?.click()}
+                disabled={uploadingFont}
+                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer disabled:opacity-50"
+                title="上传本地 .woff2 / .ttf / .otf 字体文件到服务器"
+              >
+                {uploadingFont ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Upload className="w-3 h-3" />
+                )}
+                <span>上传</span>
+              </button>
+            </div>
             <input
               ref={fontInputRef}
               type="file"
@@ -253,6 +274,7 @@ export function AppearancePanel({
             />
           </div>
 
+          {/* Base style switch: Serif / Sans / System */}
           <div className="grid grid-cols-3 gap-1.5">
             {FONTS.map((f) => {
               const active = settings.fontFamily === f.id;
@@ -270,8 +292,112 @@ export function AppearancePanel({
             })}
           </div>
 
+          {/* Categorized Chinese & English font selects */}
+          {settings.fontFamily !== "system" && settings.fontFamily !== "custom" && (
+            <div className="space-y-2 pt-0.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] text-[var(--text-muted)] shrink-0">
+                  中文字体
+                </label>
+                <select
+                  value={settings.cjkFont || "LXGW WenKai GB Screen"}
+                  onChange={(e) => onChange({ cjkFont: e.target.value })}
+                  className="w-44 px-2 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                >
+                  <optgroup label="中文 · 楷体">
+                    {CJK_BUILTIN_FONTS.filter((f) => f.category === "cjk-kai").map(
+                      (f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      )
+                    )}
+                  </optgroup>
+                  <optgroup label="中文 · 衬线（宋体）">
+                    {CJK_BUILTIN_FONTS.filter((f) => f.category === "cjk-serif").map(
+                      (f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      )
+                    )}
+                  </optgroup>
+                  <optgroup label="中文 · 无衬线（黑体）">
+                    {CJK_BUILTIN_FONTS.filter((f) => f.category === "cjk-sans").map(
+                      (f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      )
+                    )}
+                  </optgroup>
+                  <option value="system">跟随系统</option>
+                </select>
+              </div>
+
+              {settings.fontFamily === "serif" ? (
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] text-[var(--text-muted)] shrink-0">
+                    英文衬线
+                  </label>
+                  <select
+                    value={settings.serifFont || "Bitter"}
+                    onChange={(e) => onChange({ serifFont: e.target.value })}
+                    className="w-44 px-2 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  >
+                    {LATIN_SERIF_BUILTIN_FONTS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                    <option value="system">跟随系统</option>
+                  </select>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] text-[var(--text-muted)] shrink-0">
+                    英文无衬线
+                  </label>
+                  <select
+                    value={settings.sansFont || "Roboto"}
+                    onChange={(e) => onChange({ sansFont: e.target.value })}
+                    className="w-44 px-2 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  >
+                    {LATIN_SANS_BUILTIN_FONTS.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label}
+                      </option>
+                    ))}
+                    <option value="system">跟随系统</option>
+                  </select>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] text-[var(--text-muted)] shrink-0">
+                  等宽代码
+                </label>
+                <select
+                  value={settings.monoFont || "Fira Code"}
+                  onChange={(e) => onChange({ monoFont: e.target.value })}
+                  className="w-44 px-2 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                >
+                  {MONO_BUILTIN_FONTS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label}
+                    </option>
+                  ))}
+                  <option value="system">跟随系统</option>
+                </select>
+              </div>
+            </div>
+          )}
+
           {customFonts.length > 0 && (
             <div className="space-y-1 pt-1">
+              <div className="text-[11px] text-[var(--text-muted)]">
+                本地自定义字体
+              </div>
               {customFonts.map((font) => {
                 const active =
                   settings.fontFamily === "custom" &&

@@ -14,6 +14,12 @@ import {
   getActivePassword,
   signAuthToken,
 } from "@/lib/auth";
+import {
+  VALID_CJK_FONT_IDS,
+  VALID_MONO_FONT_IDS,
+  VALID_SANS_FONT_IDS,
+  VALID_SERIF_FONT_IDS,
+} from "@/lib/reader-fonts";
 import { AiSettingsPublic, TtsProvider, TtsSettingsPublic } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -101,6 +107,18 @@ function sanitizeReaderPatch(raw: Record<string, unknown>) {
   }
   if (typeof raw.customFont === "string" && raw.customFont.length <= 160) {
     out.customFont = raw.customFont;
+  }
+  if (typeof raw.cjkFont === "string" && VALID_CJK_FONT_IDS.has(raw.cjkFont)) {
+    out.cjkFont = raw.cjkFont === "MiSans L3" ? "MiSans" : raw.cjkFont;
+  }
+  if (typeof raw.serifFont === "string" && VALID_SERIF_FONT_IDS.has(raw.serifFont)) {
+    out.serifFont = raw.serifFont;
+  }
+  if (typeof raw.sansFont === "string" && VALID_SANS_FONT_IDS.has(raw.sansFont)) {
+    out.sansFont = raw.sansFont;
+  }
+  if (typeof raw.monoFont === "string" && VALID_MONO_FONT_IDS.has(raw.monoFont)) {
+    out.monoFont = raw.monoFont;
   }
   if (typeof raw.fontWeight === "number" && VALID_WEIGHTS.has(raw.fontWeight)) {
     out.fontWeight = raw.fontWeight;

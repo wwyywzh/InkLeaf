@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
+  Download,
   Headphones,
   List,
   Loader2,
@@ -45,6 +46,11 @@ import {
   locateAnchorInDocument,
 } from "@/lib/epub-anchor-dom";
 import {
+  ensureBuiltinFontsInDocument,
+  getActiveBuiltinFontUrls,
+  getCompositeReaderFontStack,
+} from "@/lib/reader-fonts";
+import {
   cacheEpub,
   getCachedEpub,
   getLocalProgress,
@@ -52,6 +58,7 @@ import {
 } from "@/lib/offline-db";
 import { AuthGate } from "../AuthGate";
 import { SettingsModal } from "../SettingsModal";
+import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AppearancePanel } from "./AppearancePanel";
 import { NavTab, NavigationDrawer, TocEntry } from "./NavigationDrawer";
 import { AiDrawer, PendingAiAction } from "./AiDrawer";
@@ -102,14 +109,6 @@ const THEME_STYLES: Record<
     chromeBg: "rgba(20,20,22,0.94)",
     border: "rgba(255,255,255,0.1)",
   },
-};
-
-const FONT_STACKS: Record<Exclude<ReaderSettings["fontFamily"], "custom">, string> = {
-  serif:
-    '"Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, "Times New Roman", serif',
-  sans: 'Inter, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif',
-  system:
-    '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif',
 };
 
 const HIGHLIGHT_FILLS: Record<HighlightColor, string> = {
@@ -322,6 +321,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [aiOpen, setAiOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSectionId>("reading");
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [pageSyncVersion, setPageSyncVersion] = useState(0);
   const [pendingAiAction, setPendingAiAction] =
@@ -501,10 +502,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       const customFontEntry = useCustom
         ? customFontsRef.current.find((f) => f.file === s.customFont)
         : undefined;
-      const font = useCustom
-        ? `"${CUSTOM_FONT_FAMILY_NAME}", ${FONT_STACKS.serif}`
-        : FONT_STACKS[s.fontFamily === "custom" ? "serif" : s.fontFamily] ||
-          FONT_STACKS.serif;
+      const { body: font, mono: monoFont } = getCompositeReaderFontStack(
+        s,
+        CUSTOM_FONT_FAMILY_NAME
+      );
+      const origin =
+        typeof window !== "undefined" ? window.location.origin : "";
+      const builtinUrls = getActiveBuiltinFontUrls(s, origin);
       const weight = s.fontWeight || 400;
       const paraSpacing = s.paragraphSpacing ?? 0.75;
       const indent = s.textIndent ?? 0;
@@ -517,12 +521,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       contents?.forEach((c) => {
         // Remove the old CSSOM stylesheet element so insertRule() rules don't accumulate or linger
         c.document?.getElementById("epubjs-inserted-css-default")?.remove();
+        ensureBuiltinFontsInDocument(c.document, builtinUrls);
         injectCustomFontIntoDoc(
           c.document,
           useCustom ? s.customFont : "",
           customFontEntry?.url
         );
-        if (useCustom) {
+        if (useCustom || builtinUrls.length > 0) {
           scheduleFontReadyReflow(c.document, rendition);
         }
       });
@@ -556,6 +561,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           "max-width": "100% !important",
           height: "auto !important",
           cursor: "zoom-in",
+        },
+        "code, pre, kbd, samp": {
+          "font-family": `${monoFont} !important`,
         },
       };
 
@@ -1069,19 +1077,24 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           const win = view?.window;
           if (!doc || !win) return;
 
-          // Inject active local custom font into newly rendered chapter iframe & reflow on load
+          // Inject active bundled & custom fonts into newly rendered chapter iframe & reflow on load
           const curS = settingsRef.current;
           const useCustom =
             curS.fontFamily === "custom" && Boolean(curS.customFont);
           const customFontEntry = useCustom
             ? customFontsRef.current.find((f) => f.file === curS.customFont)
             : undefined;
+          const builtinUrls = getActiveBuiltinFontUrls(
+            curS,
+            typeof window !== "undefined" ? window.location.origin : ""
+          );
+          ensureBuiltinFontsInDocument(doc, builtinUrls);
           injectCustomFontIntoDoc(
             doc,
             useCustom ? curS.customFont : "",
             customFontEntry?.url
           );
-          if (useCustom) {
+          if (useCustom || builtinUrls.length > 0) {
             scheduleFontReadyReflow(doc, rendition);
           }
 
@@ -1875,6 +1888,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     if (patch.theme !== undefined) serverPatch.theme = patch.theme;
     if (patch.flow !== undefined) serverPatch.flow = patch.flow;
     if (patch.fontFamily !== undefined) serverPatch.fontFamily = patch.fontFamily;
+    if (patch.cjkFont !== undefined) serverPatch.cjkFont = patch.cjkFont;
+    if (patch.serifFont !== undefined) serverPatch.serifFont = patch.serifFont;
+    if (patch.sansFont !== undefined) serverPatch.sansFont = patch.sansFont;
+    if (patch.monoFont !== undefined) serverPatch.monoFont = patch.monoFont;
     if (patch.customFont !== undefined) serverPatch.customFont = patch.customFont;
     if (patch.fontWeight !== undefined) serverPatch.fontWeight = patch.fontWeight;
     if (patch.paragraphSpacing !== undefined)
@@ -1904,6 +1921,54 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         body: JSON.stringify({ reader: payload }),
       }).catch(() => {});
     }, 300);
+  }
+
+  function openSettingsAt(section: SettingsSectionId) {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }
+
+  async function reloadSettingsFromServer() {
+    try {
+      const [settingsRes, fontsRes] = await Promise.all([
+        fetch("/api/settings"),
+        fetch("/api/fonts"),
+      ]);
+      if (fontsRes.ok) {
+        const fontsData = await fontsRes.json();
+        const nextFonts: CustomFontInfo[] = fontsData.fonts || [];
+        customFontsRef.current = nextFonts;
+        setCustomFonts(nextFonts);
+      }
+      if (settingsRes.ok) {
+        const data = await settingsRes.json();
+        if (data?.reader) {
+          const prev = settingsRef.current;
+          const resolved = resolveSettingsForDevice(
+            data.reader,
+            deviceProfileRef.current
+          );
+          const needRemount =
+            resolved.flow !== prev.flow || resolved.spread !== prev.spread;
+          settingsRef.current = resolved;
+          setSettings(resolved);
+          if (needRemount && epubBookRef.current) {
+            mountRendition(
+              epubBookRef.current,
+              currentCfiRef.current || undefined,
+              resolved,
+              currentAnchorRef.current,
+              percentageRef.current
+            );
+          } else if (renditionRef.current) {
+            applyThemeToRendition(renditionRef.current, resolved);
+          }
+        }
+      }
+      setSettingsVersion((v) => v + 1);
+    } catch {
+      // ignore transient reload failures
+    }
   }
 
   function handleToggleNavPin() {
@@ -2488,6 +2553,14 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               >
                 <Type className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </button>
+              <a
+                href={`/api/books/${bookId}/file?download=1`}
+                download
+                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                title="下载电子书"
+              >
+                <Download className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </a>
               <button
                 onClick={() => setAiOpen(true)}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 ml-0.5 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--bg-muted)] text-xs font-medium transition-colors cursor-pointer"
@@ -2831,7 +2904,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             setSpineIndex(nextIdx);
             renditionRef.current?.display(href);
           }}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => openSettingsAt("tts")}
         />
 
         {/* Bottom Progress Bar */}
@@ -2961,6 +3034,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         customFonts={customFonts}
         onFontsChange={setCustomFonts}
         onChange={handleUpdateSettings}
+        onOpenFontSettings={() => {
+          setAppearanceOpen(false);
+          openSettingsAt("fonts");
+        }}
         onClose={() => setAppearanceOpen(false)}
       />
 
@@ -2973,11 +3050,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         spineIndex={spineIndex}
         pendingAction={pendingAiAction}
         onPendingActionConsumed={() => setPendingAiAction(null)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettingsAt("ai")}
       />
 
       <SettingsModal
         open={settingsOpen}
+        initialSection={settingsSection}
+        onSaved={reloadSettingsFromServer}
         onClose={() => {
           setSettingsOpen(false);
           setSettingsVersion((v) => v + 1);

@@ -257,15 +257,25 @@ export function BookEditModal({
 
           {error && <p className="text-xs text-red-500">{error}</p>}
 
-          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
-            <a
-              href={`/api/books/${book.id}/export?format=md`}
-              download
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-soft)] transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-              导出笔记 (.md)
-            </a>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <a
+                href={`/api/books/${book.id}/file?download=1`}
+                download
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-soft)] transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                下载电子书
+              </a>
+              <a
+                href={`/api/books/${book.id}/export?format=md`}
+                download
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs text-[var(--text-soft)] transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导出笔记 (.md)
+              </a>
+            </div>
 
             <div className="flex items-center gap-2">
               <button
