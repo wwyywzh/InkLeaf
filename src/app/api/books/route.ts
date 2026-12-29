@@ -1,17 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { requireAuth } from "@/lib/api-guard";
+import { listBooks } from "@/lib/db";
 import {
-  BOOKS_DIR,
-  COVERS_DIR,
-  computeBufferSha256,
-  findBookByHash,
-  insertBookOrGetDuplicate,
-  listBooks,
-} from "@/lib/db";
-import { parseEpubMetadata } from "@/lib/epub-parser";
+  ingestBookBuffer,
+  MAX_BOOK_BYTES,
+  SUPPORTED_UPLOAD_EXTENSIONS,
+} from "@/lib/book-ingest";
 
 export const runtime = "nodejs";
 
@@ -27,37 +21,33 @@ export async function POST(req: NextRequest) {
   const denied = await requireAuth(req);
   if (denied) return denied;
 
-  let writtenEpubPath: string | null = null;
-  let writtenCoverPath: string | null = null;
-  const cleanupWrittenFiles = () => {
-    if (writtenEpubPath) {
-      try {
-        if (fs.existsSync(writtenEpubPath)) fs.unlinkSync(writtenEpubPath);
-      } catch {
-        // ignore
-      }
-      writtenEpubPath = null;
-    }
-    if (writtenCoverPath) {
-      try {
-        if (fs.existsSync(writtenCoverPath)) fs.unlinkSync(writtenCoverPath);
-      } catch {
-        // ignore
-      }
-      writtenCoverPath = null;
-    }
-  };
-
   try {
     const formData = await req.formData();
     const file = formData.get("file");
     if (!file || !(file instanceof File)) {
-      return NextResponse.json({ error: "请选择一个 .epub 文件" }, { status: 400 });
+      return NextResponse.json(
+        { error: "请选择电子书文件（支持 EPUB / PDF / MOBI / AZW3）" },
+        { status: 400 }
+      );
+    }
+
+    if (file.size > MAX_BOOK_BYTES) {
+      return NextResponse.json(
+        { error: "文件体积超过上限（最大支持 200 MB）" },
+        { status: 413 }
+      );
     }
 
     const originalName = file.name || "untitled.epub";
-    if (!originalName.toLowerCase().endsWith(".epub")) {
-      return NextResponse.json({ error: "仅支持 .epub 格式文件" }, { status: 400 });
+    const lowerName = originalName.toLowerCase();
+    const hasSupportedExt = SUPPORTED_UPLOAD_EXTENSIONS.some((ext) =>
+      lowerName.endsWith(ext)
+    );
+    if (!hasSupportedExt) {
+      return NextResponse.json(
+        { error: "仅支持 .epub、.pdf、.mobi、.azw3 格式文件" },
+        { status: 400 }
+      );
     }
 
     const arrayBuffer = await file.arrayBuffer();
@@ -66,55 +56,32 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "上传的文件为空" }, { status: 400 });
     }
 
-    const contentHash = computeBufferSha256(buffer);
-    const existing = findBookByHash(contentHash);
-    if (existing) {
-      return NextResponse.json(
-        { book: existing, duplicate: true },
-        { status: 200 }
-      );
-    }
-
-    const fallbackTitle = originalName.replace(/\.epub$/i, "");
-    const meta = await parseEpubMetadata(buffer, fallbackTitle);
-
-    const id = crypto.randomUUID();
-    const epubFilename = `${id}.epub`;
-    fs.mkdirSync(BOOKS_DIR, { recursive: true });
-    writtenEpubPath = path.join(BOOKS_DIR, epubFilename);
-    fs.writeFileSync(writtenEpubPath, buffer);
-
-    let coverFilename: string | null = null;
-    if (meta.coverBuffer && meta.coverExt) {
-      fs.mkdirSync(COVERS_DIR, { recursive: true });
-      coverFilename = `${id}.${meta.coverExt}`;
-      writtenCoverPath = path.join(COVERS_DIR, coverFilename);
-      fs.writeFileSync(writtenCoverPath, meta.coverBuffer);
-    }
-
-    const { book, duplicate } = insertBookOrGetDuplicate({
-      id,
-      title: meta.title,
-      author: meta.author,
-      description: meta.description,
-      language: meta.language,
-      format: "epub",
-      content_hash: contentHash,
-      file_path: epubFilename,
-      cover_path: coverFilename,
-      file_size: buffer.length,
+    const result = await ingestBookBuffer({
+      buffer,
+      filename: originalName,
+      contentType: file.type,
     });
 
-    if (duplicate) {
-      cleanupWrittenFiles();
-      return NextResponse.json({ book, duplicate: true }, { status: 200 });
-    }
-
-    return NextResponse.json({ book, duplicate: false }, { status: 201 });
+    return NextResponse.json(
+      {
+        book: result.book,
+        duplicate: result.duplicate,
+        convertedFrom: result.convertedFrom,
+      },
+      { status: result.duplicate ? 200 : 201 }
+    );
   } catch (err) {
-    cleanupWrittenFiles();
-    console.error("Failed to upload EPUB:", err);
-    const message = err instanceof Error ? err.message : "上传解析 EPUB 失败";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("Failed to upload book:", err);
+    const message = err instanceof Error ? err.message : "上传解析电子书失败";
+    const isClientErr =
+      message.includes("仅支持") ||
+      message.includes("无效的") ||
+      message.includes("DRM") ||
+      message.includes("加密") ||
+      message.includes("为空");
+    return NextResponse.json(
+      { error: message },
+      { status: isClientErr ? 400 : 500 }
+    );
   }
 }

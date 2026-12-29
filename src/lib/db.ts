@@ -20,6 +20,7 @@ import {
   TtsSettings,
 } from "./types";
 import { parseAnchorJson, sanitizeAnchor, serializeAnchor } from "./anchors";
+import { evictPdfCache } from "./pdf-parser";
 
 export const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -408,6 +409,7 @@ export function deleteBook(id: string): boolean {
   // Clean up files on disk
   try {
     const epubAbs = path.join(BOOKS_DIR, path.basename(book.file_path));
+    evictPdfCache(epubAbs);
     if (fs.existsSync(epubAbs)) fs.unlinkSync(epubAbs);
   } catch {
     // ignore cleanup failure

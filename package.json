@@ -23,6 +23,7 @@
     "@fontsource/open-sans": "^6.0.1",
     "@fontsource/roboto": "^6.0.1",
     "@fontsource/roboto-mono": "^6.0.1",
+    "@lingo-reader/mobi-parser": "^0.4.7",
     "better-sqlite3": "^11.8.1",
     "clsx": "^2.1.1",
     "dexie": "^4.0.11",
@@ -34,6 +35,7 @@
     "misans-webfont": "^4.3.1",
     "msedge-tts": "^2.1.1",
     "next": "^15.2.4",
+    "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwind-merge": "^3.0.2"

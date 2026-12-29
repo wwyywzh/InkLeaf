@@ -184,6 +184,7 @@ export interface OpdsAcquisitionLink {
   href: string;
   type: string;
   title?: string;
+  format?: BookFormat;
 }
 
 export interface OpdsEntry {

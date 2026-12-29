@@ -4,6 +4,7 @@ import path from "node:path";
 import { requireAuth } from "@/lib/api-guard";
 import { BOOKS_DIR, getBookById } from "@/lib/db";
 import { searchEpubText } from "@/lib/epub-parser";
+import { searchPdfText } from "@/lib/pdf-parser";
 
 export const runtime = "nodejs";
 
@@ -27,9 +28,18 @@ export async function GET(
 
   const filePath = path.join(BOOKS_DIR, path.basename(book.file_path));
   if (!fs.existsSync(filePath)) {
-    return NextResponse.json({ error: "EPUB 文件丢失" }, { status: 404 });
+    return NextResponse.json({ error: "电子书文件丢失" }, { status: 404 });
   }
 
-  const matches = await searchEpubText(filePath, query);
-  return NextResponse.json({ matches });
+  const isPdf =
+    book.format === "pdf" || book.file_path.toLowerCase().endsWith(".pdf");
+  try {
+    const matches = isPdf
+      ? await searchPdfText(filePath, query)
+      : await searchEpubText(filePath, query);
+    return NextResponse.json({ matches });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "全文搜索失败";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }

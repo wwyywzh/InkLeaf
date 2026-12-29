@@ -1,0 +1,2156 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Bookmark as BookmarkIcon,
+  BookmarkCheck,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  Copy,
+  Download,
+  FileText,
+  Headphones,
+  List,
+  Loader2,
+  Maximize2,
+  MessageSquarePlus,
+  Moon,
+  ScrollText,
+  Search,
+  Sparkles,
+  Sun,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import type {
+  PDFDocumentProxy,
+  PDFPageProxy,
+} from "pdfjs-dist/types/src/display/api";
+import {
+  Book,
+  Bookmark,
+  DEFAULT_READER_SETTINGS,
+  Highlight,
+  HighlightColor,
+  ReaderSettings,
+  ReaderTheme,
+  ReadingAnchor,
+  ReadingProgress,
+} from "@/lib/types";
+import {
+  cacheEpub,
+  getCachedEpub,
+  getLocalProgress,
+  saveLocalProgress,
+} from "@/lib/offline-db";
+import { AuthGate } from "../AuthGate";
+import { SettingsModal } from "../SettingsModal";
+import type { SettingsSectionId } from "../SettingsWorkspace";
+import { AiDrawer, PendingAiAction } from "./AiDrawer";
+import { NavigationDrawer, NavTab, TocEntry } from "./NavigationDrawer";
+import { TtsPlayerBar } from "./TtsPlayerBar";
+
+const NAV_PIN_STORAGE_KEY = "inkleaf_nav_pinned";
+const SCROLL_RENDER_RADIUS = 3;
+
+type PdfZoomMode = "fit-width" | "fit-page" | "custom";
+type PdfViewMode = "single" | "scroll";
+
+interface PdfReaderProps {
+  bookId: string;
+}
+
+const THEME_CHROME: Record<
+  ReaderTheme,
+  { bg: string; fg: string; chromeBg: string; border: string }
+> = {
+  light: {
+    bg: "#f2f2f0",
+    fg: "#18181b",
+    chromeBg: "rgba(255,255,255,0.94)",
+    border: "rgba(24,24,27,0.1)",
+  },
+  sepia: {
+    bg: "#ebe1ca",
+    fg: "#3f3222",
+    chromeBg: "rgba(244,236,216,0.95)",
+    border: "rgba(63,50,34,0.14)",
+  },
+  dark: {
+    bg: "#0e0e10",
+    fg: "#e4e4e7",
+    chromeBg: "rgba(20,20,22,0.94)",
+    border: "rgba(255,255,255,0.1)",
+  },
+};
+
+function parsePageFromLocator(
+  target: string | undefined | null,
+  anchor?: ReadingAnchor | null,
+  fallbackPercentage?: number,
+  numPages = 1
+): number | null {
+  if (anchor?.page && Number.isFinite(anchor.page) && anchor.page >= 1) {
+    return Math.min(numPages, Math.max(1, Math.floor(anchor.page)));
+  }
+  if (target) {
+    const m = target.match(/pdf:page:(\d+)/i);
+    if (m?.[1]) {
+      const p = Number(m[1]);
+      if (Number.isFinite(p) && p >= 1) {
+        return Math.min(numPages, Math.max(1, Math.floor(p)));
+      }
+    }
+    const asNum = Number(target);
+    if (Number.isFinite(asNum) && asNum >= 1) {
+      return Math.min(numPages, Math.max(1, Math.floor(asNum)));
+    }
+  }
+  if (
+    typeof fallbackPercentage === "number" &&
+    Number.isFinite(fallbackPercentage) &&
+    fallbackPercentage > 0 &&
+    numPages > 1
+  ) {
+    const p = Math.round((fallbackPercentage / 100) * (numPages - 1)) + 1;
+    return Math.min(numPages, Math.max(1, p));
+  }
+  return null;
+}
+
+function pageToPercentage(page: number, numPages: number): number {
+  if (numPages <= 1) return 100;
+  return Math.round(((page - 1) / (numPages - 1)) * 1000) / 10;
+}
+
+function normalizeForMatch(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, "");
+}
+
+function shortTextHash(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function parseHighlightOffsets(
+  cfiRange: string
+): { start: number; end: number } | null {
+  const m = cfiRange.match(/:off:(\d+)-(\d+)/i);
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  return { start, end };
+}
+
+function computeSelectionOffsetsInLayer(
+  container: HTMLElement,
+  sel: Selection
+): { start: number; end: number } | null {
+  if (sel.rangeCount === 0) return null;
+  const range = sel.getRangeAt(0);
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
+    return null;
+  }
+  try {
+    const preRange = document.createRange();
+    preRange.setStart(container, 0);
+    preRange.setEnd(range.startContainer, range.startOffset);
+    const start = normalizeForMatch(preRange.toString()).length;
+    const len = normalizeForMatch(range.toString()).length;
+    if (len <= 0) return null;
+    return { start, end: start + len };
+  } catch {
+    return null;
+  }
+}
+
+function applyHighlightsToTextLayer(
+  container: HTMLElement,
+  pageHighlights: Highlight[]
+) {
+  const spans = Array.from(container.querySelectorAll("span"));
+  for (const sp of spans) {
+    sp.removeAttribute("data-pdf-hl");
+  }
+  if (pageHighlights.length === 0 || spans.length === 0) return;
+
+  let fullNorm = "";
+  const spanRanges: Array<{ el: HTMLSpanElement; start: number; end: number }> = [];
+  for (const sp of spans) {
+    const norm = normalizeForMatch(sp.textContent || "");
+    if (!norm) continue;
+    const start = fullNorm.length;
+    fullNorm += norm;
+    spanRanges.push({ el: sp, start, end: fullNorm.length });
+  }
+  if (!fullNorm) return;
+
+  for (const hl of pageHighlights) {
+    const needle = normalizeForMatch(hl.text || "");
+    if (!needle) continue;
+    let matchIdx = -1;
+    let matchEnd = -1;
+
+    const offsets = parseHighlightOffsets(hl.cfi_range);
+    if (offsets && offsets.end <= fullNorm.length) {
+      const slice = fullNorm.slice(offsets.start, offsets.end);
+      if (slice === needle) {
+        matchIdx = offsets.start;
+        matchEnd = offsets.end;
+      }
+    }
+
+    if (matchIdx === -1) {
+      const found = fullNorm.indexOf(needle);
+      if (found !== -1) {
+        matchIdx = found;
+        matchEnd = found + needle.length;
+      }
+    }
+
+    if (matchIdx === -1) continue;
+    for (const sr of spanRanges) {
+      if (sr.end > matchIdx && sr.start < matchEnd) {
+        sr.el.setAttribute("data-pdf-hl", hl.color || "yellow");
+      }
+    }
+  }
+}
+
+function buildWindowSet(centerPage: number, numPages: number, radius = SCROLL_RENDER_RADIUS): Set<number> {
+  const next = new Set<number>();
+  if (numPages <= 0) return next;
+  const from = Math.max(1, centerPage - radius);
+  const to = Math.min(numPages, centerPage + radius);
+  for (let p = from; p <= to; p++) next.add(p);
+  return next;
+}
+
+interface PdfPageCanvasProps {
+  pdfDoc: PDFDocumentProxy;
+  pageNum: number;
+  scale: number;
+  defaultSize: { w: number; h: number };
+  highlights: Highlight[];
+  isVisible: boolean;
+  onTextSelected: (
+    pageNum: number,
+    text: string,
+    offsets: { start: number; end: number } | null
+  ) => void;
+}
+
+function PdfPageCanvas({
+  pdfDoc,
+  pageNum,
+  scale,
+  defaultSize,
+  highlights,
+  isVisible,
+  onTextSelected,
+}: PdfPageCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
+  const activeRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
+  const activePageProxyRef = useRef<PDFPageProxy | null>(null);
+  const [dimensions, setDimensions] = useState<{ w: number; h: number }>({
+    w: Math.max(1, Math.floor(defaultSize.w * scale)),
+    h: Math.max(1, Math.floor(defaultSize.h * scale)),
+  });
+  const [rendered, setRendered] = useState(false);
+  const [textLayerReady, setTextLayerReady] = useState(false);
+
+  const pageHighlights = useMemo(
+    () =>
+      highlights.filter((hl) => {
+        const p = parsePageFromLocator(hl.cfi_range, hl.anchor, undefined, 999999);
+        return p === pageNum;
+      }),
+    [highlights, pageNum]
+  );
+  const pageHighlightsRef = useRef(pageHighlights);
+  pageHighlightsRef.current = pageHighlights;
+
+  // Keep placeholder box accurately sized when scale changes while off-screen
+  useEffect(() => {
+    if (!isVisible) {
+      setDimensions({
+        w: Math.max(1, Math.floor(defaultSize.w * scale)),
+        h: Math.max(1, Math.floor(defaultSize.h * scale)),
+      });
+    }
+  }, [defaultSize.w, defaultSize.h, scale, isVisible]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let textLayerInstance: { cancel: () => void } | null = null;
+
+    // Release off-screen GPU canvas backing store & PDF.js page resources to keep memory bounded
+    if (!isVisible) {
+      if (activeRenderTaskRef.current) {
+        try {
+          activeRenderTaskRef.current.cancel();
+        } catch {
+          // ignore
+        }
+        activeRenderTaskRef.current = null;
+      }
+      if (activePageProxyRef.current) {
+        try {
+          activePageProxyRef.current.cleanup();
+        } catch {
+          // ignore
+        }
+        activePageProxyRef.current = null;
+      }
+      if (canvasRef.current) {
+        canvasRef.current.width = 0;
+        canvasRef.current.height = 0;
+      }
+      if (textLayerRef.current) {
+        textLayerRef.current.innerHTML = "";
+      }
+      setRendered(false);
+      setTextLayerReady(false);
+      return;
+    }
+
+    async function renderPage() {
+      // Wait for any previous in-flight canvas render to cancel cleanly (avoids PDF.js canvas lock error)
+      if (activeRenderTaskRef.current) {
+        const prev = activeRenderTaskRef.current;
+        activeRenderTaskRef.current = null;
+        try {
+          prev.cancel();
+          await prev.promise.catch(() => {});
+        } catch {
+          // ignore
+        }
+      }
+      if (cancelled) return;
+
+      try {
+        const pageProxy = await pdfDoc.getPage(pageNum);
+        if (cancelled) {
+          pageProxy.cleanup();
+          return;
+        }
+        activePageProxyRef.current = pageProxy;
+
+        const viewport = pageProxy.getViewport({ scale });
+        const cssW = Math.max(1, Math.floor(viewport.width));
+        const cssH = Math.max(1, Math.floor(viewport.height));
+        setDimensions({ w: cssW, h: cssH });
+
+        const canvas = canvasRef.current;
+        const textLayerDiv = textLayerRef.current;
+        if (!canvas || !textLayerDiv) return;
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.25);
+        canvas.width = Math.floor(cssW * dpr);
+        canvas.height = Math.floor(cssH * dpr);
+        canvas.style.width = `${cssW}px`;
+        canvas.style.height = `${cssH}px`;
+
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+
+        const transform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
+        const task = pageProxy.render({
+          canvasContext: ctx,
+          viewport,
+          transform,
+        });
+        activeRenderTaskRef.current = task;
+        await task.promise;
+        if (activeRenderTaskRef.current === task) {
+          activeRenderTaskRef.current = null;
+        }
+        if (cancelled) return;
+        setRendered(true);
+
+        const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
+        if (cancelled) return;
+        textLayerDiv.innerHTML = "";
+        textLayerDiv.style.setProperty("--scale-factor", String(viewport.scale));
+
+        const textContent = await pageProxy.getTextContent();
+        if (cancelled) return;
+
+        const tl = new pdfjsLib.TextLayer({
+          textContentSource: textContent,
+          container: textLayerDiv,
+          viewport,
+        });
+        textLayerInstance = tl;
+        await tl.render();
+        if (cancelled) return;
+
+        setTextLayerReady(true);
+        applyHighlightsToTextLayer(textLayerDiv, pageHighlightsRef.current);
+      } catch (err) {
+        const name = (err as { name?: string })?.name;
+        if (name !== "RenderingCancelledException" && !cancelled) {
+          console.warn(`PDF page ${pageNum} render warning:`, err);
+        }
+      }
+    }
+
+    renderPage();
+
+    return () => {
+      cancelled = true;
+      if (activeRenderTaskRef.current) {
+        try {
+          activeRenderTaskRef.current.cancel();
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        textLayerInstance?.cancel();
+      } catch {
+        // ignore
+      }
+    };
+  }, [pdfDoc, pageNum, scale, isVisible]);
+
+  // Cleanup PageProxy on unmount
+  useEffect(() => {
+    return () => {
+      if (activePageProxyRef.current) {
+        try {
+          activePageProxyRef.current.cleanup();
+        } catch {
+          // ignore
+        }
+        activePageProxyRef.current = null;
+      }
+    };
+  }, []);
+
+  // Re-apply highlight overlays once TextLayer is ready or highlights change
+  useEffect(() => {
+    if (textLayerRef.current && textLayerReady) {
+      applyHighlightsToTextLayer(textLayerRef.current, pageHighlights);
+    }
+  }, [pageHighlights, textLayerReady]);
+
+  function handleSelectionEnd() {
+    const sel = window.getSelection();
+    const text = sel?.toString().trim() || "";
+    if (!text || !sel || !textLayerRef.current) return;
+    const anchorNode = sel.anchorNode;
+    if (anchorNode && textLayerRef.current.contains(anchorNode)) {
+      const offsets = computeSelectionOffsetsInLayer(textLayerRef.current, sel);
+      onTextSelected(pageNum, text, offsets);
+    }
+  }
+
+  return (
+    <div
+      data-pdf-page={pageNum}
+      style={{ width: dimensions.w, height: dimensions.h }}
+      className="relative mx-auto bg-white shadow-md border border-[var(--border-subtle)] select-text shrink-0 overflow-hidden"
+      onMouseUp={handleSelectionEnd}
+      onTouchEnd={() => {
+        setTimeout(handleSelectionEnd, 120);
+      }}
+    >
+      <canvas
+        ref={canvasRef}
+        className="pdf-canvas-surface block w-full h-full"
+      />
+      <div ref={textLayerRef} className="pdf-text-layer" />
+      {!rendered && isVisible && (
+        <div className="absolute inset-0 flex items-center justify-center bg-white/70 text-zinc-500">
+          <Loader2 className="w-4 h-4 animate-spin" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function PdfReader({ bookId }: PdfReaderProps) {
+  const [authLocked, setAuthLocked] = useState(false);
+  const [bookMeta, setBookMeta] = useState<Book | null>(null);
+  const [settings, setSettings] = useState<ReaderSettings>(DEFAULT_READER_SETTINGS);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [numPages, setNumPages] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [scrubPage, setScrubPage] = useState<number | null>(null);
+  const [pageInput, setPageInput] = useState("1");
+  const [basePageSize, setBasePageSize] = useState<{ w: number; h: number }>({
+    w: 612,
+    h: 792,
+  });
+
+  const [viewMode, setViewMode] = useState<PdfViewMode>("single");
+  const [zoomMode, setZoomMode] = useState<PdfZoomMode>("fit-width");
+  const [customScale, setCustomScale] = useState<number>(1.0);
+  const [viewportBox, setViewportBox] = useState<{ w: number; h: number }>({
+    w: 800,
+    h: 900,
+  });
+
+  // Outline / TOC, bookmarks, highlights
+  const [toc, setToc] = useState<TocEntry[]>([]);
+  const [outlinePages, setOutlinePages] = useState<Array<{ page: number; label: string }>>([]);
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [highlights, setHighlights] = useState<Highlight[]>([]);
+
+  // Chrome & panels
+  const [barsVisible, setBarsVisible] = useState(true);
+  const [syncState, setSyncState] = useState<"synced" | "syncing" | "offline">("synced");
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [remoteSyncPrompt, setRemoteSyncPrompt] = useState<{
+    cfi: string;
+    anchor?: ReadingAnchor | null;
+    percentage: number;
+    chapter_title: string;
+    updated_at: number;
+  } | null>(null);
+
+  const [navOpen, setNavOpen] = useState(false);
+  const [navPinned, setNavPinned] = useState(false);
+  const [navTab, setNavTab] = useState<NavTab>("toc");
+  const [aiOpen, setAiOpen] = useState(false);
+  const [ttsOpen, setTtsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("reading");
+  const [settingsVersion, setSettingsVersion] = useState(0);
+  const [pageSyncVersion, setPageSyncVersion] = useState(0);
+  const [pendingAiAction, setPendingAiAction] = useState<PendingAiAction | null>(null);
+
+  // Selection popover + inline note composer
+  const [selection, setSelection] = useState<{
+    page: number;
+    cfiRange: string;
+    text: string;
+    anchor: ReadingAnchor;
+  } | null>(null);
+  const [selectionNoteOpen, setSelectionNoteOpen] = useState(false);
+  const [selectionNoteText, setSelectionNoteText] = useState("");
+  const [selectionNoteColor, setSelectionNoteColor] = useState<HighlightColor>("yellow");
+  const [selectionError, setSelectionError] = useState("");
+
+  // Bounded sliding window of rendered pages for continuous scroll virtualization
+  const [visibleScrollPages, setVisibleScrollPages] = useState<Set<number>>(
+    () => new Set([1, 2, 3])
+  );
+
+  // Refs
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const currentPageRef = useRef(1);
+  const numPagesRef = useRef(0);
+  const outlinePagesRef = useRef(outlinePages);
+  const effectiveScaleRef = useRef(1);
+  const lastLocalProgressAtRef = useRef(0);
+  const lastRemoteCheckRef = useRef(0);
+  const suppressObserverSyncUntilRef = useRef(0);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestProgressRef = useRef<{
+    cfi: string;
+    percentage: number;
+    chapter_title: string;
+    spine_index: number;
+    updated_at: number;
+    anchor: ReadingAnchor;
+  } | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
+
+  currentPageRef.current = currentPage;
+  numPagesRef.current = numPages;
+  outlinePagesRef.current = outlinePages;
+
+  // Restore desktop pinned sidebar preference
+  useEffect(() => {
+    try {
+      const savedPin = localStorage.getItem(NAV_PIN_STORAGE_KEY) === "true";
+      if (savedPin && window.innerWidth >= 1024) {
+        setNavPinned(true);
+        setNavOpen(true);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Measure viewport container cleanly for fit-width / fit-page zoom
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      setViewportBox({
+        w: Math.max(280, el.clientWidth),
+        h: Math.max(320, el.clientHeight),
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [navPinned, navOpen]);
+
+  // Compute effective render scale
+  const effectiveScale = useMemo(() => {
+    const padX = viewportBox.w < 640 ? 16 : 64;
+    const padY = 48;
+    const availW = Math.max(240, viewportBox.w - padX);
+    const availH = Math.max(260, viewportBox.h - padY);
+
+    if (zoomMode === "fit-width") {
+      const fitW = availW / Math.max(1, basePageSize.w);
+      return Math.max(0.45, Math.min(2.2, Math.round(fitW * 100) / 100));
+    }
+    if (zoomMode === "fit-page") {
+      const fitW = availW / Math.max(1, basePageSize.w);
+      const fitH = availH / Math.max(1, basePageSize.h);
+      return Math.max(0.45, Math.min(2.2, Math.round(Math.min(fitW, fitH) * 100) / 100));
+    }
+    return Math.max(0.5, Math.min(2.5, customScale));
+  }, [zoomMode, customScale, viewportBox, basePageSize]);
+  effectiveScaleRef.current = effectiveScale;
+
+  const getSectionTitleForPage = useCallback((page: number, total: number): string => {
+    if (total <= 0) return "";
+    const outlines = outlinePagesRef.current;
+    if (outlines.length === 0) return `第 ${page} / ${total} 页`;
+    let active = "";
+    for (const item of outlines) {
+      if (item.page <= page) active = item.label;
+      else break;
+    }
+    return active ? `${active} · 第 ${page} 页` : `第 ${page} / ${total} 页`;
+  }, []);
+
+  const currentSectionTitle = useMemo(
+    () => getSectionTitleForPage(currentPage, numPages),
+    [getSectionTitleForPage, currentPage, numPages, outlinePages]
+  );
+
+  const percentage = useMemo(
+    () => pageToPercentage(currentPage, numPages),
+    [currentPage, numPages]
+  );
+
+  // Sync progress to Dexie + server (debounced)
+  const scheduleProgressSync = useCallback(
+    (page: number, total: number, titleLabel?: string) => {
+      if (total <= 0) return;
+      const pct = pageToPercentage(page, total);
+      const cfi = `pdf:page:${page}`;
+      const label = titleLabel || getSectionTitleForPage(page, total);
+      const now = Date.now();
+      const anchor: ReadingAnchor = {
+        version: 1,
+        format: "pdf",
+        cfi,
+        page,
+        spineIndex: page - 1,
+        totalProgression: Math.round((pct / 100) * 10000) / 10000,
+      };
+      lastLocalProgressAtRef.current = now;
+      latestProgressRef.current = {
+        cfi,
+        percentage: pct,
+        chapter_title: label,
+        spine_index: page - 1,
+        updated_at: now,
+        anchor,
+      };
+
+      saveLocalProgress({
+        bookId,
+        cfi,
+        percentage: pct,
+        chapter_title: label,
+        spine_index: page - 1,
+        updated_at: now,
+        synced: 0,
+        anchor,
+      });
+
+      setSyncState("syncing");
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(async () => {
+        const latest = latestProgressRef.current;
+        if (!latest) return;
+        try {
+          const res = await fetch(`/api/books/${bookId}/progress`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(latest),
+          });
+          if (res.ok) {
+            setSyncState("synced");
+            await saveLocalProgress({
+              bookId,
+              cfi: latest.cfi,
+              percentage: latest.percentage,
+              chapter_title: latest.chapter_title,
+              spine_index: latest.spine_index,
+              updated_at: latest.updated_at,
+              synced: 1,
+              anchor: latest.anchor,
+            });
+          } else {
+            setSyncState("offline");
+          }
+        } catch {
+          setSyncState("offline");
+        }
+      }, 900);
+    },
+    [bookId, getSectionTitleForPage]
+  );
+
+  // Flush pending progress on pagehide / unmount
+  useEffect(() => {
+    const flush = () => {
+      const latest = latestProgressRef.current;
+      if (!latest) return;
+      try {
+        fetch(`/api/books/${bookId}/progress`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(latest),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      if (syncNoticeTimerRef.current) clearTimeout(syncNoticeTimerRef.current);
+    };
+  }, [bookId]);
+
+  const scrollPageIntoView = useCallback((page: number, smooth = false) => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    suppressObserverSyncUntilRef.current = Date.now() + 700;
+    const pageEl = container.querySelector(
+      `[data-pdf-page="${page}"]`
+    ) as HTMLElement | null;
+    if (pageEl) {
+      pageEl.scrollIntoView({
+        behavior: smooth ? "smooth" : "auto",
+        block: "start",
+      });
+    }
+  }, []);
+
+  // Go to page helper (works in both single & scroll modes)
+  const goToPage = useCallback(
+    (targetPage: number, opts?: { skipSync?: boolean; smooth?: boolean }) => {
+      const total = numPagesRef.current;
+      if (total <= 0) return;
+      const clamped = Math.min(total, Math.max(1, Math.floor(targetPage)));
+      setCurrentPage(clamped);
+      setPageInput(String(clamped));
+      setScrubPage(null);
+      setSelection(null);
+      setSelectionNoteOpen(false);
+      setPageSyncVersion((v) => v + 1);
+
+      if (viewMode === "scroll") {
+        setVisibleScrollPages(buildWindowSet(clamped, total));
+        scrollPageIntoView(clamped, Boolean(opts?.smooth));
+      } else if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTo({ top: 0 });
+      }
+
+      if (!opts?.skipSync) {
+        scheduleProgressSync(clamped, total);
+      }
+    },
+    [viewMode, scheduleProgressSync, scrollPageIntoView]
+  );
+
+  // Initial load: book metadata, settings, bookmarks, highlights, and PDF document
+  useEffect(() => {
+    let cancelled = false;
+    let loadedDoc: PDFDocumentProxy | null = null;
+
+    async function init() {
+      setLoading(true);
+      setError("");
+      try {
+        const [metaRes, settingsRes] = await Promise.all([
+          fetch(`/api/books/${bookId}`, { cache: "no-store" }),
+          fetch("/api/settings", { cache: "no-store" }),
+        ]);
+
+        if (metaRes.status === 401 || settingsRes.status === 401) {
+          setAuthLocked(true);
+          setLoading(false);
+          return;
+        }
+        if (!metaRes.ok) {
+          throw new Error("未找到该书籍或加载失败");
+        }
+
+        const metaData = await metaRes.json();
+        if (cancelled) return;
+
+        setBookMeta(metaData.book);
+        setBookmarks(metaData.bookmarks || []);
+        setHighlights(metaData.highlights || []);
+
+        if (settingsRes.ok) {
+          const sData = await settingsRes.json();
+          if (sData?.reader) {
+            setSettings((prev) => ({ ...prev, ...sData.reader }));
+            if (sData.reader.flow === "scrolled") {
+              setViewMode("scroll");
+            }
+          }
+        }
+
+        // Load PDF bytes from IndexedDB cache or server
+        let pdfBytes = await getCachedEpub(bookId);
+        if (!pdfBytes) {
+          const fileRes = await fetch(`/api/books/${bookId}/file`);
+          if (!fileRes.ok) {
+            throw new Error(`下载 PDF 文件失败 (${fileRes.status})`);
+          }
+          pdfBytes = await fileRes.arrayBuffer();
+          await cacheEpub(bookId, pdfBytes.slice(0));
+        }
+        if (cancelled) return;
+
+        const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `/api/pdf-assets/pdf.worker.min.mjs?v=${encodeURIComponent(
+          pdfjsLib.version || "4.10.38"
+        )}`;
+
+        const loadingTask = pdfjsLib.getDocument({
+          data: new Uint8Array(pdfBytes),
+          cMapUrl: "/api/pdf-assets/cmaps/",
+          cMapPacked: true,
+          standardFontDataUrl: "/api/pdf-assets/standard_fonts/",
+          isEvalSupported: false,
+        });
+
+        loadedDoc = await loadingTask.promise;
+        if (cancelled) {
+          await loadedDoc.destroy().catch(() => {});
+          return;
+        }
+
+        const total = loadedDoc.numPages;
+        setPdfDoc(loadedDoc);
+        setNumPages(total);
+        numPagesRef.current = total;
+
+        // Read page 1 intrinsic dimensions and release page proxy immediately
+        const firstPage = await loadedDoc.getPage(1);
+        try {
+          const vp1 = firstPage.getViewport({ scale: 1 });
+          if (!cancelled) {
+            setBasePageSize({ w: vp1.width || 612, h: vp1.height || 792 });
+          }
+        } finally {
+          firstPage.cleanup();
+        }
+
+        // Resolve PDF Outline / TOC
+        const rawOutline = await loadedDoc.getOutline().catch(() => null);
+        if (rawOutline && rawOutline.length > 0 && !cancelled) {
+          const flatOutline: Array<{ page: number; label: string }> = [];
+          let oid = 0;
+
+          const resolveOutlineNodes = async (
+            items: Array<{ title: string; dest: unknown; items?: unknown[] }>
+          ): Promise<TocEntry[]> => {
+            const entries: TocEntry[] = [];
+            for (const item of items) {
+              let targetPage = 1;
+              try {
+                let dest = item.dest;
+                if (typeof dest === "string") {
+                  dest = await loadedDoc!.getDestination(dest);
+                }
+                if (Array.isArray(dest) && dest[0]) {
+                  const ref = dest[0];
+                  const idx =
+                    typeof ref === "number"
+                      ? ref
+                      : await loadedDoc!.getPageIndex(ref);
+                  if (Number.isFinite(idx) && idx >= 0) {
+                    targetPage = Math.min(total, idx + 1);
+                  }
+                }
+              } catch {
+                // fallback to page 1
+              }
+              const label = (item.title || `第 ${targetPage} 页`).trim();
+              flatOutline.push({ page: targetPage, label });
+              const subitems =
+                Array.isArray(item.items) && item.items.length > 0
+                  ? await resolveOutlineNodes(
+                      item.items as Array<{
+                        title: string;
+                        dest: unknown;
+                        items?: unknown[];
+                      }>
+                    )
+                  : undefined;
+              entries.push({
+                id: `pdf-outline-${++oid}`,
+                href: `pdf:page:${targetPage}`,
+                label,
+                subitems,
+              });
+            }
+            return entries;
+          };
+
+          const resolvedToc = await resolveOutlineNodes(
+            rawOutline as Array<{ title: string; dest: unknown; items?: unknown[] }>
+          );
+          if (!cancelled) {
+            setToc(resolvedToc);
+            flatOutline.sort((a, b) => a.page - b.page);
+            setOutlinePages(flatOutline);
+            outlinePagesRef.current = flatOutline;
+          }
+        } else if (!cancelled) {
+          const step = total > 80 ? 10 : total > 30 ? 5 : 1;
+          const autoToc: TocEntry[] = [];
+          for (let p = 1; p <= total; p += step) {
+            autoToc.push({
+              id: `pdf-auto-${p}`,
+              href: `pdf:page:${p}`,
+              label:
+                step === 1
+                  ? `第 ${p} 页`
+                  : `第 ${p} – ${Math.min(total, p + step - 1)} 页`,
+            });
+          }
+          setToc(autoToc);
+        }
+
+        // Determine initial page by comparing remote progress vs local Dexie progress
+        const remoteProgress: ReadingProgress | null = metaData.progress || null;
+        const localProgress = await getLocalProgress(bookId);
+        let chosenPage = 1;
+        let notice: string | null = null;
+
+        if (remoteProgress && localProgress) {
+          if (remoteProgress.updated_at >= localProgress.updated_at) {
+            chosenPage =
+              parsePageFromLocator(
+                remoteProgress.cfi,
+                remoteProgress.anchor,
+                remoteProgress.percentage,
+                total
+              ) ?? 1;
+            lastLocalProgressAtRef.current = remoteProgress.updated_at;
+            if (remoteProgress.updated_at > localProgress.updated_at) {
+              notice = `已同步进度至第 ${chosenPage} 页`;
+            }
+          } else {
+            chosenPage =
+              parsePageFromLocator(
+                localProgress.cfi,
+                localProgress.anchor,
+                localProgress.percentage,
+                total
+              ) ?? 1;
+            lastLocalProgressAtRef.current = localProgress.updated_at;
+          }
+        } else if (remoteProgress) {
+          chosenPage =
+            parsePageFromLocator(
+              remoteProgress.cfi,
+              remoteProgress.anchor,
+              remoteProgress.percentage,
+              total
+            ) ?? 1;
+          lastLocalProgressAtRef.current = remoteProgress.updated_at;
+        } else if (localProgress) {
+          chosenPage =
+            parsePageFromLocator(
+              localProgress.cfi,
+              localProgress.anchor,
+              localProgress.percentage,
+              total
+            ) ?? 1;
+          lastLocalProgressAtRef.current = localProgress.updated_at;
+        }
+
+        if (!cancelled) {
+          suppressObserverSyncUntilRef.current = Date.now() + 900;
+          setCurrentPage(chosenPage);
+          setPageInput(String(chosenPage));
+          setVisibleScrollPages(buildWindowSet(chosenPage, total));
+          if (notice) {
+            setSyncNotice(notice);
+            if (syncNoticeTimerRef.current) clearTimeout(syncNoticeTimerRef.current);
+            syncNoticeTimerRef.current = setTimeout(() => setSyncNotice(null), 3200);
+          }
+          setLoading(false);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "加载 PDF 失败");
+          setLoading(false);
+        }
+      }
+    }
+
+    init();
+
+    return () => {
+      cancelled = true;
+      if (loadedDoc) {
+        loadedDoc.destroy().catch(() => {});
+      }
+    };
+  }, [bookId]);
+
+  // When entering continuous scroll mode (on initial load or single -> scroll switch),
+  // jump directly to currentPage BEFORE letting the active-page observer sync progress.
+  useEffect(() => {
+    if (viewMode !== "scroll" || loading || !pdfDoc || numPages <= 0) return;
+    const target = currentPageRef.current;
+    setVisibleScrollPages(buildWindowSet(target, numPages));
+    suppressObserverSyncUntilRef.current = Date.now() + 800;
+    const rafId = requestAnimationFrame(() => {
+      scrollPageIntoView(target, false);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [viewMode, loading, pdfDoc, numPages, scrollPageIntoView]);
+
+  // Continuous scroll mode: separate active-page tracking (0px margin + persistent ratio map)
+  // and bounded sliding-window rendering so memory stays constant on 150+ page PDFs.
+  useEffect(() => {
+    if (viewMode !== "scroll" || loading || !pdfDoc || numPages <= 0 || !scrollContainerRef.current) {
+      return;
+    }
+    const root = scrollContainerRef.current;
+    const ratios = new Map<number, number>();
+
+    const activeObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const p = Number((entry.target as HTMLElement).dataset.pdfPage);
+          if (!Number.isFinite(p)) continue;
+          if (entry.isIntersecting && entry.intersectionRatio > 0) {
+            ratios.set(p, entry.intersectionRatio);
+          } else {
+            ratios.delete(p);
+          }
+        }
+
+        if (Date.now() < suppressObserverSyncUntilRef.current) return;
+
+        let bestPage: number | null = null;
+        let bestRatio = 0;
+        for (const [p, ratio] of ratios.entries()) {
+          if (ratio > bestRatio) {
+            bestRatio = ratio;
+            bestPage = p;
+          }
+        }
+
+        if (bestPage) {
+          setVisibleScrollPages(buildWindowSet(bestPage, numPages));
+          if (bestPage !== currentPageRef.current) {
+            setCurrentPage(bestPage);
+            setPageInput(String(bestPage));
+            scheduleProgressSync(bestPage, numPages);
+          }
+        }
+      },
+      { root, rootMargin: "0px", threshold: [0, 0.15, 0.35, 0.6, 0.85] }
+    );
+
+    const nodes = root.querySelectorAll("[data-pdf-page]");
+    nodes.forEach((n) => activeObserver.observe(n));
+
+    return () => activeObserver.disconnect();
+  }, [viewMode, loading, pdfDoc, numPages, scheduleProgressSync]);
+
+  // Cross-device remote progress check on tab focus / visibilitychange
+  useEffect(() => {
+    const checkRemote = async () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastRemoteCheckRef.current < 8000) return;
+      lastRemoteCheckRef.current = now;
+      try {
+        const res = await fetch(`/api/books/${bookId}/progress`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const remote: ReadingProgress | null = data?.progress || null;
+        if (!remote) return;
+        if (remote.updated_at > lastLocalProgressAtRef.current + 3000) {
+          const remotePage = parsePageFromLocator(
+            remote.cfi,
+            remote.anchor,
+            remote.percentage,
+            numPagesRef.current
+          );
+          if (remotePage && remotePage !== currentPageRef.current) {
+            setRemoteSyncPrompt({
+              cfi: remote.cfi,
+              anchor: remote.anchor,
+              percentage: remote.percentage,
+              chapter_title: remote.chapter_title || `第 ${remotePage} 页`,
+              updated_at: remote.updated_at,
+            });
+          }
+        }
+      } catch {
+        // ignore offline check
+      }
+    };
+    document.addEventListener("visibilitychange", checkRemote);
+    window.addEventListener("focus", checkRemote);
+    return () => {
+      document.removeEventListener("visibilitychange", checkRemote);
+      window.removeEventListener("focus", checkRemote);
+    };
+  }, [bookId]);
+
+  // Bookmark toggle for current page
+  const existingBookmark = useMemo(
+    () =>
+      bookmarks.find(
+        (b) => parsePageFromLocator(b.cfi, b.anchor, b.percentage, numPages) === currentPage
+      ) || null,
+    [bookmarks, currentPage, numPages]
+  );
+
+  const handleToggleBookmark = useCallback(async () => {
+    if (existingBookmark) {
+      const res = await fetch(
+        `/api/books/${bookId}/bookmarks?bookmarkId=${encodeURIComponent(existingBookmark.id)}`,
+        { method: "DELETE" }
+      );
+      if (res.ok) {
+        setBookmarks((prev) => prev.filter((b) => b.id !== existingBookmark.id));
+      }
+      return;
+    }
+
+    const cfi = `pdf:page:${currentPage}`;
+    const anchor: ReadingAnchor = {
+      version: 1,
+      format: "pdf",
+      cfi,
+      page: currentPage,
+      spineIndex: currentPage - 1,
+      totalProgression: Math.round((percentage / 100) * 10000) / 10000,
+    };
+    const res = await fetch(`/api/books/${bookId}/bookmarks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cfi,
+        label: currentSectionTitle || `第 ${currentPage} 页`,
+        percentage,
+        anchor,
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.bookmark) {
+        setBookmarks((prev) => [data.bookmark, ...prev]);
+      }
+    }
+  }, [existingBookmark, bookId, currentPage, percentage, currentSectionTitle]);
+
+  async function handleDeleteBookmark(id: string) {
+    const res = await fetch(
+      `/api/books/${bookId}/bookmarks?bookmarkId=${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+    if (res.ok) {
+      setBookmarks((prev) => prev.filter((b) => b.id !== id));
+    }
+  }
+
+  async function handleCreateHighlight(color: HighlightColor, note = "") {
+    if (!selection) return;
+    setSelectionError("");
+    try {
+      const res = await fetch(`/api/books/${bookId}/highlights`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cfi_range: selection.cfiRange,
+          text: selection.text,
+          note: note.trim(),
+          color,
+          chapter_title: `第 ${selection.page} 页`,
+          anchor: selection.anchor,
+        }),
+      });
+      if (!res.ok) {
+        setSelectionError("保存划线失败，请重试");
+        return;
+      }
+      const data = await res.json();
+      if (data.highlight) {
+        setHighlights((prev) => {
+          const exists = prev.some((h) => h.id === data.highlight.id);
+          return exists
+            ? prev.map((h) => (h.id === data.highlight.id ? data.highlight : h))
+            : [data.highlight, ...prev];
+        });
+      }
+      window.getSelection()?.removeAllRanges();
+      setSelection(null);
+      setSelectionNoteOpen(false);
+      setSelectionNoteText("");
+    } catch {
+      setSelectionError("网络异常，保存失败");
+    }
+  }
+
+  async function handleDeleteHighlight(id: string) {
+    const res = await fetch(
+      `/api/books/${bookId}/highlights?highlightId=${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+    if (res.ok) {
+      setHighlights((prev) => prev.filter((h) => h.id !== id));
+    }
+  }
+
+  async function handleUpdateHighlightNote(id: string, note: string) {
+    const res = await fetch(`/api/books/${bookId}/highlights`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, note }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.highlight) {
+        setHighlights((prev) =>
+          prev.map((h) => (h.id === id ? data.highlight : h))
+        );
+      }
+    }
+  }
+
+  function handleCycleTheme(nextTheme: ReaderTheme) {
+    setSettings((prev) => ({ ...prev, theme: nextTheme }));
+    fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reader: { theme: nextTheme } }),
+    }).catch(() => {});
+  }
+
+  async function reloadSettingsFromServer() {
+    try {
+      const res = await fetch("/api/settings", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.reader) {
+          setSettings((prev) => ({ ...prev, ...data.reader }));
+        }
+      }
+    } catch {
+      // ignore transient failures
+    } finally {
+      setSettingsVersion((v) => v + 1);
+    }
+  }
+
+  function handleToggleNavPin() {
+    setNavPinned((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(NAV_PIN_STORAGE_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  function handleNavigate(
+    target: string,
+    anchor?: ReadingAnchor | null,
+    fallbackPercentage?: number
+  ) {
+    const p = parsePageFromLocator(target, anchor, fallbackPercentage, numPages);
+    if (p) goToPage(p);
+  }
+
+  function openSettingsAt(section: SettingsSectionId) {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }
+
+  const handleZoomIn = useCallback(() => {
+    setZoomMode("custom");
+    setCustomScale(
+      Math.min(2.5, Math.round((effectiveScaleRef.current + 0.2) * 100) / 100)
+    );
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    setZoomMode("custom");
+    setCustomScale(
+      Math.max(0.5, Math.round((effectiveScaleRef.current - 0.2) * 100) / 100)
+    );
+  }, []);
+
+  // Keyboard shortcuts (ignore browser modifier combos & editable targets)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        targetEl?.isContentEditable
+      ) {
+        return;
+      }
+      if (settingsOpen) return;
+
+      if (e.key === "Escape") {
+        setSelection(null);
+        setSelectionNoteOpen(false);
+        return;
+      }
+      if (
+        e.key === "ArrowRight" ||
+        e.key === "PageDown" ||
+        (e.key === " " && !e.shiftKey && viewMode === "single")
+      ) {
+        e.preventDefault();
+        goToPage(currentPageRef.current + 1);
+      } else if (
+        e.key === "ArrowLeft" ||
+        e.key === "PageUp" ||
+        (e.key === " " && e.shiftKey && viewMode === "single")
+      ) {
+        e.preventDefault();
+        goToPage(currentPageRef.current - 1);
+      } else if (e.key === "b" || e.key === "B") {
+        e.preventDefault();
+        handleToggleBookmark();
+      } else if (e.key === "t" || e.key === "T") {
+        e.preventDefault();
+        setNavTab("toc");
+        setNavOpen((v) => !v);
+      } else if (e.key === "/") {
+        e.preventDefault();
+        setNavTab("search");
+        setNavOpen(true);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        handleZoomIn();
+      } else if (e.key === "-") {
+        e.preventDefault();
+        handleZoomOut();
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setZoomMode("fit-width");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [goToPage, handleToggleBookmark, handleZoomIn, handleZoomOut, settingsOpen, viewMode]);
+
+  const handleTextSelected = useCallback(
+    (
+      pageNum: number,
+      text: string,
+      offsets: { start: number; end: number } | null
+    ) => {
+      const clean = text.trim();
+      if (!clean) return;
+      const hash = shortTextHash(clean);
+      const cfiRange = offsets
+        ? `pdf:page:${pageNum}:off:${offsets.start}-${offsets.end}:${hash}`
+        : `pdf:page:${pageNum}:hl:${hash}`;
+      setSelection({
+        page: pageNum,
+        cfiRange,
+        text: clean.slice(0, 1200),
+        anchor: {
+          version: 1,
+          format: "pdf",
+          cfi: `pdf:page:${pageNum}`,
+          page: pageNum,
+          spineIndex: pageNum - 1,
+          totalProgression:
+            Math.round((pageToPercentage(pageNum, numPagesRef.current) / 100) * 10000) /
+            10000,
+          textQuote: { exact: clean.slice(0, 400) },
+        },
+      });
+      setSelectionNoteOpen(false);
+      setSelectionError("");
+    },
+    []
+  );
+
+  if (authLocked) {
+    return (
+      <AuthGate
+        onUnlocked={() => {
+          setAuthLocked(false);
+          window.location.reload();
+        }}
+      />
+    );
+  }
+
+  const themeStyle = THEME_CHROME[settings.theme] || THEME_CHROME.light;
+  const displayedSliderPage = scrubPage ?? currentPage;
+
+  return (
+    <div
+      data-reader-theme={settings.theme}
+      style={{ backgroundColor: themeStyle.bg, color: themeStyle.fg }}
+      className="fixed inset-0 flex overflow-hidden select-none transition-colors duration-200"
+    >
+      {/* Left Navigation Sidebar */}
+      <NavigationDrawer
+        open={navOpen}
+        pinned={navPinned}
+        onTogglePin={handleToggleNavPin}
+        activeTab={navTab}
+        onTabChange={setNavTab}
+        onClose={() => setNavOpen(false)}
+        bookId={bookId}
+        toc={toc}
+        currentHref={`pdf:page:${currentPage}`}
+        bookmarks={bookmarks}
+        highlights={highlights}
+        onNavigate={handleNavigate}
+        onDeleteBookmark={handleDeleteBookmark}
+        onDeleteHighlight={handleDeleteHighlight}
+        onUpdateHighlightNote={handleUpdateHighlightNote}
+      />
+
+      {/* Main Reader Column */}
+      <div className="relative flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+        {/* Top Toolbar */}
+        <header
+          style={{
+            backgroundColor: themeStyle.chromeBg,
+            borderColor: themeStyle.border,
+          }}
+          className={`absolute top-0 inset-x-0 z-30 border-b backdrop-blur-md transition-transform duration-200 safe-top ${
+            barsVisible ? "translate-y-0" : "-translate-y-full"
+          }`}
+        >
+          <div className="max-w-6xl mx-auto px-2 sm:px-4 h-13 flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Link
+                href="/"
+                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors shrink-0"
+                title="返回书架"
+              >
+                <ArrowLeft className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </Link>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs sm:text-sm font-medium truncate">
+                    {bookMeta?.title || "PDF 阅读"}
+                  </span>
+                  <span className="hidden sm:inline-block shrink-0 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] text-[10px] font-medium opacity-70">
+                    PDF
+                  </span>
+                </div>
+                <div className="text-[11px] opacity-65 truncate flex items-center gap-1.5">
+                  <span>{currentSectionTitle || "正在加载…"}</span>
+                  {syncState === "synced" ? (
+                    <Cloud className="w-3 h-3 opacity-70 shrink-0" />
+                  ) : syncState === "offline" ? (
+                    <CloudOff className="w-3 h-3 opacity-70 shrink-0" />
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+              {/* Zoom Controls (Desktop) */}
+              <div className="hidden md:flex items-center gap-0.5 mr-1 px-1 py-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)]/60">
+                <button
+                  onClick={handleZoomOut}
+                  className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title="缩小 (-)"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() =>
+                    setZoomMode((m) => (m === "fit-width" ? "fit-page" : "fit-width"))
+                  }
+                  className="px-1.5 py-1 text-[11px] tabular-nums hover:bg-[var(--bg-hover)] rounded-md cursor-pointer"
+                  title="切换适应宽度 / 适应整页 (0)"
+                >
+                  {zoomMode === "fit-width"
+                    ? "适宽"
+                    : zoomMode === "fit-page"
+                      ? "适页"
+                      : `${Math.round(effectiveScale * 100)}%`}
+                </button>
+                <button
+                  onClick={handleZoomIn}
+                  className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title="放大 (+)"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Single / Continuous scroll toggle */}
+              <button
+                onClick={() =>
+                  setViewMode((m) => (m === "single" ? "scroll" : "single"))
+                }
+                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                title={viewMode === "single" ? "切换连续滚动" : "切换单页翻页"}
+              >
+                {viewMode === "single" ? (
+                  <ScrollText className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                ) : (
+                  <FileText className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                )}
+              </button>
+
+              {/* Theme quick toggle */}
+              <button
+                onClick={() => {
+                  const order: ReaderTheme[] = ["light", "sepia", "dark"];
+                  const next = order[(order.indexOf(settings.theme) + 1) % order.length];
+                  handleCycleTheme(next);
+                }}
+                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                title={`切换阅读主题（当前：${
+                  settings.theme === "dark"
+                    ? "夜间"
+                    : settings.theme === "sepia"
+                      ? "护眼"
+                      : "日间"
+                }）`}
+              >
+                {settings.theme === "dark" ? (
+                  <Moon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                ) : settings.theme === "sepia" ? (
+                  <BookOpen className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                ) : (
+                  <Sun className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                )}
+              </button>
+
+              <button
+                onClick={() => {
+                  if (navOpen && navTab === "toc") setNavOpen(false);
+                  else {
+                    setNavTab("toc");
+                    setNavOpen(true);
+                  }
+                }}
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  navOpen && navTab === "toc" ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="目录与笔记 (T)"
+              >
+                <List className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              <button
+                onClick={() => {
+                  setNavTab("search");
+                  setNavOpen(true);
+                }}
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  navOpen && navTab === "search" ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="全文搜索 (/)"
+              >
+                <Search className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              <button
+                onClick={handleToggleBookmark}
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  existingBookmark ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title={existingBookmark ? "取消书签 (B)" : "添加书签 (B)"}
+              >
+                {existingBookmark ? (
+                  <BookmarkCheck className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                ) : (
+                  <BookmarkIcon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                )}
+              </button>
+
+              <button
+                onClick={() => setTtsOpen((v) => !v)}
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  ttsOpen ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="听书 (TTS 朗读)"
+              >
+                <Headphones className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              <a
+                href={`/api/books/${bookId}/file?download=1`}
+                download
+                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                title="下载 PDF"
+              >
+                <Download className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </a>
+
+              <button
+                onClick={() => setAiOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 ml-0.5 rounded-lg bg-[var(--accent-soft)] hover:bg-[var(--bg-muted)] text-xs font-medium transition-colors cursor-pointer"
+                title="AI 伴读助手"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">AI 伴读</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Sync Toast Notice */}
+        {syncNotice && !remoteSyncPrompt && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] text-xs shadow-lg">
+            {syncNotice}
+          </div>
+        )}
+
+        {/* Remote Sync Conflict Prompt */}
+        {remoteSyncPrompt && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 max-w-[92vw] flex items-center gap-2.5 pl-3.5 pr-2 py-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] text-xs shadow-xl">
+            <span className="truncate max-w-[200px] sm:max-w-xs">
+              另一设备读至{" "}
+              <strong className="font-medium">
+                {remoteSyncPrompt.chapter_title} ·{" "}
+                {Math.round(remoteSyncPrompt.percentage)}%
+              </strong>
+            </span>
+            <button
+              onClick={() => {
+                const target = remoteSyncPrompt;
+                setRemoteSyncPrompt(null);
+                lastLocalProgressAtRef.current = Math.max(
+                  lastLocalProgressAtRef.current,
+                  target.updated_at
+                );
+                handleNavigate(target.cfi, target.anchor, target.percentage);
+              }}
+              className="shrink-0 px-2.5 py-1 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-[11px] font-medium cursor-pointer"
+            >
+              跳至最新
+            </button>
+            <button
+              onClick={() => {
+                lastLocalProgressAtRef.current = Math.max(
+                  lastLocalProgressAtRef.current,
+                  remoteSyncPrompt.updated_at
+                );
+                setRemoteSyncPrompt(null);
+              }}
+              className="shrink-0 p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="留在当前位置"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Desktop Single-page Prev/Next Buttons (column-relative so pinned sidebar never overlaps) */}
+        {viewMode === "single" && !loading && !error && numPages > 1 && (
+          <>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                goToPage(currentPage - 1);
+              }}
+              disabled={currentPage <= 1}
+              className="hidden sm:flex absolute left-2 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-25 hover:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
+              aria-label="上一页"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                goToPage(currentPage + 1);
+              }}
+              disabled={currentPage >= numPages}
+              className="hidden sm:flex absolute right-2 top-1/2 -translate-y-1/2 z-20 w-9 h-24 items-center justify-center rounded-lg opacity-25 hover:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
+              aria-label="下一页"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          </>
+        )}
+
+        {/* Mobile Compact Zoom Pill (column-relative) */}
+        {!loading && !error && barsVisible && (
+          <div className="md:hidden absolute right-3 bottom-16 z-30 flex items-center gap-0.5 px-1 py-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)]/95 shadow-lg text-[var(--text-ink)]">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                handleZoomOut();
+              }}
+              className="p-1.5 rounded-full hover:bg-[var(--bg-hover)]"
+              aria-label="缩小"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setZoomMode("fit-width");
+              }}
+              className="p-1.5 rounded-full hover:bg-[var(--bg-hover)]"
+              aria-label="适应宽度"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                handleZoomIn();
+              }}
+              className="p-1.5 rounded-full hover:bg-[var(--bg-hover)]"
+              aria-label="放大"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Main PDF Scrollable Viewport */}
+        <div
+          ref={scrollContainerRef}
+          className="relative flex-1 w-full h-full overflow-auto"
+          style={{
+            paddingTop: "calc(3.75rem + env(safe-area-inset-top, 0px))",
+            paddingBottom: "calc(3.75rem + env(safe-area-inset-bottom, 0px))",
+          }}
+          onTouchStart={(e) => {
+            if (e.touches.length === 1) {
+              touchStartRef.current = {
+                x: e.touches[0].clientX,
+                y: e.touches[0].clientY,
+                t: Date.now(),
+              };
+            } else {
+              // Cancel swipe tracking on multi-touch pinch gestures
+              touchStartRef.current = null;
+            }
+          }}
+          onTouchEnd={(e) => {
+            const start = touchStartRef.current;
+            touchStartRef.current = null;
+            if (
+              !start ||
+              viewMode !== "single" ||
+              e.touches.length > 0 ||
+              e.changedTouches.length !== 1
+            ) {
+              return;
+            }
+            const container = scrollContainerRef.current;
+            const dx = e.changedTouches[0].clientX - start.x;
+            const dy = e.changedTouches[0].clientY - start.y;
+            const dt = Date.now() - start.t;
+            // Avoid conflicting with horizontal panning when zoomed in
+            if (container && container.scrollWidth > container.clientWidth + 4) {
+              const atLeftEdge = container.scrollLeft <= 2;
+              const atRightEdge =
+                container.scrollLeft + container.clientWidth >= container.scrollWidth - 2;
+              if ((dx > 0 && !atLeftEdge) || (dx < 0 && !atRightEdge)) {
+                return;
+              }
+            }
+            if (dt < 500 && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+              if (dx < 0) goToPage(currentPageRef.current + 1);
+              else goToPage(currentPageRef.current - 1);
+            }
+          }}
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("button, a, input, textarea")) return;
+            const selText = window.getSelection()?.toString().trim() || "";
+            if (selText.length > 0) return;
+            if (selection) {
+              setSelection(null);
+              setSelectionNoteOpen(false);
+              return;
+            }
+            if (viewMode === "single" && !target?.closest(".pdf-text-layer span")) {
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
+              if (ratio < 0.22) {
+                goToPage(currentPageRef.current - 1);
+                return;
+              }
+              if (ratio > 0.78) {
+                goToPage(currentPageRef.current + 1);
+                return;
+              }
+            }
+            setBarsVisible((v) => !v);
+          }}
+        >
+          {loading && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 opacity-70">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              <span className="text-sm">正在打开 PDF 文档…</span>
+            </div>
+          )}
+
+          {error && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center">
+              <p className="text-sm text-red-500 mb-4">{error}</p>
+              <Link
+                href="/"
+                className="px-4 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] text-sm"
+              >
+                返回书架
+              </Link>
+            </div>
+          )}
+
+          {/* Rendered PDF Pages */}
+          {!loading && !error && pdfDoc && numPages > 0 && (
+            <div className="px-2 sm:px-6 py-3 flex flex-col items-center gap-4 min-h-full">
+              {viewMode === "single" ? (
+                <PdfPageCanvas
+                  key={`single-${currentPage}`}
+                  pdfDoc={pdfDoc}
+                  pageNum={currentPage}
+                  scale={effectiveScale}
+                  defaultSize={basePageSize}
+                  highlights={highlights}
+                  isVisible={true}
+                  onTextSelected={handleTextSelected}
+                />
+              ) : (
+                Array.from({ length: numPages }, (_, i) => i + 1).map((p) => (
+                  <div key={`scroll-${p}`} className="flex flex-col items-center gap-1.5">
+                    <PdfPageCanvas
+                      pdfDoc={pdfDoc}
+                      pageNum={p}
+                      scale={effectiveScale}
+                      defaultSize={basePageSize}
+                      highlights={highlights}
+                      isVisible={visibleScrollPages.has(p)}
+                      onTextSelected={handleTextSelected}
+                    />
+                    <span className="text-[11px] opacity-55 tabular-nums">
+                      第 {p} / {numPages} 页
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Floating Selection Action Popover (Highlight, Note, AI, Copy) */}
+        {selection && (
+          <div
+            className={`absolute left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-3 space-y-2.5 ${
+              ttsOpen ? "bottom-44" : "bottom-16"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                {(["yellow", "green", "blue", "pink"] as HighlightColor[]).map((c) => {
+                  const dotClass =
+                    c === "yellow"
+                      ? "bg-amber-300"
+                      : c === "green"
+                        ? "bg-emerald-300"
+                        : c === "blue"
+                          ? "bg-sky-300"
+                          : "bg-rose-300";
+                  return (
+                    <button
+                      key={c}
+                      onClick={() => handleCreateHighlight(c)}
+                      className={`w-6 h-6 rounded-full ${dotClass} border border-black/15 hover:scale-110 transition-transform cursor-pointer`}
+                      title="划线高亮"
+                    />
+                  );
+                })}
+                <button
+                  onClick={() => setSelectionNoteOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                  笔记
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { mode: "explain", label: "解释" },
+                    { mode: "translate", label: "翻译" },
+                    { mode: "simplify", label: "提炼" },
+                  ] as const
+                ).map((act) => (
+                  <button
+                    key={act.mode}
+                    onClick={() => {
+                      setPendingAiAction({
+                        mode: act.mode,
+                        selectedText: selection.text,
+                        ts: Date.now(),
+                      });
+                      setAiOpen(true);
+                      setSelection(null);
+                    }}
+                    className="px-2 py-1 rounded-md bg-[var(--accent-soft)] hover:bg-[var(--bg-muted)] text-xs font-medium cursor-pointer"
+                  >
+                    {act.label}
+                  </button>
+                ))}
+                <button
+                  onClick={() => {
+                    navigator.clipboard?.writeText(selection.text).catch(() => {});
+                    setSelection(null);
+                  }}
+                  className="p-1.5 rounded-md hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title="复制选中文本"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => {
+                    setSelection(null);
+                    setSelectionNoteOpen(false);
+                  }}
+                  className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {selectionNoteOpen && (
+              <div className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
+                <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                  <span>颜色：</span>
+                  {(["yellow", "green", "blue", "pink"] as HighlightColor[]).map((c) => {
+                    const dotClass =
+                      c === "yellow"
+                        ? "bg-amber-300"
+                        : c === "green"
+                          ? "bg-emerald-300"
+                          : c === "blue"
+                            ? "bg-sky-300"
+                            : "bg-rose-300";
+                    return (
+                      <button
+                        key={c}
+                        onClick={() => setSelectionNoteColor(c)}
+                        className={`w-4 h-4 rounded-full ${dotClass} cursor-pointer ${
+                          selectionNoteColor === c ? "ring-2 ring-[var(--accent)]" : ""
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+                <textarea
+                  rows={2}
+                  value={selectionNoteText}
+                  onChange={(e) => setSelectionNoteText(e.target.value)}
+                  placeholder="记录阅读想法或批注…"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-transparent text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                />
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    onClick={() => {
+                      setSelectionNoteOpen(false);
+                      setSelectionNoteText("");
+                    }}
+                    className="px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    onClick={() =>
+                      handleCreateHighlight(selectionNoteColor, selectionNoteText)
+                    }
+                    className="px-3 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-medium cursor-pointer"
+                  >
+                    保存划线与笔记
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {selectionError && (
+              <p className="text-[11px] text-red-500">{selectionError}</p>
+            )}
+          </div>
+        )}
+
+        {/* TTS Player Bar (reads current PDF page text & auto-advances pages) */}
+        <TtsPlayerBar
+          open={ttsOpen}
+          onClose={() => setTtsOpen(false)}
+          bookId={bookId}
+          bookTitle={bookMeta?.title || ""}
+          bookAuthor={bookMeta?.author || ""}
+          hasCover={Boolean(bookMeta?.cover_path)}
+          spineIndex={Math.max(0, currentPage - 1)}
+          settingsVersion={settingsVersion}
+          pageSyncVersion={pageSyncVersion}
+          onAdvanceChapter={(_href, nextIdx) => {
+            goToPage(nextIdx + 1);
+          }}
+          onOpenSettings={() => openSettingsAt("tts")}
+        />
+
+        {/* Bottom Progress & Page Jump Bar */}
+        <footer
+          style={{
+            backgroundColor: themeStyle.chromeBg,
+            borderColor: themeStyle.border,
+          }}
+          className={`absolute bottom-0 inset-x-0 z-30 border-t backdrop-blur-md transition-transform duration-200 safe-bottom ${
+            barsVisible ? "translate-y-0" : "translate-y-full"
+          }`}
+        >
+          <div className="max-w-4xl mx-auto px-3 sm:px-4 h-12 flex items-center gap-2 sm:gap-3">
+            <button
+              onClick={() => goToPage(currentPage - 1)}
+              disabled={currentPage <= 1}
+              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
+              title="上一页"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <input
+              type="range"
+              min={1}
+              max={Math.max(1, numPages)}
+              step={1}
+              value={displayedSliderPage}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setScrubPage(v);
+                setPageInput(String(v));
+              }}
+              onPointerUp={(e) => {
+                const v = Number((e.target as HTMLInputElement).value);
+                goToPage(v);
+              }}
+              onTouchEnd={(e) => {
+                const v = Number((e.target as HTMLInputElement).value);
+                goToPage(v);
+              }}
+              onKeyUp={(e) => {
+                const v = Number((e.target as HTMLInputElement).value);
+                goToPage(v);
+              }}
+              className="flex-1 accent-[var(--accent)] h-1.5"
+              aria-label="阅读页码"
+            />
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = Number(pageInput);
+                if (Number.isFinite(parsed) && parsed >= 1) {
+                  goToPage(parsed);
+                } else {
+                  setPageInput(String(currentPage));
+                }
+              }}
+              className="flex items-center gap-1 text-xs tabular-nums shrink-0"
+            >
+              <input
+                type="text"
+                inputMode="numeric"
+                value={pageInput}
+                onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ""))}
+                onBlur={() => {
+                  const parsed = Number(pageInput);
+                  if (Number.isFinite(parsed) && parsed >= 1 && parsed !== currentPage) {
+                    goToPage(parsed);
+                  } else {
+                    setPageInput(String(currentPage));
+                  }
+                }}
+                className="w-11 px-1.5 py-0.5 text-center rounded border border-[var(--border-subtle)] bg-transparent text-xs focus:outline-none focus:border-[var(--border-strong)]"
+                aria-label="页码跳转"
+              />
+              <span className="opacity-65">/ {numPages || 1}</span>
+            </form>
+
+            <button
+              onClick={() => goToPage(currentPage + 1)}
+              disabled={currentPage >= numPages}
+              className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
+              title="下一页"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </footer>
+      </div>
+
+      <AiDrawer
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        bookId={bookId}
+        bookTitle={bookMeta?.title || ""}
+        chapterTitle={currentSectionTitle || `第 ${currentPage} 页`}
+        spineIndex={Math.max(0, currentPage - 1)}
+        pendingAction={pendingAiAction}
+        onPendingActionConsumed={() => setPendingAiAction(null)}
+        onOpenSettings={() => openSettingsAt("ai")}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        initialSection={settingsSection}
+        onSaved={reloadSettingsFromServer}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsVersion((v) => v + 1);
+        }}
+      />
+    </div>
+  );
+}

@@ -1,20 +1,84 @@
 import { NextRequest, NextResponse } from "next/server";
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import { requireAuth } from "@/lib/api-guard";
-import {
-  BOOKS_DIR,
-  COVERS_DIR,
-  computeBufferSha256,
-  findBookByHash,
-  getOpdsSourceById,
-  insertBookOrGetDuplicate,
-} from "@/lib/db";
-import { parseEpubMetadata } from "@/lib/epub-parser";
+import { getOpdsSourceById } from "@/lib/db";
+import { ingestBookBuffer, MAX_BOOK_BYTES } from "@/lib/book-ingest";
 import { assertHttpUrl, buildScopedOpdsHeaders } from "@/lib/opds";
 
 export const runtime = "nodejs";
+
+function extractDispositionFilename(header: string | null): string {
+  if (!header) return "";
+  const starMatch = header.match(/filename\*\s*=\s*UTF-8''([^;\s]+)/i);
+  if (starMatch?.[1]) {
+    try {
+      return decodeURIComponent(starMatch[1]);
+    } catch {
+      return starMatch[1];
+    }
+  }
+  const plainMatch = header.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i);
+  return (plainMatch?.[1] || plainMatch?.[2] || "").trim();
+}
+
+function inferFilenameFromResponse(
+  url: string,
+  contentDisposition: string | null,
+  effectiveContentType: string
+): string {
+  const dispName = extractDispositionFilename(contentDisposition);
+  if (/\.(epub|pdf|mobi|azw3|azw|prc)$/i.test(dispName)) {
+    return dispName;
+  }
+  try {
+    const pathname = new URL(url).pathname;
+    const base = decodeURIComponent(pathname.split("/").pop() || "");
+    if (/\.(epub|pdf|mobi|azw3|azw|prc)$/i.test(base)) {
+      return base;
+    }
+  } catch {
+    // ignore
+  }
+  const ct = effectiveContentType.toLowerCase();
+  if (ct.includes("pdf")) return "opds-book.pdf";
+  if (ct.includes("amazon.ebook")) return "opds-book.azw3";
+  if (ct.includes("mobipocket") || ct.includes("mobi")) return "opds-book.mobi";
+  if (ct.includes("epub")) return "opds-book.epub";
+  // Return extensionless name so magic-byte sniffing decides accurately
+  return "opds-book";
+}
+
+async function readResponseWithLimit(
+  res: Response,
+  maxBytes: number
+): Promise<Buffer> {
+  const declaredLen = Number(res.headers.get("content-length") || "0");
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    throw new Error("远程电子书体积超过上限（最大支持 200 MB）");
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error("远程电子书体积超过上限（最大支持 200 MB）");
+    }
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("远程电子书体积超过上限（最大支持 200 MB）");
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+  return Buffer.concat(chunks, total);
+}
 
 export async function POST(req: NextRequest) {
   const denied = await requireAuth(req);
@@ -29,9 +93,10 @@ export async function POST(req: NextRequest) {
       : "OPDS 导入书籍";
   const fallbackAuthor =
     typeof body?.author === "string" ? body.author.trim() : "";
+  const hintMime = typeof body?.type === "string" ? body.type.trim() : "";
 
   if (!url) {
-    return NextResponse.json({ error: "缺少 EPUB 下载链接" }, { status: 400 });
+    return NextResponse.json({ error: "缺少电子书下载链接" }, { status: 400 });
   }
 
   try {
@@ -46,27 +111,6 @@ export async function POST(req: NextRequest) {
   const source = sourceId ? getOpdsSourceById(sourceId) : null;
   const headers = buildScopedOpdsHeaders(url, source);
 
-  let writtenEpubPath: string | null = null;
-  let writtenCoverPath: string | null = null;
-  const cleanupWrittenFiles = () => {
-    if (writtenEpubPath) {
-      try {
-        if (fs.existsSync(writtenEpubPath)) fs.unlinkSync(writtenEpubPath);
-      } catch {
-        // ignore
-      }
-      writtenEpubPath = null;
-    }
-    if (writtenCoverPath) {
-      try {
-        if (fs.existsSync(writtenCoverPath)) fs.unlinkSync(writtenCoverPath);
-      } catch {
-        // ignore
-      }
-      writtenCoverPath = null;
-    }
-  };
-
   try {
     const upstream = await fetch(url, {
       headers,
@@ -76,66 +120,55 @@ export async function POST(req: NextRequest) {
 
     if (!upstream.ok) {
       return NextResponse.json(
-        { error: `下载 EPUB 失败 (${upstream.status})` },
+        { error: `下载电子书失败 (${upstream.status})` },
         { status: 502 }
       );
     }
 
-    const buffer = Buffer.from(await upstream.arrayBuffer());
+    const buffer = await readResponseWithLimit(upstream, MAX_BOOK_BYTES);
     if (buffer.length === 0) {
       return NextResponse.json({ error: "下载到的文件为空" }, { status: 502 });
     }
 
-    const contentHash = computeBufferSha256(buffer);
-    const existing = findBookByHash(contentHash);
-    if (existing) {
-      return NextResponse.json(
-        { book: existing, duplicate: true },
-        { status: 200 }
-      );
-    }
+    const rawCt = (upstream.headers.get("content-type") || "").toLowerCase();
+    const isGenericCt =
+      !rawCt ||
+      rawCt.includes("octet-stream") ||
+      rawCt.includes("binary/octet-stream");
+    const effectiveContentType = isGenericCt ? hintMime : rawCt;
+    const filename = inferFilenameFromResponse(
+      upstream.url || url,
+      upstream.headers.get("content-disposition"),
+      effectiveContentType
+    );
 
-    const meta = await parseEpubMetadata(buffer, fallbackTitle);
-
-    const id = crypto.randomUUID();
-    const epubFilename = `${id}.epub`;
-    fs.mkdirSync(BOOKS_DIR, { recursive: true });
-    writtenEpubPath = path.join(BOOKS_DIR, epubFilename);
-    fs.writeFileSync(writtenEpubPath, buffer);
-
-    let coverFilename: string | null = null;
-    if (meta.coverBuffer && meta.coverExt) {
-      fs.mkdirSync(COVERS_DIR, { recursive: true });
-      coverFilename = `${id}.${meta.coverExt}`;
-      writtenCoverPath = path.join(COVERS_DIR, coverFilename);
-      fs.writeFileSync(writtenCoverPath, meta.coverBuffer);
-    }
-
-    const { book, duplicate } = insertBookOrGetDuplicate({
-      id,
-      title: meta.title || fallbackTitle,
-      author:
-        meta.author && meta.author !== "未知作者"
-          ? meta.author
-          : fallbackAuthor || "未知作者",
-      description: meta.description,
-      language: meta.language,
-      format: "epub",
-      content_hash: contentHash,
-      file_path: epubFilename,
-      cover_path: coverFilename,
-      file_size: buffer.length,
+    const result = await ingestBookBuffer({
+      buffer,
+      filename,
+      contentType: effectiveContentType,
+      fallbackTitle,
+      fallbackAuthor,
     });
 
-    if (duplicate) {
-      cleanupWrittenFiles();
-      return NextResponse.json({ book, duplicate: true }, { status: 200 });
-    }
-
-    return NextResponse.json({ book, duplicate: false }, { status: 201 });
+    return NextResponse.json(
+      {
+        book: result.book,
+        duplicate: result.duplicate,
+        convertedFrom: result.convertedFrom,
+      },
+      { status: result.duplicate ? 200 : 201 }
+    );
   } catch (err) {
-    cleanupWrittenFiles();
     const message = err instanceof Error ? err.message : "从 OPDS 导入失败";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const isClientErr =
+      message.includes("仅支持") ||
+      message.includes("无效的") ||
+      message.includes("DRM") ||
+      message.includes("加密") ||
+      message.includes("超过上限");
+    return NextResponse.json(
+      { error: message },
+      { status: isClientErr ? 400 : 500 }
+    );
   }
 }

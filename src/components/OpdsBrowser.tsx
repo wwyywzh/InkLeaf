@@ -55,9 +55,13 @@ export function OpdsBrowser() {
   const [feedError, setFeedError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Import state: entry.id -> "loading" | { id, duplicate }
+  // Import state: entry.id -> { loadingLinkIndex } | { id, duplicate, convertedFrom }
   const [importMap, setImportMap] = useState<
-    Record<string, "loading" | { id: string; duplicate: boolean }>
+    Record<
+      string,
+      | { loadingLinkIndex: number }
+      | { id: string; duplicate: boolean; convertedFrom?: string | null }
+    >
   >({});
   const [importError, setImportError] = useState("");
 
@@ -219,11 +223,11 @@ export function OpdsBrowser() {
     });
   }
 
-  async function handleImportEntry(entry: OpdsEntry) {
+  async function handleImportEntry(entry: OpdsEntry, linkIndex = 0) {
     if (!activeSource || entry.epubLinks.length === 0) return;
-    const link = entry.epubLinks[0];
+    const link = entry.epubLinks[linkIndex] || entry.epubLinks[0];
     setImportError("");
-    setImportMap((prev) => ({ ...prev, [entry.id]: "loading" }));
+    setImportMap((prev) => ({ ...prev, [entry.id]: { loadingLinkIndex: linkIndex } }));
 
     try {
       const res = await fetch("/api/opds/import", {
@@ -232,6 +236,7 @@ export function OpdsBrowser() {
         body: JSON.stringify({
           sourceId: activeSource.id,
           url: link.href,
+          type: link.type,
           title: entry.title,
           author: entry.author,
         }),
@@ -242,7 +247,11 @@ export function OpdsBrowser() {
       }
       setImportMap((prev) => ({
         ...prev,
-        [entry.id]: { id: data.book.id, duplicate: Boolean(data.duplicate) },
+        [entry.id]: {
+          id: data.book.id,
+          duplicate: Boolean(data.duplicate),
+          convertedFrom: data.convertedFrom || null,
+        },
       }));
     } catch (err) {
       setImportMap((prev) => {
@@ -316,7 +325,7 @@ export function OpdsBrowser() {
                 OPDS 书库集成
               </h1>
               <p className="text-[11px] text-[var(--text-muted)]">
-                浏览远程 OPDS 1.2 / 2.0 书源并一键导入 EPUB
+                浏览远程 OPDS 1.2 / 2.0 书源并一键导入 EPUB / PDF / MOBI / AZW3
               </p>
             </div>
           </div>
@@ -694,9 +703,9 @@ export function OpdsBrowser() {
                               </p>
                             )}
 
-                            <div className="mt-2.5 flex items-center gap-2">
+                            <div className="mt-2.5 flex flex-wrap items-center gap-2">
                               {isBook ? (
-                                importStatus && importStatus !== "loading" ? (
+                                importStatus && "id" in importStatus ? (
                                   <Link
                                     href={`/read/${importStatus.id}`}
                                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600/15 text-emerald-700 dark:text-emerald-400 text-xs font-medium hover:bg-emerald-600/25"
@@ -704,30 +713,54 @@ export function OpdsBrowser() {
                                     <Check className="w-3.5 h-3.5" />
                                     {importStatus.duplicate
                                       ? "已在书架 · 继续阅读"
-                                      : "已导入 · 立即阅读"}
+                                      : importStatus.convertedFrom
+                                        ? `已转 EPUB · 立即阅读`
+                                        : "已导入 · 立即阅读"}
                                   </Link>
                                 ) : (
-                                  <button
-                                    onClick={() => handleImportEntry(entry)}
-                                    disabled={importStatus === "loading"}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[var(--accent-contrast)] text-xs font-medium transition-colors cursor-pointer"
-                                  >
-                                    {importStatus === "loading" ? (
-                                      <>
-                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                        正在导入…
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Download className="w-3.5 h-3.5" />
-                                        导入书架 (EPUB)
-                                      </>
-                                    )}
-                                  </button>
+                                  entry.epubLinks.slice(0, 3).map((link, lIdx) => {
+                                    const fmtLabel =
+                                      link.format === "pdf"
+                                        ? "PDF"
+                                        : link.format === "mobi"
+                                          ? "MOBI→EPUB"
+                                          : "EPUB";
+                                    const isLoadingEntry = Boolean(
+                                      importStatus && "loadingLinkIndex" in importStatus
+                                    );
+                                    const isThisLoading =
+                                      importStatus &&
+                                      "loadingLinkIndex" in importStatus &&
+                                      importStatus.loadingLinkIndex === lIdx;
+                                    return (
+                                      <button
+                                        key={`${link.href}-${lIdx}`}
+                                        onClick={() => handleImportEntry(entry, lIdx)}
+                                        disabled={isLoadingEntry}
+                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-60 ${
+                                          lIdx === 0
+                                            ? "bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)]"
+                                            : "border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[var(--text-ink)]"
+                                        }`}
+                                      >
+                                        {isThisLoading ? (
+                                          <>
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            正在导入…
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Download className="w-3.5 h-3.5" />
+                                            导入 ({fmtLabel})
+                                          </>
+                                        )}
+                                      </button>
+                                    );
+                                  })
                                 )
                               ) : (
                                 <span className="text-[11px] text-[var(--text-muted)]">
-                                  暂无可用的 EPUB 下载链接
+                                  暂无可用的 EPUB / PDF / MOBI 下载链接
                                 </span>
                               )}
                             </div>

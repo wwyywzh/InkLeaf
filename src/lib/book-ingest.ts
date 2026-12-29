@@ -1,0 +1,225 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  BOOKS_DIR,
+  COVERS_DIR,
+  computeBufferSha256,
+  findBookByHash,
+  insertBookOrGetDuplicate,
+} from "./db";
+import { parseEpubMetadata } from "./epub-parser";
+import { convertMobiToEpub } from "./mobi-to-epub";
+import { parsePdfMetadata } from "./pdf-parser";
+import { Book, BookFormat } from "./types";
+
+export const MAX_BOOK_BYTES = 200 * 1024 * 1024; // 200 MB
+
+export const SUPPORTED_UPLOAD_EXTENSIONS = [
+  ".epub",
+  ".pdf",
+  ".mobi",
+  ".azw3",
+  ".azw",
+  ".prc",
+] as const;
+
+export type DetectedInputFormat = "epub" | "pdf" | "mobi";
+
+export function detectBookInputFormat(params: {
+  filename?: string;
+  contentType?: string;
+  buffer: Buffer;
+}): DetectedInputFormat | null {
+  const buf = params.buffer;
+  // Sniff magic bytes first so mislabeled/octet-stream OPDS downloads (PDF/MOBI) are never misclassified
+  if (buf.length >= 5) {
+    const head = buf.subarray(0, Math.min(1024, buf.length)).toString("latin1");
+    if (head.includes("%PDF-")) return "pdf";
+  }
+  if (buf.length >= 68) {
+    const palmType = buf.subarray(60, 68).toString("ascii");
+    if (palmType === "BOOKMOBI" || palmType === "TEXtREAd") return "mobi";
+  }
+
+  const ext = path.extname(params.filename || "").toLowerCase();
+  const mime = (params.contentType || "").toLowerCase();
+
+  if (ext === ".epub" || mime.includes("epub")) return "epub";
+  if (ext === ".pdf" || mime.includes("application/pdf")) return "pdf";
+  if (
+    ext === ".mobi" ||
+    ext === ".azw3" ||
+    ext === ".azw" ||
+    ext === ".prc" ||
+    mime.includes("mobipocket") ||
+    mime.includes("amazon.ebook") ||
+    mime.includes("application/x-mobi")
+  ) {
+    return "mobi";
+  }
+
+  if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b) {
+    return "epub";
+  }
+  return null;
+}
+
+export interface IngestBookResult {
+  book: Book;
+  duplicate: boolean;
+  convertedFrom: string | null;
+}
+
+/**
+ * Unified ingestion pipeline for local uploads and OPDS imports:
+ * - EPUB: stored directly
+ * - PDF: validated, metadata extracted, stored directly
+ * - MOBI / AZW3 / AZW / PRC: converted directly to EPUB (no raw MOBI backup kept)
+ */
+export async function ingestBookBuffer(input: {
+  buffer: Buffer;
+  filename: string;
+  contentType?: string;
+  fallbackTitle?: string;
+  fallbackAuthor?: string;
+}): Promise<IngestBookResult> {
+  const { buffer, filename, contentType } = input;
+  if (buffer.length === 0) {
+    throw new Error("上传的文件为空");
+  }
+
+  const detected = detectBookInputFormat({ filename, contentType, buffer });
+  if (!detected) {
+    throw new Error("仅支持 .epub、.pdf、.mobi、.azw3 格式的电子书文件");
+  }
+
+  const inputHash = computeBufferSha256(buffer);
+  const existingByInput = findBookByHash(inputHash);
+  if (existingByInput) {
+    return { book: existingByInput, duplicate: true, convertedFrom: null };
+  }
+
+  const rawExt = path.extname(filename).toLowerCase();
+  const strippedBase =
+    filename.replace(/\.(epub|pdf|mobi|azw3|azw|prc)$/i, "").trim() || "未命名书籍";
+  const fallbackTitle = (input.fallbackTitle || "").trim() || strippedBase;
+  const fallbackAuthor = (input.fallbackAuthor || "").trim();
+
+  let writtenBookPath: string | null = null;
+  let writtenCoverPath: string | null = null;
+  const cleanupWrittenFiles = () => {
+    if (writtenBookPath) {
+      try {
+        if (fs.existsSync(writtenBookPath)) fs.unlinkSync(writtenBookPath);
+      } catch {
+        // ignore
+      }
+      writtenBookPath = null;
+    }
+    if (writtenCoverPath) {
+      try {
+        if (fs.existsSync(writtenCoverPath)) fs.unlinkSync(writtenCoverPath);
+      } catch {
+        // ignore
+      }
+      writtenCoverPath = null;
+    }
+  };
+
+  try {
+    let finalFormat: BookFormat = "epub";
+    let finalExt = ".epub";
+    let finalBuffer = buffer;
+    let convertedFrom: string | null = null;
+    let title = fallbackTitle;
+    let author = fallbackAuthor || "未知作者";
+    let description = "";
+    let language = "";
+    let coverBuffer: Buffer | null = null;
+    let coverExt: string | null = null;
+
+    if (detected === "mobi") {
+      const converted = await convertMobiToEpub(buffer, filename);
+      finalBuffer = converted.epubBuffer;
+      finalFormat = "epub";
+      finalExt = ".epub";
+      convertedFrom =
+        rawExt === ".azw3" || converted.sourceVariant === "kf8" ? "AZW3/KF8" : "MOBI";
+
+      const meta = await parseEpubMetadata(finalBuffer, fallbackTitle);
+      title = meta.title || fallbackTitle;
+      author =
+        meta.author && meta.author !== "未知作者"
+          ? meta.author
+          : fallbackAuthor || "未知作者";
+      description = meta.description;
+      language = meta.language;
+      coverBuffer = meta.coverBuffer;
+      coverExt = meta.coverExt;
+    } else if (detected === "pdf") {
+      const meta = await parsePdfMetadata(buffer, fallbackTitle);
+      finalFormat = "pdf";
+      finalExt = ".pdf";
+      finalBuffer = buffer;
+      title = meta.title || fallbackTitle;
+      author =
+        meta.author && meta.author !== "未知作者"
+          ? meta.author
+          : fallbackAuthor || "未知作者";
+      description = meta.description;
+      language = meta.language;
+    } else {
+      const meta = await parseEpubMetadata(buffer, fallbackTitle);
+      finalFormat = "epub";
+      finalExt = ".epub";
+      finalBuffer = buffer;
+      title = meta.title || fallbackTitle;
+      author =
+        meta.author && meta.author !== "未知作者"
+          ? meta.author
+          : fallbackAuthor || "未知作者";
+      description = meta.description;
+      language = meta.language;
+      coverBuffer = meta.coverBuffer;
+      coverExt = meta.coverExt;
+    }
+
+    const id = crypto.randomUUID();
+    const storedFilename = `${id}${finalExt}`;
+    fs.mkdirSync(BOOKS_DIR, { recursive: true });
+    writtenBookPath = path.join(BOOKS_DIR, storedFilename);
+    fs.writeFileSync(writtenBookPath, finalBuffer);
+
+    let coverFilename: string | null = null;
+    if (coverBuffer && coverExt) {
+      fs.mkdirSync(COVERS_DIR, { recursive: true });
+      coverFilename = `${id}.${coverExt}`;
+      writtenCoverPath = path.join(COVERS_DIR, coverFilename);
+      fs.writeFileSync(writtenCoverPath, coverBuffer);
+    }
+
+    const { book, duplicate } = insertBookOrGetDuplicate({
+      id,
+      title,
+      author,
+      description,
+      language,
+      format: finalFormat,
+      content_hash: inputHash,
+      file_path: storedFilename,
+      cover_path: coverFilename,
+      file_size: finalBuffer.length,
+    });
+
+    if (duplicate) {
+      cleanupWrittenFiles();
+      return { book, duplicate: true, convertedFrom: null };
+    }
+
+    return { book, duplicate: false, convertedFrom };
+  } catch (err) {
+    cleanupWrittenFiles();
+    throw err;
+  }
+}

@@ -12,6 +12,7 @@ import {
   saveCachedAiSummary,
 } from "@/lib/db";
 import { extractEpubChapters } from "@/lib/epub-parser";
+import { extractPdfPageRange } from "@/lib/pdf-parser";
 
 export const runtime = "nodejs";
 
@@ -111,42 +112,85 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Extract chapter context from EPUB when needed
+  // Extract chapter / page context from EPUB or PDF when needed
   let chapterContext = "";
   let recapContext = "";
-  const epubPath = path.join(BOOKS_DIR, path.basename(book.file_path));
+  const bookFilePath = path.join(BOOKS_DIR, path.basename(book.file_path));
+  const isPdf =
+    book.format === "pdf" || book.file_path.toLowerCase().endsWith(".pdf");
 
   if (
-    fs.existsSync(epubPath) &&
+    fs.existsSync(bookFilePath) &&
     (mode === "chapter_summary" || mode === "recap" || mode === "chat")
   ) {
     try {
-      const chapters = await extractEpubChapters(epubPath);
-      const currentChapter =
-        chapters.find((c) => c.index === spineIndex) || chapters[spineIndex];
+      if (isPdf) {
+        if (mode === "recap") {
+          const fromIdx = Math.max(0, spineIndex - 14);
+          const { pages } = await extractPdfPageRange(
+            bookFilePath,
+            fromIdx,
+            spineIndex
+          );
+          const nonEmpty = pages.filter((p) => p.text.trim().length > 20);
+          const perPageBudget = Math.max(
+            700,
+            Math.floor(14000 / Math.max(1, nonEmpty.length))
+          );
+          recapContext = nonEmpty
+            .map((p) => `### ${p.title}\n${truncateText(p.text, perPageBudget)}`)
+            .join("\n\n");
+        } else {
+          const fromIdx = Math.max(0, spineIndex - 1);
+          const toIdx = spineIndex + 1;
+          const { pages } = await extractPdfPageRange(
+            bookFilePath,
+            fromIdx,
+            toIdx
+          );
+          const nonEmpty = pages.filter((p) => p.text.trim().length > 0);
+          chapterContext = truncateText(
+            nonEmpty.map((p) => `### ${p.title}\n${p.text}`).join("\n\n"),
+            12000
+          );
+        }
+      } else {
+        const chapters = await extractEpubChapters(bookFilePath);
+        const currentChapter =
+          chapters.find((c) => c.index === spineIndex) || chapters[spineIndex];
 
-      if (mode === "recap") {
-        // Spoiler-free: ONLY include chapters strictly before or up to current spineIndex
-        const readChapters = chapters.filter(
-          (c) => c.index <= spineIndex && c.text.length > 60
-        );
-        const recentRead = readChapters.slice(-8);
-        const perChapterBudget = Math.max(
-          800,
-          Math.floor(14000 / Math.max(1, recentRead.length))
-        );
-        recapContext = recentRead
-          .map(
-            (c) =>
-              `### ${c.title}\n${truncateText(c.text, perChapterBudget)}`
-          )
-          .join("\n\n");
-      } else if (currentChapter) {
-        chapterContext = truncateText(currentChapter.text, 12000);
+        if (mode === "recap") {
+          const readChapters = chapters.filter(
+            (c) => c.index <= spineIndex && c.text.length > 60
+          );
+          const recentRead = readChapters.slice(-8);
+          const perChapterBudget = Math.max(
+            800,
+            Math.floor(14000 / Math.max(1, recentRead.length))
+          );
+          recapContext = recentRead
+            .map(
+              (c) =>
+                `### ${c.title}\n${truncateText(c.text, perChapterBudget)}`
+            )
+            .join("\n\n");
+        } else if (currentChapter) {
+          chapterContext = truncateText(currentChapter.text, 12000);
+        }
       }
     } catch (err) {
       console.warn("Could not extract chapter text for AI:", err);
     }
+  }
+
+  if (mode === "chapter_summary" && isPdf && !chapterContext.trim()) {
+    return NextResponse.json(
+      {
+        error:
+          "当前 PDF 页面附近未能提取到正文文本（可能为纯图片或扫描版页面），无法生成章节总结。",
+      },
+      { status: 400 }
+    );
   }
 
   // Build prompt based on mode
@@ -305,7 +349,7 @@ export async function POST(req: NextRequest) {
             content: fullReply,
             chapter_title: chapterTitle || null,
           });
-          if (summaryCacheKey) {
+          if (summaryCacheKey && chapterContext.trim().length > 0) {
             saveCachedAiSummary(summaryCacheKey, book.id, fullReply);
           }
         }

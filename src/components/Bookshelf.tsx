@@ -60,6 +60,14 @@ function coverUrl(book: Book): string {
   return `/api/books/${book.id}/cover${v}`;
 }
 
+const ACCEPTED_EXTENSIONS = [".epub", ".pdf", ".mobi", ".azw3", ".azw", ".prc"];
+
+function getBookFormatLabel(book: Book): "PDF" | "EPUB" {
+  return book.format === "pdf" || book.file_path?.toLowerCase().endsWith(".pdf")
+    ? "PDF"
+    : "EPUB";
+}
+
 export function Bookshelf() {
   const [books, setBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(true);
@@ -67,6 +75,7 @@ export function Bookshelf() {
   const [offline, setOffline] = useState(false);
 
   const [query, setQuery] = useState("");
+  const [formatFilter, setFormatFilter] = useState<"all" | "epub" | "pdf">("all");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [editingBook, setEditingBook] = useState<Book | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -114,11 +123,12 @@ export function Bookshelf() {
   }, [fetchBooks]);
 
   async function handleUploadFiles(files: FileList | File[]) {
-    const epubs = Array.from(files).filter((f) =>
-      f.name.toLowerCase().endsWith(".epub")
-    );
-    if (epubs.length === 0) {
-      setUploadError("请选择 .epub 格式的电子书文件");
+    const supported = Array.from(files).filter((f) => {
+      const lower = f.name.toLowerCase();
+      return ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+    });
+    if (supported.length === 0) {
+      setUploadError("请选择 .epub、.pdf、.mobi 或 .azw3 格式的电子书文件");
       return;
     }
 
@@ -126,8 +136,10 @@ export function Bookshelf() {
     setUploadError("");
     setUploadNotice("");
     const duplicateTitles: string[] = [];
+    const convertedTitles: string[] = [];
+    let uploadedAny = false;
     try {
-      for (const file of epubs) {
+      for (const file of supported) {
         const fd = new FormData();
         fd.append("file", file);
         const res = await fetch("/api/books", { method: "POST", body: fd });
@@ -135,21 +147,33 @@ export function Bookshelf() {
         if (!res.ok) {
           throw new Error(payload.error || `上传 ${file.name} 失败`);
         }
+        uploadedAny = true;
         if (payload.duplicate && payload.book?.title) {
           duplicateTitles.push(payload.book.title);
+        } else if (payload.convertedFrom && payload.book?.title) {
+          convertedTitles.push(`《${payload.book.title}》（${payload.convertedFrom} → EPUB）`);
         }
       }
-      await fetchBooks();
+      const notices: string[] = [];
+      if (convertedTitles.length > 0) {
+        notices.push(`已自动转换并导入：${convertedTitles.join("、")}`);
+      }
       if (duplicateTitles.length > 0) {
-        const label =
+        notices.push(
           duplicateTitles.length === 1
             ? `《${duplicateTitles[0]}》已在书架中，已自动去重并保留原有阅读进度。`
-            : `${duplicateTitles.length} 本书已在书架中，已自动去重并保留原有阅读进度。`;
-        setUploadNotice(label);
+            : `${duplicateTitles.length} 本书已在书架中，已自动去重并保留原有阅读进度。`
+        );
+      }
+      if (notices.length > 0) {
+        setUploadNotice(notices.join(" "));
       }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "上传失败");
     } finally {
+      if (uploadedAny) {
+        await fetchBooks();
+      }
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
@@ -184,23 +208,39 @@ export function Bookshelf() {
     }
   }
 
+  const formatCounts = useMemo(() => {
+    let epub = 0;
+    let pdf = 0;
+    for (const b of books) {
+      if (getBookFormatLabel(b) === "PDF") pdf += 1;
+      else epub += 1;
+    }
+    return { epub, pdf };
+  }, [books]);
+
+  const activeFormatFilter =
+    formatCounts.epub > 0 && formatCounts.pdf > 0 ? formatFilter : "all";
+
   const filteredBooks = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return books;
-    return books.filter(
-      (b) =>
+    return books.filter((b) => {
+      if (activeFormatFilter === "pdf" && getBookFormatLabel(b) !== "PDF") return false;
+      if (activeFormatFilter === "epub" && getBookFormatLabel(b) !== "EPUB") return false;
+      if (!q) return true;
+      return (
         b.title.toLowerCase().includes(q) ||
         b.author.toLowerCase().includes(q)
-    );
-  }, [books, query]);
+      );
+    });
+  }, [books, query, activeFormatFilter]);
 
   const recentBook = useMemo(() => {
-    if (query.trim()) return null;
+    if (query.trim() || activeFormatFilter !== "all") return null;
     return (
       books.find((b) => (b.progress_updated_at || b.last_opened_at) != null) ??
       null
     );
-  }, [books, query]);
+  }, [books, query, activeFormatFilter]);
 
   if (authLocked) {
     return (
@@ -236,7 +276,9 @@ export function Bookshelf() {
         <div className="fixed inset-0 z-50 bg-black/20 backdrop-blur-xs border-2 border-dashed border-[var(--accent)] flex items-center justify-center pointer-events-none">
           <div className="bg-[var(--bg-card)] px-8 py-6 rounded-xl border border-[var(--border-strong)] shadow-xl text-center">
             <Upload className="w-7 h-7 text-[var(--text-ink)] mx-auto mb-2" />
-            <p className="text-sm font-medium">松开鼠标导入 EPUB 电子书</p>
+            <p className="text-sm font-medium">
+              松开鼠标导入 EPUB / PDF / MOBI / AZW3 电子书
+            </p>
           </div>
         </div>
       )}
@@ -323,7 +365,7 @@ export function Bookshelf() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".epub"
+              accept=".epub,.pdf,.mobi,.azw3,.azw,.prc"
               multiple
               className="hidden"
               onChange={(e) => {
@@ -340,7 +382,7 @@ export function Bookshelf() {
               ) : (
                 <Plus className="w-4 h-4" />
               )}
-              <span className="hidden sm:inline">导入 EPUB</span>
+              <span className="hidden sm:inline">导入电子书</span>
               <span className="sm:hidden">导入</span>
             </button>
           </div>
@@ -396,7 +438,7 @@ export function Bookshelf() {
               href={`/read/${recentBook.id}`}
               className="group flex items-center gap-4 sm:gap-6 p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)] transition-all"
             >
-              <div className="w-16 sm:w-20 aspect-[2/3] rounded-md overflow-hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--bg-muted)]">
+              <div className="w-16 sm:w-20 aspect-[2/3] rounded-md overflow-hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--bg-muted)] relative">
                 {recentBook.cover_path ? (
                   <img
                     src={coverUrl(recentBook)}
@@ -414,12 +456,22 @@ export function Bookshelf() {
                     </span>
                   </div>
                 )}
+                {getBookFormatLabel(recentBook) === "PDF" && (
+                  <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/75 text-white text-[9px] font-semibold tracking-wider leading-none">
+                    PDF
+                  </span>
+                )}
               </div>
 
               <div className="flex-1 min-w-0">
-                <h2 className="text-base sm:text-lg font-semibold truncate group-hover:underline underline-offset-4 transition-colors">
-                  {recentBook.title}
-                </h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-base sm:text-lg font-semibold truncate group-hover:underline underline-offset-4 transition-colors">
+                    {recentBook.title}
+                  </h2>
+                  <span className="shrink-0 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-muted)]">
+                    {getBookFormatLabel(recentBook)}
+                  </span>
+                </div>
                 <p className="text-xs sm:text-sm text-[var(--text-muted)] truncate mt-0.5">
                   {recentBook.author}
                   {recentBook.chapter_title ? ` · ${recentBook.chapter_title}` : ""}
@@ -446,6 +498,32 @@ export function Bookshelf() {
           </section>
         )}
 
+        {/* Format filter pills when library has both EPUB and PDF */}
+        {formatCounts.epub > 0 && formatCounts.pdf > 0 && (
+          <div className="flex items-center gap-1.5">
+            {(
+              [
+                { id: "all", label: `全部 (${books.length})` },
+                { id: "epub", label: `EPUB (${formatCounts.epub})` },
+                { id: "pdf", label: `PDF (${formatCounts.pdf})` },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setFormatFilter(item.id)}
+                className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  formatFilter === item.id
+                    ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
+                    : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)]"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Library Grid / List */}
         {loading ? (
           <div className="py-24 flex flex-col items-center justify-center text-[var(--text-muted)]">
@@ -460,10 +538,10 @@ export function Bookshelf() {
             <h2 className="text-base font-semibold">
               {books.length === 0 ? "书架还是空的" : "没有找到匹配的书籍"}
             </h2>
-            <p className="text-sm text-[var(--text-muted)] mt-1 max-w-sm mx-auto">
+            <p className="text-sm text-[var(--text-muted)] mt-1 max-w-md mx-auto">
               {books.length === 0
-                ? "点击右上角「导入 EPUB」或直接将 .epub 文件拖拽到此页面，即可在手机和电脑同步阅读。"
-                : "尝试更换搜索关键词。"}
+                ? "点击右上角「导入电子书」或直接拖拽 .epub / .pdf / .mobi / .azw3 文件到此页面（MOBI / AZW3 将自动转为 EPUB），即可在手机和电脑同步阅读。"
+                : "尝试更换搜索关键词或切换格式筛选。"}
             </p>
             {books.length === 0 && (
               <button
@@ -479,6 +557,7 @@ export function Bookshelf() {
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-6">
             {filteredBooks.map((book) => {
               const pct = Math.min(100, Math.round(book.percentage || 0));
+              const fmtLabel = getBookFormatLabel(book);
               return (
                 <div key={book.id} className="group relative flex flex-col">
                   <Link href={`/read/${book.id}`} className="flex flex-col">
@@ -506,6 +585,12 @@ export function Bookshelf() {
                             </p>
                           </div>
                         </div>
+                      )}
+
+                      {fmtLabel === "PDF" && (
+                        <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-semibold tracking-wider leading-none">
+                          PDF
+                        </span>
                       )}
 
                       {/* Progress bar at bottom of cover */}
@@ -572,6 +657,7 @@ export function Bookshelf() {
           <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] overflow-hidden">
             {filteredBooks.map((book) => {
               const pct = Math.min(100, Math.round(book.percentage || 0));
+              const fmtLabel = getBookFormatLabel(book);
               return (
                 <div
                   key={book.id}
@@ -597,7 +683,12 @@ export function Bookshelf() {
                       )}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <h3 className="text-sm font-medium truncate">{book.title}</h3>
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-sm font-medium truncate">{book.title}</h3>
+                        <span className="shrink-0 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] text-[10px] font-medium text-[var(--text-muted)]">
+                          {fmtLabel}
+                        </span>
+                      </div>
                       <p className="text-xs text-[var(--text-muted)] truncate mt-0.5">
                         {book.author} · {formatFileSize(book.file_size)}
                       </p>

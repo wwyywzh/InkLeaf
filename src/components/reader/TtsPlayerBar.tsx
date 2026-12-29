@@ -313,6 +313,7 @@ export function TtsPlayerBar({
           } else {
             shouldAutoPlayOnChapterLoadRef.current = false;
             emptySkipCountRef.current = 0;
+            setError("当前页面无可朗读文本（可能为纯图片或扫描版页面）");
           }
         }
       })
@@ -603,16 +604,15 @@ export function TtsPlayerBar({
   function handleTogglePlay() {
     if (playing) {
       stopPlayback();
-    } else if (
-      chapter &&
-      chapter.chunks.length === 0 &&
-      chapter.nextHref &&
-      chapter.nextSpineIndex !== null
-    ) {
-      shouldAutoPlayOnChapterLoadRef.current = true;
-      shouldStartFromBeginningRef.current = true;
-      emptySkipCountRef.current = 1;
-      onAdvanceChapter(chapter.nextHref, chapter.nextSpineIndex);
+    } else if (chapter && chapter.chunks.length === 0) {
+      if (chapter.nextHref && chapter.nextSpineIndex !== null) {
+        shouldAutoPlayOnChapterLoadRef.current = true;
+        shouldStartFromBeginningRef.current = true;
+        emptySkipCountRef.current = 1;
+        onAdvanceChapter(chapter.nextHref, chapter.nextSpineIndex);
+      } else {
+        setError("当前页面无可朗读文本（可能为纯图片或扫描版页面）");
+      }
     } else {
       setPlaying(true);
     }

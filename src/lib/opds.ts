@@ -92,6 +92,76 @@ export function buildScopedOpdsHeaders(
   return buildBasicAuthHeaders();
 }
 
+function isDisallowedAcquisitionRel(rel?: string | string[]): boolean {
+  if (!rel) return false;
+  const list = Array.isArray(rel) ? rel : [rel];
+  return list.some((r) => {
+    const lower = String(r).toLowerCase();
+    return (
+      lower === "self" ||
+      lower.includes("/buy") ||
+      lower.includes("/subscribe") ||
+      lower.includes("/borrow") ||
+      lower.includes("/sample") ||
+      lower.includes("preview")
+    );
+  });
+}
+
+function detectOpdsAcquisitionFormat(
+  type: string,
+  href: string,
+  rel?: string | string[]
+): "epub" | "pdf" | "mobi" | null {
+  if (isDisallowedAcquisitionRel(rel)) return null;
+  const t = type.toLowerCase();
+  const h = href.toLowerCase().split("?")[0];
+  const relStr = Array.isArray(rel) ? rel.join(" ").toLowerCase() : (rel || "").toLowerCase();
+  const isAcq = !relStr || relStr.includes("acquisition");
+
+  if (t.includes("application/epub+zip") || t.includes("epub") || (isAcq && h.endsWith(".epub"))) {
+    return "epub";
+  }
+  if (t.includes("application/pdf") || (isAcq && h.endsWith(".pdf"))) {
+    return "pdf";
+  }
+  if (
+    t.includes("mobipocket") ||
+    t.includes("amazon.ebook") ||
+    t.includes("application/x-mobi") ||
+    (isAcq && /\.(mobi|azw3|azw|prc)$/.test(h))
+  ) {
+    return "mobi";
+  }
+  return null;
+}
+
+const FORMAT_PRIORITY: Record<"epub" | "pdf" | "mobi", number> = {
+  epub: 0,
+  pdf: 1,
+  mobi: 2,
+};
+
+function sortAcquisitionLinks(links: OpdsAcquisitionLink[]): OpdsAcquisitionLink[] {
+  const seenHref = new Set<string>();
+  const seenFormat = new Set<string>();
+  const deduped: OpdsAcquisitionLink[] = [];
+  const sorted = [...links].sort(
+    (a, b) =>
+      (FORMAT_PRIORITY[a.format || "epub"] ?? 9) -
+      (FORMAT_PRIORITY[b.format || "epub"] ?? 9)
+  );
+  for (const link of sorted) {
+    const normHref = link.href.trim();
+    const fmt = link.format || "epub";
+    if (seenHref.has(normHref) || seenFormat.has(fmt)) continue;
+    seenHref.add(normHref);
+    seenFormat.add(fmt);
+    deduped.push(link);
+  }
+  return deduped;
+}
+
 // ─── OPDS 2.0 (JSON) Parser ─────────────────────────────────────────
 
 function parseOpds2Json(json: Record<string, unknown>, baseUrl: string): OpdsFeed {
@@ -147,18 +217,33 @@ function parseOpds2Json(json: Record<string, unknown>, baseUrl: string): OpdsFee
     const pubLinks = toArray(pub.links as Array<Record<string, unknown>>);
     const images = toArray(pub.images as Array<Record<string, unknown>>);
 
-    const epubLinks: OpdsAcquisitionLink[] = pubLinks
-      .filter(
-        (l) =>
-          typeof l.href === "string" &&
-          typeof l.type === "string" &&
-          l.type.toLowerCase().includes("epub")
-      )
-      .map((l) => ({
-        href: resolveOpdsUrl(baseUrl, String(l.href)),
-        type: String(l.type),
-        title: typeof l.title === "string" ? l.title : undefined,
-      }));
+    const epubLinks: OpdsAcquisitionLink[] = sortAcquisitionLinks(
+      pubLinks
+        .map((l) => {
+          if (typeof l.href !== "string") return null;
+          const resolvedHref = resolveOpdsUrl(baseUrl, String(l.href));
+          const typeStr = typeof l.type === "string" ? l.type : "";
+          const relVal =
+            typeof l.rel === "string" || Array.isArray(l.rel)
+              ? (l.rel as string | string[])
+              : undefined;
+          const fmt = detectOpdsAcquisitionFormat(typeStr, resolvedHref, relVal);
+          if (!fmt) return null;
+          return {
+            href: resolvedHref,
+            type:
+              typeStr ||
+              (fmt === "pdf"
+                ? "application/pdf"
+                : fmt === "mobi"
+                  ? "application/x-mobipocket-ebook"
+                  : "application/epub+zip"),
+            title: typeof l.title === "string" ? l.title : undefined,
+            format: fmt,
+          } as OpdsAcquisitionLink;
+        })
+        .filter((x): x is OpdsAcquisitionLink => x !== null)
+    );
 
     const coverHref =
       typeof images[0]?.href === "string"
@@ -261,16 +346,20 @@ function parseOpds1Xml(xmlText: string, baseUrl: string): OpdsFeed {
       if (!href) continue;
       const resolved = resolveOpdsUrl(baseUrl, href);
 
-      // EPUB acquisition link
-      if (
-        type.includes("application/epub+zip") ||
-        type.includes("epub") ||
-        (rel.includes("acquisition") && resolved.toLowerCase().endsWith(".epub"))
-      ) {
+      // Multi-format acquisition link (EPUB / PDF / MOBI / AZW3)
+      const detectedFmt = detectOpdsAcquisitionFormat(type, resolved, rel);
+      if (detectedFmt) {
         epubLinks.push({
           href: resolved,
-          type: l["@_type"] || "application/epub+zip",
+          type:
+            l["@_type"] ||
+            (detectedFmt === "pdf"
+              ? "application/pdf"
+              : detectedFmt === "mobi"
+                ? "application/x-mobipocket-ebook"
+                : "application/epub+zip"),
           title: l["@_title"],
+          format: detectedFmt,
         });
       }
 
@@ -309,14 +398,16 @@ function parseOpds1Xml(xmlText: string, baseUrl: string): OpdsFeed {
 
     const summary = stripTags(textOf(entry.summary) || textOf(entry.content));
 
+    const sortedLinks = sortAcquisitionLinks(epubLinks);
+
     return {
       id: textOf(entry.id) || `entry-${idx}`,
       title: textOf(entry.title) || "未命名",
       author: authors,
       summary,
       coverUrl: thumbUrl || coverUrl,
-      navigationHref: epubLinks.length > 0 ? null : navigationHref,
-      epubLinks,
+      navigationHref: sortedLinks.length > 0 ? null : navigationHref,
+      epubLinks: sortedLinks,
       updated: textOf(entry.updated),
     };
   });
@@ -445,7 +536,7 @@ export function generateOpdsRootFeed(origin: string): string {
     <title>全部书籍</title>
     <id>urn:inkleaf:opds:all</id>
     <updated>${now}</updated>
-    <content type="text">按最近阅读与添加时间排列的全部 EPUB 书籍</content>
+    <content type="text">按最近阅读与添加时间排列的全部电子书（EPUB / PDF）</content>
     <link rel="subsection" href="${escapeXml(origin)}/api/opds?catalog=all" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
   </entry>
   <entry>
@@ -471,6 +562,9 @@ export function generateOpdsBooksFeed(params: {
       const coverLink = book.cover_path
         ? `\n    <link rel="http://opds-spec.org/image" href="${escapeXml(params.origin)}/api/books/${encodeURIComponent(book.id)}/cover" type="image/jpeg"/>\n    <link rel="http://opds-spec.org/image/thumbnail" href="${escapeXml(params.origin)}/api/books/${encodeURIComponent(book.id)}/cover" type="image/jpeg"/>`
         : "";
+      const isPdf =
+        book.format === "pdf" || book.file_path.toLowerCase().endsWith(".pdf");
+      const acqMime = isPdf ? "application/pdf" : "application/epub+zip";
       return `  <entry>
     <id>urn:inkleaf:book:${escapeXml(book.id)}</id>
     <title>${escapeXml(book.title)}</title>
@@ -479,7 +573,7 @@ export function generateOpdsBooksFeed(params: {
     </author>
     <updated>${isoDate(book.progress_updated_at || book.created_at)}</updated>
     <summary type="text">${escapeXml(book.description || `${book.author} · 进度 ${Math.round(book.percentage || 0)}%`)}</summary>${coverLink}
-    <link rel="http://opds-spec.org/acquisition" href="${escapeXml(params.origin)}/api/books/${encodeURIComponent(book.id)}/file" type="application/epub+zip"/>
+    <link rel="http://opds-spec.org/acquisition" href="${escapeXml(params.origin)}/api/books/${encodeURIComponent(book.id)}/file" type="${acqMime}"/>
   </entry>`;
     })
     .join("\n");
