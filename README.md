@@ -1,27 +1,51 @@
-# 墨笺 · InkLeaf EPUB 阅读器
+# 墨笺 · InkLeaf 电子书阅读器
 
-一款面向**本地服务器部署、单用户自用**的 EPUB 电子书 Web 阅读器，支持手机与电脑跨设备阅读进度同步、SQLite 单文件存储与 OpenAI 兼容协议的 AI 伴读助手。
+一款面向**本地服务器部署、单用户自用**的多格式电子书 Web 阅读器，采用极简黑白纸墨风格，支持 **EPUB / PDF / MOBI / AZW3 / PRC** 阅读、手机与电脑跨设备进度同步、SQLite 单文件存储、OpenAI 兼容 AI 伴读、四引擎听书、OPDS 双向集成以及 KOReader `kosync` 进度互通。
 
 ## 核心特性
 
-- **书架管理**：支持拖拽/批量导入 `.epub`，自动解析封面、书名、作者与目录；提供网格/列表视图、最近阅读卡片与书库搜索。
-- **双端阅读体验**：
-  - 支持**左右分页**与**上下连续滚动**，自定义日间/护眼/夜间主题、字体、字号、行距及桌面端单/双栏。
-  - **电脑端**：`←`/`→` 快捷键翻页、边缘点击翻页。
-  - **手机端**：左/中/右三区点击、左右滑动翻页、支持 PWA「添加到主屏幕」沉浸式阅读。
-- **跨设备进度同步**：基于 EPUB 标准 **CFI** 精确定位并持久化到 SQLite，手机和电脑不同屏幕/字号也能精准对齐；支持 IndexedDB 离线缓存，断网续读、联网自动补同步。
-- **书签、划线与全书搜索**：支持一键书签、四色文本高亮与批注笔记、服务端全书关键词搜索。
-- **AI 伴读助手（OpenAI 兼容协议）**：
-  - 划词即用：**解释**、**翻译**、**提炼**、**引用提问**。
-  - 侧边栏伴读：**总结本章**（结果自动缓存至 SQLite）、**防剧透前情提要**（仅基于已读章节）、多轮章节问答。
-  - 网页设置页可视化配置 `Base URL` / `API Key` / `Model`，兼容 OpenAI、DeepSeek、OpenRouter 及本地 **Ollama / LM Studio**，支持一键测试连通性。
-- **听书（四引擎 TTS 朗读）**：
-  - 支持 **Edge 免费神经语音**（晓晓/云希等中英文音色）、**OpenAI 兼容 `/v1/audio/speech`**（兼容云端及本地 Kokoro-FastAPI / CosyVoice）、**Deepgram TTS**（支持 Aura-2 `/v1/speak` 与 Flux TTS `/v2/speak` 中英文多语种音色）与**浏览器原生 TTS** 一键切换。
-  - 支持按句切分 + 后台预加载队列无缝连播、自动切章并同步阅读进度、语速调节（0.75x–2.0x）、睡眠定时器（15/30/60 分钟或播完本章）及手机锁屏 Media Session 线控。
-- **OPDS 双向集成**：
-  - **OPDS 客户端（`/opds`）**：支持添加多个 OPDS 1.2 (Atom XML) / OPDS 2.0 (JSON) 书源（如 Calibre-Web、Komga、Standard Ebooks、Project Gutenberg，支持 Basic Auth），站内浏览目录、搜索并一键导入 EPUB 到本地书架。
-  - **OPDS 服务端（`/api/opds`）**：将本地书库发布为标准 OPDS 1.2 Atom Feed（含 OpenSearch 搜索与 Basic Auth），可直接被 KOReader、静读天下（Moon+ Reader）等客户端订阅下载。
-- **零外部依赖**：数据全部存储在 `./data` 目录（`reader.db` + `books/` + `covers/`），方便备份与迁移；支持可选访问密码保护。
+### 1. 多格式书库与书架管理
+- **多格式支持**：拖拽/批量上传 **EPUB**、**PDF**（含密码加密 PDF）、**MOBI / AZW3 / PRC**（服务端自动转码为 EPUB 阅读）；支持从网页直接下载原书文件。
+- **精细化组织**：自定义**书架/合集**、**标签**、**系列与卷号**；支持按阅读状态（未读 / 在读 / 已读完）、格式、书架、标签筛选，按最近阅读、标题、作者、语言、进度、导入时间排序。
+- **批量管理**：支持多选批量删除、批量修改元数据（作者/语言/标签/系列）与批量移动书架；支持网格/列表视图切换与最近阅读快捷续读。
+
+### 2. 双端阅读体验与排版细节
+- **排版与字体**：内置 **15 款离线打包字体**（中文：霞鹜文楷、思源宋体、思源黑体、MiSans；英文衬线：Bitter、Literata、Merriweather、Noto Serif；英文无衬线：Roboto、Inter、Open Sans、Noto Sans；等宽：Fira Code、IBM Plex Mono、Roboto Mono），并支持上传自定义 `.ttf`/`.otf`/`.woff2` 字体；按桌面/移动分别记忆字号、行距、宽幅页边距与单/双栏，支持自定义页眉页脚样式与宽度。
+- **护眼与沉浸阅读**：日间 / 护眼 / 夜间主题、**真正全屏**、**屏幕常亮（Wake Lock）**、**软件亮度调节**与**夜间暖色滤镜**；EPUB 复杂宽表格自动横向滚动、图片点击全屏灯箱缩放。
+- **桌面与移动交互**：
+  - **电脑端**：左右分页 / 上下滚动、边缘点击翻页、键盘快捷键翻页与 `?` 快捷键帮助面板。
+  - **手机端**：可自定义的点击热区（标准三区 / 双侧翻下一页 / 左右互换 / 仅呼出菜单）、可调灵敏度的滑动翻页、左边缘上下滑动调节亮度，支持 PWA「添加到主屏幕」。
+
+### 3. PDF 深度阅读能力
+- **加密 PDF 导入**：自动识别密码保护 PDF，导入弹窗输入密码解锁并安全存储用于后续阅读与解析。
+- **目录与缩略图侧栏**：支持 PDF 大纲目录与可视化页面缩略图导航，按需懒渲染并控制内存占用。
+- **大 PDF 分片加载**：通过 HTTP `206 Partial Content` + `PDFDataRangeTransport` 流式按需拉取大体积 PDF，首屏更快。
+- **本地 Tesseract OCR**：支持对扫描版 PDF 单页或批量调用本机 `tesseract`（配合 `pdftoppm` 或浏览器 Canvas 截图回退）识别文字并持久化至 SQLite，支持单线程模式防 OpenMP 阻塞，识别结果可供检索、笔记与 AI 伴读使用。
+
+### 4. 跨设备进度同步与 KOReader 互通
+- **多端精准同步**：EPUB 基于标准 **CFI + 章节比例 + 文本片段冗余锚点**，PDF 基于页码与比例，支持 IndexedDB 离线缓存，断网续读、联网自动补同步。
+- **KOReader `kosync` 同步服务**：内置兼容 KOReader 的进度同步服务端（`/api/koreader`），精确实现 LuaJIT `util.partialMD5` 与文件名回退匹配，实现 Kindle / KOReader 与 Web 端双向进度实时共享。
+
+### 5. 全局笔记、摘录与书摘卡片
+- **书签、高亮与批注**：四色划线、批注笔记、全书关键词检索。
+- **全局笔记中心（`/notes`）**：跨书搜索与筛选所有划线与批注，支持直接在线编辑、改色、删除与复制。
+- **多格式导出与书摘卡片**：支持单书或全库导出 **Markdown / JSON / CSV**；选中文字一键生成可定制样式的**书摘卡片 PNG 图片**。
+
+### 6. AI 伴读助手（OpenAI 兼容协议）
+- **原文出处与点击跳转**：AI 回答自动引用 `[S1]` 等原文片段，点击行内引用或下方来源卡片直接跳转并定位到对应章节段落。
+- **防剧透全书检索问答**：基于 BM25 + CJK 词法检索，严格限制在**当前已读范围**内召回上下文，杜绝剧透。
+- **多模型配置与快速切换**：设置页与伴读侧栏均支持管理多组模型配置（兼容 OpenAI、DeepSeek、OpenRouter、Ollama / LM Studio 等）并一键切换。
+- **会话管理与学习模式**：支持多会话新建/切换/归档、对话导出（Markdown / JSON）、精确 + 估算 Token 用量统计；内置**本章总结**、**防剧透前情提要**、**角色关系图谱**、**章节测验**、**术语表**等学习工具。
+
+### 7. 听书（四引擎 TTS 朗读）
+- **四引擎自由切换**：**Edge 免费神经语音**、**OpenAI 兼容 `/v1/audio/speech`**（兼容云端及本地 Kokoro-FastAPI / CosyVoice）、**Deepgram TTS**（Aura-2 `/v1/speak` 与 Flux `/v2/speak`）以及**浏览器原生 TTS**。
+- **进度统一与音频兼容**：从当前阅读可见位置起读、自动切章同步进度、按句切分后台预加载、支持 0.5x–2.5x 语速与睡眠定时、锁屏 Media Session 线控；自动嗅探服务端返回音频字节头（WAV / OGG / FLAC / MP3 / MP4）设置准确 `Content-Type`。
+
+### 8. OPDS 双向集成
+- **OPDS 客户端（`/opds`）**：支持多个 OPDS 1.2 (Atom XML) / OPDS 2.0 (JSON) 书源（如 Calibre-Web、Komga、Standard Ebooks，支持 Basic Auth），兼容 URL 编码的 `%7BsearchTerms%7D` 搜索模板及 Calibre-Web 空搜索 404 返回，一键导入 EPUB / PDF / MOBI。
+- **OPDS 服务端（`/api/opds`）**：将本地书库发布为标准 OPDS 1.2 Atom Feed（含 OpenSearch 与 Basic Auth），供 KOReader、静读天下等客户端直接订阅下载。
+
+---
 
 ## 快速启动
 
@@ -43,12 +67,65 @@ npm run start
 docker compose up -d --build
 ```
 
-所有书籍、封面、阅读进度与笔记均持久化在宿主机 `./data` 目录中。
+所有书籍、封面、自定义字体、阅读进度与笔记均持久化在宿主机 `./data` 目录中（`reader.db`、`books/`、`covers/`、`fonts/`）。
+
+### 可选：启用扫描版 PDF 本地 OCR
+
+如需在服务端使用本地 Tesseract OCR 识别扫描版 PDF，请在宿主机（或在 `Dockerfile` 中取消对应注释）安装：
+
+- **Ubuntu / Debian**：
+  ```bash
+  sudo apt-get install -y tesseract-ocr tesseract-ocr-chi-sim poppler-utils
+  ```
+- **macOS**：
+  ```bash
+  brew install tesseract tesseract-lang poppler
+  ```
+
+### KOReader 进度同步配置
+
+1. 在网页「设置 → KOReader 同步」中开启同步服务并设置用户名与密码。
+2. 在 KOReader 中进入 `进度同步（Progress sync） → 自定义同步服务器（Custom sync server）`，填入：
+   ```text
+   http://<你的服务器IP>:3000/api/koreader
+   ```
+3. 登录相同用户名与密码即可双向同步书籍阅读进度。
+
+---
 
 ## 环境变量（可选）
 
-参考 `.env.example`：
+参考 [`.env.example`](.env.example)：
+
 - `DATA_DIR`：数据存储目录，默认 `./data`
-- `ACCESS_PASSWORD`：访问密码（留空则免登录；也可在网页设置中开关）
-- `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`：AI 接口默认值（也可直接在网页右上角「设置」中配置）
-- `DEEPGRAM_BASE_URL` / `DEEPGRAM_API_KEY`：Deepgram TTS 默认配置（也可直接在网页右上角「设置」中配置）
+- `ACCESS_PASSWORD`：访问密码（留空则免登录；也可在网页设置中随时开关）
+- `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`：AI 接口默认配置（也可在网页「设置」中配置多模型）
+- `DEEPGRAM_BASE_URL` / `DEEPGRAM_API_KEY`：Deepgram TTS 默认配置（也可在网页「设置」中配置）
+
+---
+
+## 开发与自动化测试
+
+项目内置端到端验证脚本，均使用独立临时 `DATA_DIR` 与随机本地端口启动真实服务进行回归测试（需先执行 `npm run build`）：
+
+```bash
+# 类型检查与生产构建
+npm run typecheck
+npm run build
+
+# 运行全部 8 组回归测试
+npm test
+```
+
+也可按模块单独运行：
+
+| 命令 | 覆盖范围 |
+| --- | --- |
+| `npm run test:upload` | PDF 上传文件完整性、损坏 EPUB 400 校验、`/favicon.ico` |
+| `npm run test:phase4` | 书架/合集、标签、系列、阅读状态筛选、排序与批量操作 |
+| `npm run test:phase5` | 全局笔记搜索/编辑/删改、MD/JSON/CSV 导出 |
+| `npm run test:phase6` | 阅读显示偏好、亮度/暖色滤镜、移动端手势配置持久化 |
+| `npm run test:phase7` | 加密 PDF 导入、HTTP 206 Range 流式读取、OCR API、多端同步 |
+| `npm run test:phase8` | AI 出处跳转、防剧透全书检索、多模型切换、会话/导出/统计、学习模式 |
+| `npm run test:phase9` | KOReader `kosync` 协议、`partialMD5` 与文件名匹配、Web 双向同步 |
+| `npm run test:fixes` | Tesseract `OMP_THREAD_LIMIT=1`、TTS 音频 MIME 嗅探、OPDS URL 编码搜索模板与 404 空结果处理 |

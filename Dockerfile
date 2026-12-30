@@ -1,6 +1,8 @@
 FROM node:22-bookworm-slim AS base
 
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && rm -rf /var/lib/apt/lists/*
+# 可选：如需在容器内启用扫描版 PDF 本地 OCR，取消下行注释：
+# RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim poppler-utils && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -15,7 +17,7 @@ ENV NODE_ENV=production
 ENV PORT=3000
 ENV DATA_DIR=/app/data
 
-RUN mkdir -p /app/data/books /app/data/covers
+RUN mkdir -p /app/data/books /app/data/covers /app/data/fonts
 
 EXPOSE 3000
 
