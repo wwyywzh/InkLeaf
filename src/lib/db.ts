@@ -13,6 +13,7 @@ import {
   DEFAULT_TTS_SETTINGS,
   Highlight,
   HighlightColor,
+  HighlightWithBook,
   OpdsSource,
   ReaderSettings,
   ReadingAnchor,
@@ -1472,6 +1473,143 @@ export function deleteHighlight(id: string, bookId: string): boolean {
   const res = db
     .prepare(`DELETE FROM highlights WHERE id = ? AND book_id = ?`)
     .run(id, bookId);
+  return res.changes > 0;
+}
+
+type HighlightWithBookRow = Omit<HighlightWithBook, "anchor" | "book_format"> & {
+  anchor_json?: string | null;
+  book_format?: string | null;
+  book_file_path?: string | null;
+};
+
+function mapHighlightWithBookRow(row: HighlightWithBookRow): HighlightWithBook {
+  const { anchor_json, book_format, book_file_path, ...rest } = row;
+  const resolvedFormat: BookFormat =
+    book_format === "pdf" ||
+    (book_file_path && book_file_path.toLowerCase().endsWith(".pdf"))
+      ? "pdf"
+      : "epub";
+  return {
+    ...rest,
+    book_format: resolvedFormat,
+    anchor: parseAnchorJson(anchor_json),
+  };
+}
+
+export function listAllBookmarks(bookId?: string): Bookmark[] {
+  const db = getDb();
+  const rows = bookId
+    ? (db
+        .prepare(
+          `SELECT * FROM bookmarks WHERE book_id = ? ORDER BY created_at DESC`
+        )
+        .all(bookId) as BookmarkRow[])
+    : (db
+        .prepare(`SELECT * FROM bookmarks ORDER BY created_at DESC`)
+        .all() as BookmarkRow[]);
+  return rows.map(mapBookmarkRow);
+}
+
+export function listAllHighlights(filters?: {
+  q?: string;
+  bookId?: string;
+  color?: HighlightColor;
+  hasNote?: boolean;
+}): HighlightWithBook[] {
+  const db = getDb();
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+
+  if (filters?.bookId) {
+    clauses.push("h.book_id = ?");
+    params.push(filters.bookId);
+  }
+  if (filters?.color) {
+    clauses.push("h.color = ?");
+    params.push(filters.color);
+  }
+  if (filters?.hasNote) {
+    clauses.push("TRIM(h.note) != ''");
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        h.*,
+        b.title AS book_title,
+        b.author AS book_author,
+        b.cover_path AS book_cover_path,
+        b.format AS book_format,
+        b.file_path AS book_file_path
+      FROM highlights h
+      INNER JOIN books b ON b.id = h.book_id
+      ${whereSql}
+      ORDER BY h.updated_at DESC, h.created_at DESC
+    `
+    )
+    .all(...params) as HighlightWithBookRow[];
+
+  const mapped = rows.map(mapHighlightWithBookRow);
+  const q = filters?.q?.trim().toLowerCase();
+  if (!q) return mapped;
+
+  return mapped.filter(
+    (h) =>
+      h.text.toLowerCase().includes(q) ||
+      h.note.toLowerCase().includes(q) ||
+      h.chapter_title.toLowerCase().includes(q) ||
+      h.book_title.toLowerCase().includes(q) ||
+      h.book_author.toLowerCase().includes(q)
+  );
+}
+
+export function getHighlightById(id: string): HighlightWithBook | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `
+      SELECT
+        h.*,
+        b.title AS book_title,
+        b.author AS book_author,
+        b.cover_path AS book_cover_path,
+        b.format AS book_format,
+        b.file_path AS book_file_path
+      FROM highlights h
+      INNER JOIN books b ON b.id = h.book_id
+      WHERE h.id = ?
+    `
+    )
+    .get(id) as HighlightWithBookRow | undefined;
+  return row ? mapHighlightWithBookRow(row) : null;
+}
+
+export function updateHighlightById(
+  id: string,
+  patch: { note?: string; color?: HighlightColor }
+): HighlightWithBook | null {
+  const db = getDb();
+  const existing = db
+    .prepare(`SELECT * FROM highlights WHERE id = ?`)
+    .get(id) as HighlightRow | undefined;
+  if (!existing) return null;
+
+  const nextNote = patch.note !== undefined ? patch.note : existing.note;
+  const nextColor = patch.color !== undefined ? patch.color : existing.color;
+  const now = Date.now();
+
+  db.prepare(
+    `UPDATE highlights SET note = ?, color = ?, updated_at = ? WHERE id = ?`
+  ).run(nextNote, nextColor, now, id);
+
+  return getHighlightById(id);
+}
+
+export function deleteHighlightById(id: string): boolean {
+  const db = getDb();
+  const res = db.prepare(`DELETE FROM highlights WHERE id = ?`).run(id);
   return res.changes > 0;
 }
 

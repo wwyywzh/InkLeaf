@@ -15,6 +15,7 @@ import {
   Download,
   FileText,
   Headphones,
+  Image as ImageIcon,
   List,
   Loader2,
   Maximize2,
@@ -52,7 +53,9 @@ import {
   getLocalProgress,
   saveLocalProgress,
 } from "@/lib/offline-db";
+import type { QuoteCardData } from "@/lib/quote-card";
 import { AuthGate } from "../AuthGate";
+import { QuoteCardModal } from "../QuoteCardModal";
 import { SettingsModal } from "../SettingsModal";
 import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AiDrawer, PendingAiAction } from "./AiDrawer";
@@ -636,6 +639,18 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const [selectionNoteText, setSelectionNoteText] = useState("");
   const [selectionNoteColor, setSelectionNoteColor] = useState<HighlightColor>("yellow");
   const [selectionError, setSelectionError] = useState("");
+  const [quoteCardData, setQuoteCardData] = useState<QuoteCardData | null>(null);
+  const [deepLinkReturnPage, setDeepLinkReturnPage] = useState<number | null>(null);
+  const deepLinkPreviewRef = useRef(false);
+
+  // Reset draft note whenever selection is dismissed or cleared
+  useEffect(() => {
+    if (!selection) {
+      setSelectionNoteOpen(false);
+      setSelectionNoteText("");
+      setSelectionError("");
+    }
+  }, [selection]);
 
   // Bounded sliding window of rendered pages for continuous scroll virtualization
   const [visibleScrollPages, setVisibleScrollPages] = useState<Set<number>>(
@@ -881,6 +896,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     (targetPage: number, opts?: { skipSync?: boolean; smooth?: boolean }) => {
       const total = numPagesRef.current;
       if (total <= 0) return;
+      deepLinkPreviewRef.current = false;
+      setDeepLinkReturnPage(null);
       const clamped = Math.min(total, Math.max(1, Math.floor(targetPage)));
       setCurrentPage(clamped);
       setPageInput(String(clamped));
@@ -1121,6 +1138,38 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           lastLocalProgressAtRef.current = localProgress.updated_at;
         }
 
+        // Support deep-link jump from Global Notes page (?highlight=<id>)
+        const targetHighlightId =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("highlight")
+            : null;
+        if (targetHighlightId && Array.isArray(metaData.highlights)) {
+          const targetHl = (metaData.highlights as Highlight[]).find(
+            (h) => h.id === targetHighlightId
+          );
+          if (targetHl) {
+            const hlPage = parsePageFromLocator(
+              targetHl.cfi_range,
+              targetHl.anchor,
+              undefined,
+              total
+            );
+            if (hlPage) {
+              if (hlPage !== chosenPage) {
+                deepLinkPreviewRef.current = true;
+                setDeepLinkReturnPage(chosenPage);
+              }
+              chosenPage = hlPage;
+              notice = `已定位至摘录位置（第 ${hlPage} 页）`;
+            }
+          }
+          try {
+            window.history.replaceState(null, "", window.location.pathname);
+          } catch {
+            // ignore
+          }
+        }
+
         if (!cancelled) {
           suppressObserverSyncUntilRef.current = Date.now() + 900;
           setCurrentPage(chosenPage);
@@ -1173,6 +1222,16 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     const root = scrollContainerRef.current;
     const ratios = new Map<number, number>();
 
+    const onUserScrollIntent = () => {
+      if (deepLinkPreviewRef.current) {
+        deepLinkPreviewRef.current = false;
+        setDeepLinkReturnPage(null);
+      }
+    };
+    root.addEventListener("wheel", onUserScrollIntent, { passive: true });
+    root.addEventListener("touchmove", onUserScrollIntent, { passive: true });
+    root.addEventListener("pointerdown", onUserScrollIntent, { passive: true });
+
     const activeObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -1201,7 +1260,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           if (bestPage !== currentPageRef.current) {
             setCurrentPage(bestPage);
             setPageInput(String(bestPage));
-            scheduleProgressSync(bestPage, numPages);
+            if (!deepLinkPreviewRef.current) {
+              scheduleProgressSync(bestPage, numPages);
+            }
           }
         }
       },
@@ -1211,7 +1272,12 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     const nodes = root.querySelectorAll("[data-pdf-page]");
     nodes.forEach((n) => activeObserver.observe(n));
 
-    return () => activeObserver.disconnect();
+    return () => {
+      root.removeEventListener("wheel", onUserScrollIntent);
+      root.removeEventListener("touchmove", onUserScrollIntent);
+      root.removeEventListener("pointerdown", onUserScrollIntent);
+      activeObserver.disconnect();
+    };
   }, [viewMode, loading, pdfDoc, numPages, scheduleProgressSync]);
 
   // Cross-device remote progress check on tab focus / visibilitychange
@@ -1378,6 +1444,24 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     }
   }
 
+  async function handleUpdateHighlightColor(id: string, color: HighlightColor) {
+    const existing = highlights.find((h) => h.id === id);
+    if (existing?.color === color) return;
+    const res = await fetch(`/api/books/${bookId}/highlights`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, color }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.highlight) {
+        setHighlights((prev) =>
+          prev.map((h) => (h.id === id ? data.highlight : h))
+        );
+      }
+    }
+  }
+
   function handleCycleTheme(nextTheme: ReaderTheme) {
     rawSettingsRef.current = { ...rawSettingsRef.current, theme: nextTheme };
     setSettings((prev) => ({ ...prev, theme: nextTheme }));
@@ -1487,7 +1571,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       ) {
         return;
       }
-      if (settingsOpen) return;
+      if (settingsOpen || Boolean(quoteCardData)) return;
 
       if (e.key === "Escape") {
         setSelection(null);
@@ -1532,7 +1616,15 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [goToPage, handleToggleBookmark, handleZoomIn, handleZoomOut, settingsOpen, viewMode]);
+  }, [
+    goToPage,
+    handleToggleBookmark,
+    handleZoomIn,
+    handleZoomOut,
+    quoteCardData,
+    settingsOpen,
+    viewMode,
+  ]);
 
   const handleTextSelected = useCallback(
     (
@@ -1546,6 +1638,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       const cfiRange = offsets
         ? `pdf:page:${pageNum}:off:${offsets.start}-${offsets.end}:${hash}`
         : `pdf:page:${pageNum}:hl:${hash}`;
+      setSelectionNoteOpen(false);
+      setSelectionNoteText("");
+      setSelectionError("");
       setSelection({
         page: pageNum,
         cfiRange,
@@ -1612,6 +1707,18 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         onDeleteBookmark={handleDeleteBookmark}
         onDeleteHighlight={handleDeleteHighlight}
         onUpdateHighlightNote={handleUpdateHighlightNote}
+        onUpdateHighlightColor={handleUpdateHighlightColor}
+        onOpenQuoteCard={(hl) =>
+          setQuoteCardData({
+            text: hl.text,
+            note: hl.note,
+            bookTitle: bookMeta?.title || "",
+            bookAuthor: bookMeta?.author || "",
+            chapterTitle: hl.chapter_title || currentSectionTitle || `第 ${currentPage} 页`,
+            color: hl.color,
+            createdAt: hl.created_at,
+          })
+        }
       />
 
       {/* Main Reader Column */}
@@ -1810,9 +1917,36 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         </header>
 
         {/* Sync Toast Notice */}
-        {syncNotice && !remoteSyncPrompt && (
+        {syncNotice && !remoteSyncPrompt && !deepLinkReturnPage && (
           <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] text-xs shadow-lg">
             {syncNotice}
+          </div>
+        )}
+
+        {/* Deep-link Return Pill */}
+        {deepLinkReturnPage !== null && !remoteSyncPrompt && (
+          <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 max-w-[92vw] flex items-center gap-2 pl-3.5 pr-2 py-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] text-xs shadow-xl">
+            <span className="truncate">
+              已定位至摘录 · 原读至第 {deepLinkReturnPage} 页
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const backPage = deepLinkReturnPage;
+                goToPage(backPage, { skipSync: true });
+              }}
+              className="shrink-0 px-2.5 py-1 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-[11px] font-medium cursor-pointer"
+            >
+              返回原位置
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeepLinkReturnPage(null)}
+              className="shrink-0 p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              aria-label="关闭提示"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -2124,6 +2258,26 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                   <MessageSquarePlus className="w-3.5 h-3.5" />
                   笔记
                 </button>
+                <button
+                  onClick={() => {
+                    setQuoteCardData({
+                      text: selection.text,
+                      note: selectionNoteText,
+                      bookTitle: bookMeta?.title || "",
+                      bookAuthor: bookMeta?.author || "",
+                      chapterTitle: getSectionTitleForPage(selection.page, numPages),
+                      color: selectionNoteColor,
+                      createdAt: Date.now(),
+                    });
+                    setSelection(null);
+                    setSelectionNoteOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title="生成书摘卡片图片"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  书摘卡
+                </button>
               </div>
 
               <div className="flex items-center gap-1">
@@ -2419,6 +2573,11 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           setSettingsOpen(false);
           setSettingsVersion((v) => v + 1);
         }}
+      />
+
+      <QuoteCardModal
+        data={quoteCardData}
+        onClose={() => setQuoteCardData(null)}
       />
     </div>
   );

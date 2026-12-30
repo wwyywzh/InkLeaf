@@ -1,12 +1,15 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
   Bookmark as BookmarkIcon,
   Check,
   Copy,
   Download,
+  ExternalLink,
   Highlighter,
+  Image as ImageIcon,
   List,
   Loader2,
   Pin,
@@ -15,7 +18,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Bookmark, Highlight, ReadingAnchor, SearchMatch } from "@/lib/types";
+import {
+  Bookmark,
+  Highlight,
+  HighlightColor,
+  ReadingAnchor,
+  SearchMatch,
+} from "@/lib/types";
 
 export interface TocEntry {
   id: string;
@@ -46,14 +55,23 @@ interface NavigationDrawerProps {
   onDeleteBookmark: (id: string) => void;
   onDeleteHighlight: (id: string) => void;
   onUpdateHighlightNote: (id: string, note: string) => void;
+  onUpdateHighlightColor?: (id: string, color: HighlightColor) => void;
+  onOpenQuoteCard?: (highlight: Highlight) => void;
 }
 
-const HIGHLIGHT_DOT: Record<string, string> = {
+const HIGHLIGHT_DOT: Record<HighlightColor, string> = {
   yellow: "bg-amber-300",
   green: "bg-emerald-300",
   blue: "bg-sky-300",
   pink: "bg-rose-300",
 };
+
+const HIGHLIGHT_COLORS: Array<{ id: HighlightColor; label: string; cls: string }> = [
+  { id: "yellow", label: "琥珀", cls: "bg-amber-300" },
+  { id: "green", label: "青绿", cls: "bg-emerald-300" },
+  { id: "blue", label: "蔚蓝", cls: "bg-sky-300" },
+  { id: "pink", label: "绯红", cls: "bg-rose-300" },
+];
 
 export function NavigationDrawer({
   open,
@@ -71,6 +89,8 @@ export function NavigationDrawer({
   onDeleteBookmark,
   onDeleteHighlight,
   onUpdateHighlightNote,
+  onUpdateHighlightColor,
+  onOpenQuoteCard,
 }: NavigationDrawerProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -78,6 +98,7 @@ export function NavigationDrawer({
   const [hasSearched, setHasSearched] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingNoteText, setEditingNoteText] = useState("");
+  const [copiedHighlightId, setCopiedHighlightId] = useState<string | null>(null);
   const [copyingNotes, setCopyingNotes] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">(
     "idle"
@@ -103,9 +124,14 @@ export function NavigationDrawer({
       ta.value = text;
       ta.setAttribute("readonly", "");
       ta.style.position = "fixed";
+      ta.style.top = "0";
+      ta.style.left = "-9999px";
+      ta.style.fontSize = "16px";
       ta.style.opacity = "0";
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
+      ta.setSelectionRange(0, text.length);
       const ok = document.execCommand("copy");
       document.body.removeChild(ta);
       return ok;
@@ -119,6 +145,7 @@ export function NavigationDrawer({
     setCopyStatus("idle");
     const exportUrl = `/api/books/${bookId}/export?format=md&inline=1`;
     let ok = false;
+    let httpFailed = false;
 
     try {
       // ClipboardItem with Promise<Blob> preserves user-gesture activation on Safari/iOS
@@ -131,7 +158,10 @@ export function NavigationDrawer({
           const item = new ClipboardItem({
             "text/plain": fetch(exportUrl, { cache: "no-store" }).then(
               async (res) => {
-                if (!res.ok) throw new Error("export failed");
+                if (!res.ok) {
+                  httpFailed = true;
+                  throw new Error("export failed");
+                }
                 return new Blob([await res.text()], { type: "text/plain" });
               }
             ),
@@ -139,11 +169,11 @@ export function NavigationDrawer({
           await navigator.clipboard.write([item]);
           ok = true;
         } catch {
-          // Fall through to standard fetch + writeText / execCommand
+          // Fall through only when ClipboardItem failed, not on HTTP error
         }
       }
 
-      if (!ok) {
+      if (!ok && !httpFailed) {
         const res = await fetch(exportUrl, { cache: "no-store" });
         if (res.ok) {
           const md = await res.text();
@@ -336,16 +366,16 @@ export function NavigationDrawer({
         {activeTab === "bookmarks" && (
           <div>
             {bookmarks.length > 0 && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/60">
-                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                  共 {bookmarks.length} 个书签
-                </span>
-                <div className="flex items-center gap-1.5">
+              <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                    共 {bookmarks.length} 个书签
+                  </span>
                   <button
                     type="button"
                     onClick={handleCopyMarkdown}
                     disabled={copyingNotes}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-soft)] transition-colors cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-soft)] transition-colors cursor-pointer disabled:opacity-50"
                     title="复制全部书签与笔记为 Markdown"
                   >
                     {copyStatus === "copied" ? (
@@ -360,19 +390,27 @@ export function NavigationDrawer({
                     ) : (
                       <>
                         <Copy className="w-3 h-3" />
-                        复制
+                        复制 MD
                       </>
                     )}
                   </button>
-                  <a
-                    href={`/api/books/${bookId}/export?format=md`}
-                    download
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-[11px] font-medium transition-colors"
-                    title="下载 Markdown 读书笔记"
-                  >
-                    <Download className="w-3 h-3" />
-                    导出 MD
-                  </a>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] text-[var(--text-muted)] mr-0.5">
+                    导出：
+                  </span>
+                  {(["md", "json", "csv"] as const).map((fmt) => (
+                    <a
+                      key={fmt}
+                      href={`/api/books/${bookId}/export?format=${fmt}`}
+                      download
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-[10px] font-medium uppercase text-[var(--text-soft)]"
+                      title={`导出 ${fmt.toUpperCase()}`}
+                    >
+                      <Download className="w-2.5 h-2.5" />
+                      {fmt}
+                    </a>
+                  ))}
                 </div>
               </div>
             )}
@@ -420,19 +458,45 @@ export function NavigationDrawer({
 
         {activeTab === "highlights" && (
           <div>
-            {(highlights.length > 0 || bookmarks.length > 0) && (
-              <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/60">
+            <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
                   {highlights.length > 0
                     ? `共 ${highlights.length} 条划线`
-                    : `共 ${bookmarks.length} 个书签`}
+                    : bookmarks.length > 0
+                      ? `共 ${bookmarks.length} 个书签`
+                      : "本书笔记"}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <Link
+                  href="/notes"
+                  className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:underline"
+                  title="打开全库笔记页"
+                >
+                  全部笔记
+                  <ExternalLink className="w-3 h-3" />
+                </Link>
+              </div>
+              {(highlights.length > 0 || bookmarks.length > 0) && (
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1">
+                    {(["md", "json", "csv"] as const).map((fmt) => (
+                      <a
+                        key={fmt}
+                        href={`/api/books/${bookId}/export?format=${fmt}`}
+                        download
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[var(--border-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-[10px] font-medium uppercase text-[var(--text-soft)]"
+                        title={`导出 ${fmt.toUpperCase()}`}
+                      >
+                        <Download className="w-2.5 h-2.5" />
+                        {fmt}
+                      </a>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     onClick={handleCopyMarkdown}
                     disabled={copyingNotes}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-soft)] transition-colors cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-soft)] transition-colors cursor-pointer disabled:opacity-50"
                     title="复制全部笔记为 Markdown"
                   >
                     {copyStatus === "copied" ? (
@@ -441,7 +505,7 @@ export function NavigationDrawer({
                         已复制
                       </>
                     ) : copyStatus === "failed" ? (
-                      <span className="text-red-500">复制失败</span>
+                      <span className="text-red-500">失败</span>
                     ) : copyingNotes ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
                     ) : (
@@ -451,18 +515,9 @@ export function NavigationDrawer({
                       </>
                     )}
                   </button>
-                  <a
-                    href={`/api/books/${bookId}/export?format=md`}
-                    download
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-[11px] font-medium transition-colors"
-                    title="下载 Markdown 读书笔记"
-                  >
-                    <Download className="w-3 h-3" />
-                    导出 MD
-                  </a>
                 </div>
-              </div>
-            )}
+              )}
+            </div>
             <div className="divide-y divide-[var(--border-subtle)]/60">
             {highlights.length === 0 ? (
               <p className="p-8 text-center text-sm text-[var(--text-muted)]">
@@ -474,11 +529,11 @@ export function NavigationDrawer({
                   <div className="flex items-start justify-between gap-2">
                     <button
                       onClick={() => handleJump(hl.cfi_range, hl.anchor)}
-                      className="flex-1 text-left cursor-pointer"
+                      className="flex-1 text-left cursor-pointer min-w-0"
                     >
                       <div className="flex items-center gap-1.5 mb-1">
                         <span
-                          className={`w-2.5 h-2.5 rounded-full ${
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                             HIGHLIGHT_DOT[hl.color] || "bg-amber-300"
                           }`}
                         />
@@ -492,7 +547,7 @@ export function NavigationDrawer({
                     </button>
                     <button
                       onClick={() => onDeleteHighlight(hl.id)}
-                      className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                      className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
                       title="删除划线"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -502,20 +557,34 @@ export function NavigationDrawer({
                   {editingNoteId === hl.id ? (
                     <div className="space-y-1.5">
                       <textarea
+                        autoFocus
                         rows={2}
                         value={editingNoteText}
                         onChange={(e) => setEditingNoteText(e.target.value)}
-                        placeholder="输入你的想法或批注…"
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setEditingNoteId(null);
+                          } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                            e.preventDefault();
+                            onUpdateHighlightNote(hl.id, editingNoteText);
+                            setEditingNoteId(null);
+                          }
+                        }}
+                        placeholder="输入你的想法或批注…（Ctrl/Cmd + Enter 保存）"
                         className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-transparent text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                       />
                       <div className="flex justify-end gap-1.5">
                         <button
+                          type="button"
                           onClick={() => setEditingNoteId(null)}
                           className="px-2 py-1 text-[11px] text-[var(--text-muted)] cursor-pointer"
                         >
                           取消
                         </button>
                         <button
+                          type="button"
                           onClick={() => {
                             onUpdateHighlightNote(hl.id, editingNoteText);
                             setEditingNoteId(null);
@@ -527,24 +596,99 @@ export function NavigationDrawer({
                       </div>
                     </div>
                   ) : (
-                    <div className="flex items-center justify-between gap-2">
-                      {hl.note ? (
-                        <p className="text-xs text-[var(--text-soft)] bg-[var(--accent-soft)] px-2.5 py-1.5 rounded-lg flex-1">
-                          {hl.note}
+                    <>
+                      {hl.note.trim() && (
+                        <p className="text-xs text-[var(--text-soft)] bg-[var(--accent-soft)] px-2.5 py-1.5 rounded-lg">
+                          {hl.note.trim()}
                         </p>
-                      ) : (
-                        <span />
                       )}
-                      <button
-                        onClick={() => {
-                          setEditingNoteId(hl.id);
-                          setEditingNoteText(hl.note || "");
-                        }}
-                        className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:underline shrink-0 cursor-pointer"
-                      >
-                        {hl.note ? "编辑笔记" : "+ 写笔记"}
-                      </button>
-                    </div>
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        {onUpdateHighlightColor ? (
+                          <div className="flex items-center gap-1" aria-label="修改划线颜色">
+                            {HIGHLIGHT_COLORS.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                aria-label={`换为${c.label}`}
+                                aria-pressed={hl.color === c.id}
+                                onClick={() => onUpdateHighlightColor(hl.id, c.id)}
+                                title={`换为${c.label}`}
+                                className={`w-3.5 h-3.5 rounded-full ${c.cls} border border-black/15 cursor-pointer transition-transform ${
+                                  hl.color === c.id
+                                    ? "ring-1 ring-[var(--accent)] ring-offset-1 ring-offset-[var(--bg-card)] scale-105"
+                                    : "opacity-55 hover:opacity-100"
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        ) : (
+                          <span />
+                        )}
+                        <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                          <button
+                            type="button"
+                            aria-label="复制摘录"
+                            onClick={() => {
+                              const content = hl.note.trim()
+                                ? `${hl.text.trim()}\n\n批注：${hl.note.trim()}`
+                                : hl.text.trim();
+                              const finish = () => {
+                                setCopiedHighlightId(hl.id);
+                                setTimeout(
+                                  () =>
+                                    setCopiedHighlightId((cur) =>
+                                      cur === hl.id ? null : cur
+                                    ),
+                                  1600
+                                );
+                              };
+                              if (
+                                navigator.clipboard?.writeText &&
+                                window.isSecureContext
+                              ) {
+                                navigator.clipboard
+                                  .writeText(content)
+                                  .then(finish)
+                                  .catch(() => {
+                                    if (execCopyFallback(content)) finish();
+                                  });
+                              } else if (execCopyFallback(content)) {
+                                finish();
+                              }
+                            }}
+                            className="hover:text-[var(--text-ink)] cursor-pointer inline-flex items-center gap-0.5"
+                            title="复制摘录"
+                          >
+                            {copiedHighlightId === hl.id ? (
+                              <Check className="w-3 h-3 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                          {onOpenQuoteCard && (
+                            <button
+                              type="button"
+                              aria-label="生成书摘卡片"
+                              onClick={() => onOpenQuoteCard(hl)}
+                              className="hover:text-[var(--text-ink)] cursor-pointer inline-flex items-center gap-0.5"
+                              title="生成书摘卡片"
+                            >
+                              <ImageIcon className="w-3 h-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingNoteId(hl.id);
+                              setEditingNoteText(hl.note || "");
+                            }}
+                            className="hover:text-[var(--text-ink)] hover:underline shrink-0 cursor-pointer"
+                          >
+                            {hl.note.trim() ? "编辑笔记" : "+ 笔记"}
+                          </button>
+                        </div>
+                      </div>
+                    </>
                   )}
                 </div>
               ))

@@ -1,25 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
 import { getBookById, listBookmarks, listHighlights } from "@/lib/db";
-import { formatBookNotesMarkdown } from "@/lib/export-notes";
+import {
+  encodeRfc5987Value,
+  formatBookNotesExport,
+  parseExportFormat,
+  safeDownloadBasename,
+} from "@/lib/export-notes";
 
 export const runtime = "nodejs";
-
-function safeDownloadBasename(title: string): string {
-  const cleaned = title
-    .replace(/[\x00-\x1f\x7f\\/:*?"<>|]/g, "_")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 80);
-  return cleaned || "book-notes";
-}
-
-function encodeRfc5987Value(value: string): string {
-  return encodeURIComponent(value).replace(
-    /[!'()*]/g,
-    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
-  );
-}
 
 export async function GET(
   req: NextRequest,
@@ -29,30 +18,48 @@ export async function GET(
   if (denied) return denied;
 
   const { id } = await context.params;
-  const book = getBookById(id);
-  if (!book) {
-    return NextResponse.json({ error: "书籍不存在" }, { status: 404 });
+  const format = parseExportFormat(req.nextUrl.searchParams.get("format"));
+  if (!format) {
+    return NextResponse.json(
+      { error: "不支持的导出格式（仅支持 md、json、csv）" },
+      { status: 400 }
+    );
   }
 
-  const highlights = listHighlights(id);
-  const bookmarks = listBookmarks(id);
-  const markdown = formatBookNotesMarkdown({ book, highlights, bookmarks });
+  try {
+    const book = getBookById(id);
+    if (!book) {
+      return NextResponse.json({ error: "书籍不存在" }, { status: 404 });
+    }
 
-  const inline = req.nextUrl.searchParams.get("inline") === "1";
-  const baseName = `${safeDownloadBasename(book.title)}-笔记.md`;
-  const asciiFallback = "book-notes.md";
-  const encoded = encodeRfc5987Value(baseName);
+    const highlights = listHighlights(id);
+    const bookmarks = listBookmarks(id);
+    const { content, contentType, extension } = formatBookNotesExport({
+      book,
+      highlights,
+      bookmarks,
+      format,
+    });
 
-  const headers: Record<string, string> = {
-    "Content-Type": "text/markdown; charset=utf-8",
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-  };
-  if (!inline) {
-    headers[
-      "Content-Disposition"
-    ] = `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+    const inline = req.nextUrl.searchParams.get("inline") === "1";
+    const baseName = `${safeDownloadBasename(book.title)}-笔记.${extension}`;
+    const asciiFallback = `book-notes.${extension}`;
+    const encoded = encodeRfc5987Value(baseName);
+
+    const headers: Record<string, string> = {
+      "Content-Type": contentType,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    };
+    if (!inline) {
+      headers[
+        "Content-Disposition"
+      ] = `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+    }
+
+    return new NextResponse(content, { status: 200, headers });
+  } catch (err) {
+    console.error("Failed to export book notes:", err);
+    return NextResponse.json({ error: "导出笔记失败" }, { status: 500 });
   }
-
-  return new NextResponse(markdown, { status: 200, headers });
 }

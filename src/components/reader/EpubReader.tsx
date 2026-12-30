@@ -13,6 +13,7 @@ import {
   CloudOff,
   Download,
   Headphones,
+  Image as ImageIcon,
   List,
   Loader2,
   NotebookPen,
@@ -57,7 +58,9 @@ import {
   getLocalProgress,
   saveLocalProgress,
 } from "@/lib/offline-db";
+import type { QuoteCardData } from "@/lib/quote-card";
 import { AuthGate } from "../AuthGate";
+import { QuoteCardModal } from "../QuoteCardModal";
 import { SettingsModal } from "../SettingsModal";
 import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AppearancePanel } from "./AppearancePanel";
@@ -421,6 +424,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [selectionNoteColor, setSelectionNoteColor] =
     useState<HighlightColor>("yellow");
   const [selectionError, setSelectionError] = useState("");
+  const [quoteCardData, setQuoteCardData] = useState<QuoteCardData | null>(null);
 
   // Refs for epubjs lifecycle
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -434,6 +438,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const percentageRef = useRef(0);
   const spineIndexRef = useRef(0);
   const ttsDrivingUntilRef = useRef(0);
+  const suppressInitialRelocatedSyncRef = useRef(false);
   const lastLocalProgressAtRef = useRef(0);
   const lastRemoteCheckRef = useRef(0);
   const latestProgressRef = useRef<{
@@ -469,7 +474,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   navPinnedRef.current = navPinned;
   navHistoryRef.current = navHistory;
   modalOpenRef.current =
-    settingsOpen || appearanceOpen || Boolean(lightboxSrc);
+    settingsOpen ||
+    appearanceOpen ||
+    Boolean(lightboxSrc) ||
+    Boolean(quoteCardData);
 
   // Sync deviceProfile & desktop pinned sidebar preference on client mount (SSR-safe)
   useEffect(() => {
@@ -1142,13 +1150,17 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         });
         currentAnchorRef.current = positionAnchor;
 
-        scheduleProgressSync({
-          cfi: start.cfi,
-          percentage: pct,
-          chapter_title: label || chapterTitleRef.current,
-          spine_index: sIdx,
-          anchor: positionAnchor,
-        });
+        if (suppressInitialRelocatedSyncRef.current) {
+          suppressInitialRelocatedSyncRef.current = false;
+        } else {
+          scheduleProgressSync({
+            cfi: start.cfi,
+            percentage: pct,
+            chapter_title: label || chapterTitleRef.current,
+            spine_index: sIdx,
+            anchor: positionAnchor,
+          });
+        }
 
         if (Date.now() > ttsDrivingUntilRef.current) {
           setPageSyncVersion((v) => v + 1);
@@ -1519,7 +1531,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           );
 
           doc.addEventListener("keydown", (e: KeyboardEvent) => {
-            if (e.metaKey || e.ctrlKey) return;
+            if (e.metaKey || e.ctrlKey || modalOpenRef.current) return;
             if (
               e.key === "Backspace" ||
               (e.altKey && e.key === "ArrowLeft")
@@ -1755,6 +1767,45 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           initialTitle = localProg.chapter_title || "";
           lastLocalProgressAtRef.current = localProg.updated_at;
         }
+
+        // Support deep-link jump from Global Notes page (?highlight=<id>)
+        const targetHighlightId =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("highlight")
+            : null;
+        if (targetHighlightId && Array.isArray(metaData.highlights)) {
+          const targetHl = (metaData.highlights as Highlight[]).find(
+            (h) => h.id === targetHighlightId
+          );
+          if (targetHl) {
+            if (startCfi) {
+              setNavHistory((prev) => [
+                ...prev.slice(-19),
+                {
+                  cfi: startCfi!,
+                  anchor: startAnchor ?? null,
+                  label: initialTitle || "原阅读位置",
+                  percentage: startPercentage || 0,
+                },
+              ]);
+            }
+            suppressInitialRelocatedSyncRef.current = true;
+            startCfi = targetHl.cfi_range;
+            startAnchor = targetHl.anchor ?? null;
+            if (typeof targetHl.anchor?.totalProgression === "number") {
+              startPercentage = Math.round(targetHl.anchor.totalProgression * 1000) / 10;
+            }
+            if (targetHl.chapter_title) initialTitle = targetHl.chapter_title;
+            setSyncNotice("已定位至摘录位置");
+            setTimeout(() => setSyncNotice(null), 3200);
+          }
+          try {
+            window.history.replaceState(null, "", window.location.pathname);
+          } catch {
+            // ignore
+          }
+        }
+
         if (initialTitle) {
           chapterTitleRef.current = initialTitle;
           setChapterTitle(initialTitle);
@@ -2275,9 +2326,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       if (target && renditionRef.current) {
         try {
           renditionRef.current.annotations.remove(target.cfi_range, "highlight");
-          appliedHighlightCfisRef.current.delete(target.cfi_range);
         } catch {
           // ignore
+        } finally {
+          appliedHighlightCfisRef.current.delete(target.cfi_range);
         }
       }
     }
@@ -2294,6 +2346,35 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       setHighlights((prev) =>
         prev.map((h) => (h.id === id ? data.highlight : h))
       );
+    }
+  }
+
+  async function handleUpdateHighlightColor(id: string, color: HighlightColor) {
+    const existing = highlights.find((h) => h.id === id);
+    if (existing?.color === color) return;
+    const res = await fetch(`/api/books/${bookId}/highlights`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, color }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const updated = data.highlight as Highlight | undefined;
+      if (updated) {
+        setHighlights((prev) =>
+          prev.map((h) => (h.id === id ? updated : h))
+        );
+        if (renditionRef.current) {
+          try {
+            renditionRef.current.annotations.remove(updated.cfi_range, "highlight");
+          } catch {
+            // ignore
+          } finally {
+            appliedHighlightCfisRef.current.delete(updated.cfi_range);
+          }
+          syncHighlightsToRendition(renditionRef.current, [updated]);
+        }
+      }
     }
   }
 
@@ -2596,6 +2677,18 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         onDeleteBookmark={handleDeleteBookmark}
         onDeleteHighlight={handleDeleteHighlight}
         onUpdateHighlightNote={handleUpdateHighlightNote}
+        onUpdateHighlightColor={handleUpdateHighlightColor}
+        onOpenQuoteCard={(hl) =>
+          setQuoteCardData({
+            text: hl.text,
+            note: hl.note,
+            bookTitle: bookMeta?.title || "",
+            bookAuthor: bookMeta?.author || "",
+            chapterTitle: hl.chapter_title || chapterTitle,
+            color: hl.color,
+            createdAt: hl.created_at,
+          })
+        }
       />
 
       {/* Reader Column */}
@@ -3006,6 +3099,26 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                   <NotebookPen className="w-3 h-3" />
                   笔记
                 </button>
+                <button
+                  onClick={() => {
+                    setQuoteCardData({
+                      text: selection.text,
+                      note: selectionNoteText,
+                      bookTitle: bookMeta?.title || "",
+                      bookAuthor: bookMeta?.author || "",
+                      chapterTitle,
+                      color: selectionNoteColor,
+                      createdAt: Date.now(),
+                    });
+                    setSelection(null);
+                    setSelectionNoteOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--text-ink)] hover:bg-[var(--bg-muted)] text-xs transition-colors cursor-pointer"
+                  title="生成书摘卡片图片"
+                >
+                  <ImageIcon className="w-3 h-3" />
+                  书摘卡
+                </button>
               </div>
 
               {/* AI quick actions */}
@@ -3313,6 +3426,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           setSettingsOpen(false);
           setSettingsVersion((v) => v + 1);
         }}
+      />
+
+      <QuoteCardModal
+        data={quoteCardData}
+        onClose={() => setQuoteCardData(null)}
       />
     </div>
   );

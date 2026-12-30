@@ -104,6 +104,7 @@ export interface Bookmark {
 }
 
 export type HighlightColor = "yellow" | "green" | "blue" | "pink";
+export type NotesExportFormat = "md" | "json" | "csv";
 
 export interface Highlight {
   id: string;
@@ -116,6 +117,13 @@ export interface Highlight {
   created_at: number;
   updated_at: number;
   anchor?: ReadingAnchor | null;
+}
+
+export interface HighlightWithBook extends Highlight {
+  book_title: string;
+  book_author: string;
+  book_cover_path: string | null;
+  book_format: BookFormat;
 }
 
 export type ReaderTheme = "light" | "sepia" | "dark";
