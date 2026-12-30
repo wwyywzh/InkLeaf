@@ -1644,7 +1644,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
               if (e.changedTouches.length !== 1) return;
               const target = e.target as HTMLElement | null;
-              if (target?.closest("a")) return;
+              // Only real links should swallow page-turn gestures. Some EPUBs
+              // (e.g. print-page markers like <a id="page_14" />) parse into
+              // large anchor elements without href wrapping body text.
+              if (target?.closest("a[href]")) return;
 
               const touch = e.changedTouches[0];
               const dx = touch.screenX - touchStartScreenX;
@@ -1693,7 +1696,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             "click",
             (e: MouseEvent) => {
               const target = e.target as HTMLElement | null;
-              const anchor = target?.closest("a") as HTMLAnchorElement | null;
+              const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
               if (anchor) {
                 if (isFootnoteAnchor(anchor)) {
                   e.preventDefault();
