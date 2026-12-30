@@ -468,8 +468,10 @@ export async function resolveOpdsSearchUrl(
   assertHttpUrl(searchHref);
   const encoded = encodeURIComponent(query.trim());
 
-  if (searchHref.includes("{searchTerms}")) {
-    const concrete = searchHref.replace(/\{searchTerms\??\}/g, encoded);
+  const searchTemplatePattern =
+    /\{searchTerms\??\}|%7BsearchTerms(?:%3F|\?)?%7D/gi;
+  if (searchHref.match(searchTemplatePattern)) {
+    const concrete = searchHref.replace(searchTemplatePattern, encoded);
     assertHttpUrl(concrete);
     return concrete;
   }
@@ -499,7 +501,7 @@ export async function resolveOpdsSearchUrl(
   }
 
   const resolved = resolveOpdsUrl(res.url || searchHref, template);
-  const concrete = resolved.replace(/\{searchTerms\??\}/g, encoded);
+  const concrete = resolved.replace(searchTemplatePattern, encoded);
   assertHttpUrl(concrete);
   return concrete;
 }
