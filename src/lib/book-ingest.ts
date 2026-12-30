@@ -11,7 +11,7 @@ import {
 } from "./db";
 import { parseEpubMetadata } from "./epub-parser";
 import { convertMobiToEpub } from "./mobi-to-epub";
-import { parsePdfMetadata } from "./pdf-parser";
+import { parsePdfMetadata, PdfPasswordError } from "./pdf-parser";
 import { Book, BookFormat } from "./types";
 
 export const MAX_BOOK_BYTES = 200 * 1024 * 1024; // 200 MB
@@ -68,19 +68,24 @@ export function detectBookInputFormat(params: {
 
 export class BookIngestError extends Error {
   status: number;
-  constructor(message: string, status = 400) {
+  code?: string;
+  constructor(message: string, status = 400, code?: string) {
     super(message);
     this.name = "BookIngestError";
     this.status = status;
+    this.code = code;
   }
 }
 
 export function classifyIngestError(
   err: unknown,
   fallbackMessage = "上传解析电子书失败"
-): { status: number; message: string } {
+): { status: number; message: string; code?: string } {
+  if (err instanceof PdfPasswordError) {
+    return { status: 422, message: err.message, code: err.code };
+  }
   if (err instanceof BookIngestError) {
-    return { status: err.status, message: err.message };
+    return { status: err.status, message: err.message, code: err.code };
   }
   const raw = err instanceof Error ? err.message : "";
   const isClientErr =
@@ -90,6 +95,7 @@ export function classifyIngestError(
     raw.includes("损坏") ||
     raw.includes("DRM") ||
     raw.includes("加密") ||
+    raw.includes("密码") ||
     raw.includes("为空") ||
     raw.includes("超过上限") ||
     raw.includes("未能从") ||
@@ -109,7 +115,7 @@ export interface IngestBookResult {
 /**
  * Unified ingestion pipeline for local uploads and OPDS imports:
  * - EPUB: stored directly
- * - PDF: validated, metadata extracted, stored directly
+ * - PDF: validated (with optional user password for encrypted PDFs), metadata extracted, stored directly
  * - MOBI / AZW3 / AZW / PRC: converted directly to EPUB (no raw MOBI backup kept)
  */
 export async function ingestBookBuffer(input: {
@@ -119,8 +125,11 @@ export async function ingestBookBuffer(input: {
   fallbackTitle?: string;
   fallbackAuthor?: string;
   shelfIds?: string[];
+  pdfPassword?: string;
 }): Promise<IngestBookResult> {
   const { buffer, filename, contentType } = input;
+  const pdfPassword =
+    typeof input.pdfPassword === "string" ? input.pdfPassword : "";
   if (buffer.length === 0) {
     throw new BookIngestError("上传的文件为空", 400);
   }
@@ -184,6 +193,7 @@ export async function ingestBookBuffer(input: {
     let tags: string[] = [];
     let coverBuffer: Buffer | null = null;
     let coverExt: string | null = null;
+    let storedPdfPassword = "";
 
     if (detected === "mobi") {
       const converted = await convertMobiToEpub(buffer, filename);
@@ -207,7 +217,7 @@ export async function ingestBookBuffer(input: {
       coverBuffer = meta.coverBuffer;
       coverExt = meta.coverExt;
     } else if (detected === "pdf") {
-      const meta = await parsePdfMetadata(buffer, fallbackTitle);
+      const meta = await parsePdfMetadata(buffer, fallbackTitle, pdfPassword);
       finalFormat = "pdf";
       finalExt = ".pdf";
       finalBuffer = buffer;
@@ -218,6 +228,7 @@ export async function ingestBookBuffer(input: {
           : fallbackAuthor || "未知作者";
       description = meta.description;
       language = meta.language;
+      storedPdfPassword = pdfPassword;
     } else {
       const meta = await parseEpubMetadata(buffer, fallbackTitle);
       finalFormat = "epub";
@@ -275,6 +286,7 @@ export async function ingestBookBuffer(input: {
       series_index: seriesIndex,
       tags,
       shelf_ids: input.shelfIds,
+      pdf_password: storedPdfPassword,
     });
 
     if (duplicate) {

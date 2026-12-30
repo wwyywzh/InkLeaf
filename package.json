@@ -11,7 +11,8 @@
     "test:upload": "node scripts/verify-upload.mjs",
     "test:phase4": "node scripts/verify-phase4.mjs",
     "test:phase5": "node scripts/verify-phase5.mjs",
-    "test:phase6": "node scripts/verify-phase6.mjs"
+    "test:phase6": "node scripts/verify-phase6.mjs",
+    "test:phase7": "node scripts/verify-phase7.mjs"
   },
   "dependencies": {
     "@fontsource/bitter": "^6.0.1",

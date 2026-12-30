@@ -17,6 +17,7 @@ import {
   Headphones,
   Image as ImageIcon,
   Keyboard,
+  LayoutGrid,
   List,
   Loader2,
   Maximize,
@@ -24,6 +25,7 @@ import {
   MessageSquarePlus,
   Minimize,
   Moon,
+  ScanText,
   ScrollText,
   Search,
   SlidersHorizontal,
@@ -45,6 +47,7 @@ import {
   FooterProgressMode,
   Highlight,
   HighlightColor,
+  PdfOcrCapabilities,
   ReaderSettings,
   ReaderTheme,
   ReadingAnchor,
@@ -64,6 +67,8 @@ import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AiDrawer, PendingAiAction } from "./AiDrawer";
 import { DisplayComfortControls } from "./DisplayComfortControls";
 import { NavigationDrawer, NavTab, TocEntry } from "./NavigationDrawer";
+import { PdfOcrPanel } from "./PdfOcrPanel";
+import { PdfThumbnailGrid } from "./PdfThumbnailGrid";
 import {
   BrightnessDragHud,
   ReaderDisplayOverlay,
@@ -79,6 +84,16 @@ import {
 
 const NAV_PIN_STORAGE_KEY = "inkleaf_nav_pinned";
 const SCROLL_RENDER_RADIUS = 3;
+const LARGE_PDF_STREAM_BYTES = 25 * 1024 * 1024; // 25 MB: use HTTP Range lazy streaming instead of full RAM/IDB buffer
+const MAX_CANVAS_PIXELS = 8_000_000; // ~32 MB RGBA upper cap per page canvas (prevents iOS/Safari OOM)
+
+function getAdaptiveScrollRadius(
+  numPages: number,
+  profile: "mobile" | "desktop"
+): number {
+  if (profile === "mobile" || numPages > 80) return 2;
+  return SCROLL_RENDER_RADIUS;
+}
 
 const FOOTER_MODE_ORDER: FooterProgressMode[] = [
   "chapter",
@@ -364,6 +379,7 @@ interface PdfPageCanvasProps {
     text: string,
     offsets: { start: number; end: number } | null
   ) => void;
+  onPageTextChars?: (pageNum: number, charCount: number) => void;
 }
 
 function PdfPageCanvas({
@@ -374,11 +390,14 @@ function PdfPageCanvas({
   highlights,
   isVisible,
   onTextSelected,
+  onPageTextChars,
 }: PdfPageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const activeRenderTaskRef = useRef<{ cancel: () => void; promise: Promise<void> } | null>(null);
   const activePageProxyRef = useRef<PDFPageProxy | null>(null);
+  const onPageTextCharsRef = useRef(onPageTextChars);
+  onPageTextCharsRef.current = onPageTextChars;
   const [dimensions, setDimensions] = useState<{ w: number; h: number }>({
     w: Math.max(1, Math.floor(defaultSize.w * scale)),
     h: Math.max(1, Math.floor(defaultSize.h * scale)),
@@ -472,9 +491,14 @@ function PdfPageCanvas({
         const textLayerDiv = textLayerRef.current;
         if (!canvas || !textLayerDiv) return;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.25);
-        canvas.width = Math.floor(cssW * dpr);
-        canvas.height = Math.floor(cssH * dpr);
+        // Cap DPR dynamically by MAX_CANVAS_PIXELS so high zoom / huge pages never OOM Safari/mobile
+        const rawDpr = Math.min(window.devicePixelRatio || 1, 2.25);
+        const maxDprForBudget = Math.sqrt(
+          MAX_CANVAS_PIXELS / Math.max(1, cssW * cssH)
+        );
+        const dpr = Math.max(0.5, Math.min(rawDpr, maxDprForBudget));
+        canvas.width = Math.max(1, Math.floor(cssW * dpr));
+        canvas.height = Math.max(1, Math.floor(cssH * dpr));
         canvas.style.width = `${cssW}px`;
         canvas.style.height = `${cssH}px`;
 
@@ -502,6 +526,16 @@ function PdfPageCanvas({
 
         const textContent = await pageProxy.getTextContent();
         if (cancelled) return;
+
+        // Report compact text character count so scanned/image-only pages can suggest local OCR
+        let compactChars = 0;
+        for (const item of textContent.items as Array<{ str?: string }>) {
+          if (typeof item.str === "string" && item.str) {
+            compactChars += item.str.replace(/\s+/g, "").length;
+            if (compactChars >= 200) break;
+          }
+        }
+        onPageTextCharsRef.current?.(pageNum, compactChars);
 
         const tl = new pdfjsLib.TextLayer({
           textContentSource: textContent,
@@ -541,8 +575,9 @@ function PdfPageCanvas({
     };
   }, [pdfDoc, pageNum, scale, isVisible]);
 
-  // Cleanup PageProxy on unmount
+  // Cleanup PageProxy & GPU canvas backing store on unmount
   useEffect(() => {
+    const canvas = canvasRef.current;
     return () => {
       if (activePageProxyRef.current) {
         try {
@@ -551,6 +586,10 @@ function PdfPageCanvas({
           // ignore
         }
         activePageProxyRef.current = null;
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
       }
     };
   }, []);
@@ -646,6 +685,13 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const [aiOpen, setAiOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
   const [displayPanelOpen, setDisplayPanelOpen] = useState(false);
+  const [ocrPanelOpen, setOcrPanelOpen] = useState(false);
+  const [ocrCapabilities, setOcrCapabilities] = useState<PdfOcrCapabilities | null>(
+    null
+  );
+  const [ocrPages, setOcrPages] = useState<number[]>([]);
+  const [ocrTextsByPage, setOcrTextsByPage] = useState<Record<number, string>>({});
+  const [scannedPages, setScannedPages] = useState<Record<number, boolean>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [dragBrightnessHud, setDragBrightnessHud] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -653,6 +699,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [pageSyncVersion, setPageSyncVersion] = useState(0);
   const [pendingAiAction, setPendingAiAction] = useState<PendingAiAction | null>(null);
+
+  const ocrPageSet = useMemo(() => new Set(ocrPages), [ocrPages]);
 
   const { isFullscreen, fullscreenSupported, toggleFullscreen } = useFullscreen();
   const { wakeLockSupported, wakeLockActive } = useWakeLock(
@@ -705,6 +753,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const brightnessHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSettingsPatchRef = useRef<Partial<ReaderSettings>>({});
+  const hasUnsyncedProgressRef = useRef(false);
   const latestProgressRef = useRef<{
     cfi: string;
     percentage: number;
@@ -849,6 +898,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         totalProgression: Math.round((pct / 100) * 10000) / 10000,
       };
       lastLocalProgressAtRef.current = now;
+      hasUnsyncedProgressRef.current = true;
       latestProgressRef.current = {
         cfi,
         percentage: pct,
@@ -881,6 +931,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
             body: JSON.stringify(latest),
           });
           if (res.ok) {
+            if (latestProgressRef.current === latest) {
+              hasUnsyncedProgressRef.current = false;
+            }
             setSyncState("synced");
             await saveLocalProgress({
               bookId,
@@ -903,11 +956,12 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     [bookId, getSectionTitleForPage]
   );
 
-  // Flush pending progress on pagehide / unmount
+  // Flush unsynced progress on pagehide, network reconnect, AND SPA unmount
   useEffect(() => {
     const flush = () => {
       const latest = latestProgressRef.current;
-      if (!latest) return;
+      if (!latest || !hasUnsyncedProgressRef.current) return;
+      hasUnsyncedProgressRef.current = false;
       try {
         fetch(`/api/books/${bookId}/progress`, {
           method: "PUT",
@@ -919,11 +973,30 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         // ignore
       }
     };
+    const onOnline = () => {
+      const latest = latestProgressRef.current;
+      if (!latest || !hasUnsyncedProgressRef.current) return;
+      fetch(`/api/books/${bookId}/progress`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(latest),
+      })
+        .then((res) => {
+          if (res.ok) {
+            hasUnsyncedProgressRef.current = false;
+            setSyncState("synced");
+          }
+        })
+        .catch(() => {});
+    };
     window.addEventListener("pagehide", flush);
+    window.addEventListener("online", onOnline);
     return () => {
       window.removeEventListener("pagehide", flush);
+      window.removeEventListener("online", onOnline);
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
       if (syncNoticeTimerRef.current) clearTimeout(syncNoticeTimerRef.current);
+      flush();
     };
   }, [bookId]);
 
@@ -958,7 +1031,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       setPageSyncVersion((v) => v + 1);
 
       if (viewMode === "scroll") {
-        setVisibleScrollPages(buildWindowSet(clamped, total));
+        const radius = getAdaptiveScrollRadius(total, deviceProfileRef.current);
+        setVisibleScrollPages(buildWindowSet(clamped, total, radius));
         scrollPageIntoView(clamped, Boolean(opts?.smooth));
       } else if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTo({ top: 0 });
@@ -971,10 +1045,61 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     [viewMode, scheduleProgressSync, scrollPageIntoView]
   );
 
+  // Fetch local Tesseract OCR capabilities & indexed pages (non-blocking)
+  const fetchOcrStatus = useCallback(
+    async (refresh = false) => {
+      try {
+        const res = await fetch(
+          `/api/books/${bookId}/ocr${refresh ? "?refresh=1" : ""}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.capabilities) setOcrCapabilities(data.capabilities);
+        if (Array.isArray(data.ocrPages)) setOcrPages(data.ocrPages);
+      } catch {
+        // ignore offline OCR check
+      }
+    },
+    [bookId]
+  );
+
+  useEffect(() => {
+    void fetchOcrStatus(false);
+  }, [fetchOcrStatus]);
+
+  // Lazily fetch saved OCR text for the currently viewed page when available
+  useEffect(() => {
+    if (!ocrPageSet.has(currentPage)) return;
+    if (ocrTextsByPage[currentPage] !== undefined) return;
+    let cancelled = false;
+    fetch(`/api/books/${bookId}/ocr?page=${currentPage}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.pageOcr) return;
+        setOcrTextsByPage((prev) => ({
+          ...prev,
+          [currentPage]: data.pageOcr.text || "",
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [bookId, currentPage, ocrPageSet, ocrTextsByPage]);
+
+  const handlePageTextChars = useCallback((pageNum: number, charCount: number) => {
+    const looksScanned = charCount < 15;
+    setScannedPages((prev) =>
+      prev[pageNum] === looksScanned ? prev : { ...prev, [pageNum]: looksScanned }
+    );
+  }, []);
+
   // Initial load: book metadata, settings, bookmarks, highlights, and PDF document
   useEffect(() => {
     let cancelled = false;
     let loadedDoc: PDFDocumentProxy | null = null;
+    let activeLoadingTask: { destroy: () => Promise<void> } | null = null;
 
     async function init() {
       setLoading(true);
@@ -1000,6 +1125,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         setBookMeta(metaData.book);
         setBookmarks(metaData.bookmarks || []);
         setHighlights(metaData.highlights || []);
+        const storedPdfPassword =
+          typeof metaData.pdfPassword === "string" ? metaData.pdfPassword : "";
 
         if (settingsRes.ok) {
           const sData = await settingsRes.json();
@@ -1016,32 +1143,116 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           }
         }
 
-        // Load PDF bytes from IndexedDB cache or server
-        let pdfBytes = await getCachedEpub(bookId);
-        if (!pdfBytes) {
-          const fileRes = await fetch(`/api/books/${bookId}/file`);
-          if (!fileRes.ok) {
-            throw new Error(`下载 PDF 文件失败 (${fileRes.status})`);
-          }
-          pdfBytes = await fileRes.arrayBuffer();
-          await cacheEpub(bookId, pdfBytes.slice(0));
-        }
-        if (cancelled) return;
-
         const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
         pdfjsLib.GlobalWorkerOptions.workerSrc = `/api/pdf-assets/pdf.worker.min.mjs?v=${encodeURIComponent(
           pdfjsLib.version || "4.10.38"
         )}`;
 
-        const loadingTask = pdfjsLib.getDocument({
-          data: new Uint8Array(pdfBytes),
-          cMapUrl: "/api/pdf-assets/cmaps/",
-          cMapPacked: true,
-          standardFontDataUrl: "/api/pdf-assets/standard_fonts/",
-          isEvalSupported: false,
-        });
+        const fileSizeBytes = Number(metaData.book?.file_size || 0);
+        const useLazyRangeStreaming = fileSizeBytes > LARGE_PDF_STREAM_BYTES;
 
+        let loadingTask;
+        if (useLazyRangeStreaming) {
+          // Large PDF (> 25 MB): custom PDFDataRangeTransport issues strict HTTP 206 Range requests
+          // on demand without downloading the full file into RAM/IDB (and works even when Next.js strips Content-Length).
+          class HttpPdfRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+            private url: string;
+            private controllers = new Set<AbortController>();
+            private aborted = false;
+
+            constructor(length: number, url: string) {
+              super(length, null, false);
+              this.url = url;
+            }
+
+            requestDataRange(begin: number, end: number) {
+              if (this.aborted) return;
+              const inclusiveEnd = Math.max(
+                begin,
+                Math.min(this.length - 1, end - 1)
+              );
+              const ctrl = new AbortController();
+              this.controllers.add(ctrl);
+              fetch(this.url, {
+                headers: { Range: `bytes=${begin}-${inclusiveEnd}` },
+                credentials: "same-origin",
+                signal: ctrl.signal,
+              })
+                .then(async (res) => {
+                  if (!res.ok) {
+                    throw new Error(`HTTP ${res.status}`);
+                  }
+                  const buf = await res.arrayBuffer();
+                  if (!this.aborted) {
+                    this.onDataRange(begin, new Uint8Array(buf));
+                  }
+                })
+                .catch((err) => {
+                  if ((err as { name?: string })?.name !== "AbortError") {
+                    console.warn("PDF range request failed:", err);
+                  }
+                })
+                .finally(() => {
+                  this.controllers.delete(ctrl);
+                });
+            }
+
+            abort() {
+              this.aborted = true;
+              for (const ctrl of this.controllers) {
+                try {
+                  ctrl.abort();
+                } catch {
+                  // ignore
+                }
+              }
+              this.controllers.clear();
+            }
+          }
+
+          const rangeTransport = new HttpPdfRangeTransport(
+            fileSizeBytes,
+            `/api/books/${bookId}/file`
+          );
+
+          loadingTask = pdfjsLib.getDocument({
+            range: rangeTransport,
+            length: fileSizeBytes,
+            password: storedPdfPassword || undefined,
+            rangeChunkSize: 262144,
+            disableAutoFetch: true,
+            disableStream: true,
+            cMapUrl: "/api/pdf-assets/cmaps/",
+            cMapPacked: true,
+            standardFontDataUrl: "/api/pdf-assets/standard_fonts/",
+            isEvalSupported: false,
+          });
+        } else {
+          // Standard PDF (<= 25 MB): cache in IndexedDB for instant offline re-opening
+          let pdfBytes = await getCachedEpub(bookId);
+          if (!pdfBytes) {
+            const fileRes = await fetch(`/api/books/${bookId}/file`);
+            if (!fileRes.ok) {
+              throw new Error(`下载 PDF 文件失败 (${fileRes.status})`);
+            }
+            pdfBytes = await fileRes.arrayBuffer();
+            await cacheEpub(bookId, pdfBytes.slice(0));
+          }
+          if (cancelled) return;
+
+          loadingTask = pdfjsLib.getDocument({
+            data: new Uint8Array(pdfBytes),
+            password: storedPdfPassword || undefined,
+            cMapUrl: "/api/pdf-assets/cmaps/",
+            cMapPacked: true,
+            standardFontDataUrl: "/api/pdf-assets/standard_fonts/",
+            isEvalSupported: false,
+          });
+        }
+
+        activeLoadingTask = loadingTask;
         loadedDoc = await loadingTask.promise;
+        activeLoadingTask = null;
         if (cancelled) {
           await loadedDoc.destroy().catch(() => {});
           return;
@@ -1145,6 +1356,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         const localProgress = await getLocalProgress(bookId);
         let chosenPage = 1;
         let notice: string | null = null;
+        let localWinsOffline = false;
 
         if (remoteProgress && localProgress) {
           if (remoteProgress.updated_at >= localProgress.updated_at) {
@@ -1168,6 +1380,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 total
               ) ?? 1;
             lastLocalProgressAtRef.current = localProgress.updated_at;
+            localWinsOffline = true;
           }
         } else if (remoteProgress) {
           chosenPage =
@@ -1187,6 +1400,42 @@ export function PdfReader({ bookId }: PdfReaderProps) {
               total
             ) ?? 1;
           lastLocalProgressAtRef.current = localProgress.updated_at;
+          localWinsOffline = true;
+        }
+
+        // Push offline-newer local progress back to server so other devices catch up immediately
+        if (localWinsOffline && localProgress && !cancelled) {
+          const pct = pageToPercentage(chosenPage, total);
+          const pushPayload = {
+            cfi: `pdf:page:${chosenPage}`,
+            percentage: pct,
+            chapter_title: localProgress.chapter_title || `第 ${chosenPage} 页`,
+            spine_index: chosenPage - 1,
+            updated_at: localProgress.updated_at,
+            anchor: localProgress.anchor ?? {
+              version: 1 as const,
+              format: "pdf" as const,
+              cfi: `pdf:page:${chosenPage}`,
+              page: chosenPage,
+              spineIndex: chosenPage - 1,
+              totalProgression: Math.round((pct / 100) * 10000) / 10000,
+            },
+          };
+          fetch(`/api/books/${bookId}/progress`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(pushPayload),
+          })
+            .then((r) => {
+              if (r.ok && !cancelled) {
+                void saveLocalProgress({
+                  bookId,
+                  ...pushPayload,
+                  synced: 1,
+                });
+              }
+            })
+            .catch(() => {});
         }
 
         // Support deep-link jump from Global Notes page (?highlight=<id>)
@@ -1225,7 +1474,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           suppressObserverSyncUntilRef.current = Date.now() + 900;
           setCurrentPage(chosenPage);
           setPageInput(String(chosenPage));
-          setVisibleScrollPages(buildWindowSet(chosenPage, total));
+          const radius = getAdaptiveScrollRadius(total, deviceProfileRef.current);
+          setVisibleScrollPages(buildWindowSet(chosenPage, total, radius));
           if (notice) {
             setSyncNotice(notice);
             if (syncNoticeTimerRef.current) clearTimeout(syncNoticeTimerRef.current);
@@ -1235,7 +1485,14 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "加载 PDF 失败");
+          const errName = (err as { name?: string })?.name || "";
+          const rawMsg = err instanceof Error ? err.message : "";
+          const friendlyMsg =
+            errName === "PasswordException" ||
+            rawMsg.toLowerCase().includes("password")
+              ? "该 PDF 受密码保护或已保存的解锁密码失效，请返回书架重新上传并输入打开密码。"
+              : rawMsg || "加载 PDF 失败";
+          setError(friendlyMsg);
           setLoading(false);
         }
       }
@@ -1247,6 +1504,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       cancelled = true;
       if (loadedDoc) {
         loadedDoc.destroy().catch(() => {});
+      } else if (activeLoadingTask) {
+        activeLoadingTask.destroy().catch(() => {});
       }
     };
   }, [bookId]);
@@ -1256,7 +1515,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   useEffect(() => {
     if (viewMode !== "scroll" || loading || !pdfDoc || numPages <= 0) return;
     const target = currentPageRef.current;
-    setVisibleScrollPages(buildWindowSet(target, numPages));
+    const radius = getAdaptiveScrollRadius(numPages, deviceProfileRef.current);
+    setVisibleScrollPages(buildWindowSet(target, numPages, radius));
     suppressObserverSyncUntilRef.current = Date.now() + 800;
     const rafId = requestAnimationFrame(() => {
       scrollPageIntoView(target, false);
@@ -1307,7 +1567,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         }
 
         if (bestPage) {
-          setVisibleScrollPages(buildWindowSet(bestPage, numPages));
+          const radius = getAdaptiveScrollRadius(numPages, deviceProfileRef.current);
+          setVisibleScrollPages(buildWindowSet(bestPage, numPages, radius));
           if (bestPage !== currentPageRef.current) {
             setCurrentPage(bestPage);
             setPageInput(String(bestPage));
@@ -1708,6 +1969,10 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       }
 
       if (e.key === "Escape") {
+        if (ocrPanelOpen) {
+          setOcrPanelOpen(false);
+          return;
+        }
         if (displayPanelOpen) {
           setDisplayPanelOpen(false);
           return;
@@ -1725,6 +1990,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         settingsOpen ||
         shortcutsOpen ||
         displayPanelOpen ||
+        ocrPanelOpen ||
         Boolean(quoteCardData)
       ) {
         return;
@@ -1780,6 +2046,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     handleToggleBookmark,
     handleZoomIn,
     handleZoomOut,
+    ocrPanelOpen,
     quoteCardData,
     settingsOpen,
     shortcutsOpen,
@@ -1880,6 +2147,20 @@ export function PdfReader({ bookId }: PdfReaderProps) {
             createdAt: hl.created_at,
           })
         }
+        renderThumbnails={(closeIfUnpinned) => (
+          <PdfThumbnailGrid
+            pdfDoc={pdfDoc}
+            numPages={numPages}
+            currentPage={currentPage}
+            basePageSize={basePageSize}
+            outlinePages={outlinePages}
+            ocrPageSet={ocrPageSet}
+            onSelectPage={(page) => {
+              goToPage(page);
+              closeIfUnpinned();
+            }}
+          />
+        )}
       />
 
       {/* Main Reader Column */}
@@ -2013,6 +2294,22 @@ export function PdfReader({ bookId }: PdfReaderProps) {
 
               <button
                 onClick={() => {
+                  if (navOpen && navTab === "thumbs") setNavOpen(false);
+                  else {
+                    setNavTab("thumbs");
+                    setNavOpen(true);
+                  }
+                }}
+                className={`hidden sm:inline-flex p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  navOpen && navTab === "thumbs" ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="页面缩略图侧栏"
+              >
+                <LayoutGrid className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              <button
+                onClick={() => {
                   setNavTab("search");
                   setNavOpen(true);
                 }}
@@ -2022,6 +2319,25 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 title="全文搜索 (/)"
               >
                 <Search className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              <button
+                onClick={() => setOcrPanelOpen((v) => !v)}
+                className={`relative p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  ocrPanelOpen ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="扫描版 PDF OCR 识别 (Tesseract)"
+              >
+                <ScanText className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                {(ocrPageSet.has(currentPage) || scannedPages[currentPage]) && (
+                  <span
+                    className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                      ocrPageSet.has(currentPage)
+                        ? "bg-emerald-500"
+                        : "bg-amber-500"
+                    }`}
+                  />
+                )}
               </button>
 
               <button
@@ -2442,6 +2758,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                   highlights={highlights}
                   isVisible={true}
                   onTextSelected={handleTextSelected}
+                  onPageTextChars={handlePageTextChars}
                 />
               ) : (
                 Array.from({ length: numPages }, (_, i) => i + 1).map((p) => (
@@ -2454,6 +2771,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                       highlights={highlights}
                       isVisible={visibleScrollPages.has(p)}
                       onTextSelected={handleTextSelected}
+                      onPageTextChars={handlePageTextChars}
                     />
                     <span className="text-[11px] opacity-55 tabular-nums">
                       第 {p} / {numPages} 页
@@ -2892,6 +3210,46 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           </div>
         </div>
       )}
+
+      <PdfOcrPanel
+        open={ocrPanelOpen}
+        bookId={bookId}
+        currentPage={currentPage}
+        numPages={numPages}
+        pageLooksScanned={Boolean(scannedPages[currentPage])}
+        capabilities={ocrCapabilities}
+        ocrPages={ocrPages}
+        currentPageOcrText={ocrTextsByPage[currentPage] || ""}
+        onCaptureCurrentPagePng={() => {
+          const canvas = scrollContainerRef.current?.querySelector(
+            `[data-pdf-page="${currentPage}"] canvas`
+          ) as HTMLCanvasElement | null;
+          if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+          try {
+            return canvas.toDataURL("image/png");
+          } catch {
+            return null;
+          }
+        }}
+        onOcrUpdated={(nextPages, pageTexts) => {
+          setOcrPages(nextPages);
+          if (nextPages.length === 0) {
+            setOcrTextsByPage({});
+          } else if (pageTexts && Object.keys(pageTexts).length > 0) {
+            setOcrTextsByPage((prev) => ({ ...prev, ...pageTexts }));
+          }
+        }}
+        onRefreshCapabilities={() => fetchOcrStatus(true)}
+        onSendToAi={(text) => {
+          setPendingAiAction({
+            mode: "explain",
+            selectedText: text,
+            ts: Date.now(),
+          });
+          setAiOpen(true);
+        }}
+        onClose={() => setOcrPanelOpen(false)}
+      />
 
       <ShortcutsModal
         open={shortcutsOpen}

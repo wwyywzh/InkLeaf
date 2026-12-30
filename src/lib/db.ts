@@ -15,6 +15,7 @@ import {
   HighlightColor,
   HighlightWithBook,
   OpdsSource,
+  PdfOcrPageRecord,
   ReaderSettings,
   ReadingAnchor,
   ReadingProgress,
@@ -166,6 +167,16 @@ export function getDb(): Database.Database {
       PRIMARY KEY (book_id, tag_id)
     );
     CREATE INDEX IF NOT EXISTS idx_book_tags_tag ON book_tags(tag_id);
+
+    CREATE TABLE IF NOT EXISTS pdf_ocr_pages (
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      page_num INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      lang TEXT NOT NULL DEFAULT 'chi_sim+eng',
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (book_id, page_num)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pdf_ocr_book ON pdf_ocr_pages(book_id, page_num ASC);
   `);
 
   const ensureColumn = (
@@ -186,6 +197,7 @@ export function getDb(): Database.Database {
   ensureColumn("books", "series", "TEXT NOT NULL DEFAULT ''");
   ensureColumn("books", "series_index", "REAL");
   ensureColumn("books", "reading_status", "TEXT");
+  ensureColumn("books", "pdf_password", "TEXT NOT NULL DEFAULT ''");
   db.exec(
     `CREATE INDEX IF NOT EXISTS idx_books_content_hash ON books(content_hash);`
   );
@@ -262,9 +274,10 @@ export function findBookByHash(hash: string): Book | null {
 
 type RawBookRow = Omit<
   Book,
-  "reading_status" | "reading_status_manual" | "shelf_ids" | "tags"
+  "reading_status" | "reading_status_manual" | "shelf_ids" | "tags" | "is_encrypted"
 > & {
   reading_status?: string | null;
+  pdf_password?: string | null;
 };
 
 const VALID_READING_STATUSES = new Set<ReadingStatus>([
@@ -493,17 +506,20 @@ function enrichBookRows(db: Database.Database, rows: RawBookRow[]): Book[] {
 
   return rows.map((row) => {
     const statusInfo = deriveReadingStatus(row);
+    const { pdf_password, ...safeRow } = row;
     return {
-      ...row,
-      series: row.series ?? "",
+      ...safeRow,
+      is_encrypted: Boolean(pdf_password && pdf_password.length > 0),
+      series: safeRow.series ?? "",
       series_index:
-        typeof row.series_index === "number" && Number.isFinite(row.series_index)
-          ? row.series_index
+        typeof safeRow.series_index === "number" &&
+        Number.isFinite(safeRow.series_index)
+          ? safeRow.series_index
           : null,
       reading_status: statusInfo.reading_status,
       reading_status_manual: statusInfo.reading_status_manual,
-      shelf_ids: shelfMap.get(row.id) ?? [],
-      tags: tagMap.get(row.id) ?? [],
+      shelf_ids: shelfMap.get(safeRow.id) ?? [],
+      tags: tagMap.get(safeRow.id) ?? [],
     };
   });
 }
@@ -566,6 +582,7 @@ function insertBookTx(
     series_index?: number | null;
     tags?: string[];
     shelf_ids?: string[];
+    pdf_password?: string;
   }
 ) {
   const now = Date.now();
@@ -583,9 +600,9 @@ function insertBookTx(
     INSERT INTO books (
       id, title, author, description, language, format, content_hash,
       file_path, cover_path, file_size, created_at, last_opened_at,
-      series, series_index, reading_status
+      series, series_index, reading_status, pdf_password
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)
   `
   ).run(
     book.id,
@@ -600,7 +617,8 @@ function insertBookTx(
     book.file_size,
     now,
     series,
-    seriesIndex
+    seriesIndex,
+    book.pdf_password ?? ""
   );
 
   if (book.tags && book.tags.length > 0) {
@@ -626,6 +644,7 @@ export function insertBook(book: {
   series_index?: number | null;
   tags?: string[];
   shelf_ids?: string[];
+  pdf_password?: string;
 }): Book {
   const db = getDb();
   const runTx = db.transaction(() => {
@@ -654,6 +673,7 @@ export function insertBookOrGetDuplicate(book: {
   series_index?: number | null;
   tags?: string[];
   shelf_ids?: string[];
+  pdf_password?: string;
 }): { book: Book; duplicate: boolean } {
   const db = getDb();
   const runTx = db.transaction(() => {
@@ -664,6 +684,12 @@ export function insertBookOrGetDuplicate(book: {
       if (existingRow) {
         if (book.shelf_ids && book.shelf_ids.length > 0) {
           addBookToShelvesTx(db, existingRow.id, book.shelf_ids);
+        }
+        if (book.pdf_password) {
+          db.prepare(`UPDATE books SET pdf_password = ? WHERE id = ?`).run(
+            book.pdf_password,
+            existingRow.id
+          );
         }
         const existingBook = getBookById(existingRow.id);
         if (existingBook) {
@@ -1943,4 +1969,97 @@ export function deleteOpdsSource(id: string): boolean {
   const res = db.prepare(`DELETE FROM opds_sources WHERE id = ?`).run(id);
   return res.changes > 0;
 }
+
+// ─── PDF Password & OCR Cache ───────────────────────────────────────
+
+export function getBookPdfPassword(bookId: string): string {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT pdf_password FROM books WHERE id = ? LIMIT 1`)
+    .get(bookId) as { pdf_password?: string } | undefined;
+  return row?.pdf_password || "";
+}
+
+export function updateBookPdfPassword(bookId: string, password: string): boolean {
+  const db = getDb();
+  const res = db
+    .prepare(`UPDATE books SET pdf_password = ? WHERE id = ?`)
+    .run(password, bookId);
+  return res.changes > 0;
+}
+
+export function getPdfOcrPage(
+  bookId: string,
+  pageNum: number
+): PdfOcrPageRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT book_id, page_num, text, lang, updated_at FROM pdf_ocr_pages WHERE book_id = ? AND page_num = ? LIMIT 1`
+    )
+    .get(bookId, pageNum) as PdfOcrPageRecord | undefined;
+  return row ?? null;
+}
+
+export function getPdfOcrPagesMap(bookId: string): Map<number, string> {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT page_num, text FROM pdf_ocr_pages WHERE book_id = ? ORDER BY page_num ASC`
+    )
+    .all(bookId) as Array<{ page_num: number; text: string }>;
+  const map = new Map<number, string>();
+  for (const r of rows) {
+    if (r.text && r.text.trim()) {
+      map.set(r.page_num, r.text);
+    }
+  }
+  return map;
+}
+
+export function listPdfOcrPageNums(bookId: string): number[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT page_num FROM pdf_ocr_pages WHERE book_id = ? ORDER BY page_num ASC`
+    )
+    .all(bookId) as Array<{ page_num: number }>;
+  return rows.map((r) => r.page_num);
+}
+
+export function upsertPdfOcrPage(
+  bookId: string,
+  pageNum: number,
+  text: string,
+  lang: string
+): PdfOcrPageRecord {
+  const db = getDb();
+  const now = Date.now();
+  db.prepare(
+    `
+    INSERT INTO pdf_ocr_pages (book_id, page_num, text, lang, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(book_id, page_num) DO UPDATE SET
+      text = excluded.text,
+      lang = excluded.lang,
+      updated_at = excluded.updated_at
+  `
+  ).run(bookId, pageNum, text, lang, now);
+  return { book_id: bookId, page_num: pageNum, text, lang, updated_at: now };
+}
+
+export function deletePdfOcrPages(bookId: string, pageNum?: number): number {
+  const db = getDb();
+  if (typeof pageNum === "number" && Number.isInteger(pageNum) && pageNum >= 1) {
+    const res = db
+      .prepare(`DELETE FROM pdf_ocr_pages WHERE book_id = ? AND page_num = ?`)
+      .run(bookId, pageNum);
+    return res.changes;
+  }
+  const res = db
+    .prepare(`DELETE FROM pdf_ocr_pages WHERE book_id = ?`)
+    .run(bookId);
+  return res.changes;
+}
+
 

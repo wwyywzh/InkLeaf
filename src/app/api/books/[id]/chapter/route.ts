@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
 import { requireAuth } from "@/lib/api-guard";
-import { BOOKS_DIR, getBookById } from "@/lib/db";
+import {
+  BOOKS_DIR,
+  getBookById,
+  getBookPdfPassword,
+  getPdfOcrPagesMap,
+} from "@/lib/db";
 import { extractEpubChapters } from "@/lib/epub-parser";
 import { extractPdfPageRange } from "@/lib/pdf-parser";
 
@@ -105,7 +110,11 @@ export async function GET(
       const { totalPages, pages } = await extractPdfPageRange(
         filePath,
         spineIndex,
-        spineIndex
+        spineIndex,
+        {
+          password: getBookPdfPassword(id),
+          ocrPages: getPdfOcrPagesMap(id),
+        }
       );
       if (totalPages === 0 || pages.length === 0) {
         return NextResponse.json(

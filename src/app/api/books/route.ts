@@ -64,12 +64,16 @@ export async function POST(req: NextRequest) {
       typeof rawShelfId === "string" && rawShelfId.trim()
         ? [rawShelfId.trim()]
         : undefined;
+    const rawPassword = formData.get("password");
+    const pdfPassword =
+      typeof rawPassword === "string" ? rawPassword.slice(0, 256) : undefined;
 
     const result = await ingestBookBuffer({
       buffer,
       filename: originalName,
       contentType: file.type,
       shelfIds,
+      pdfPassword,
     });
 
     return NextResponse.json(
@@ -82,7 +86,10 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     console.error("Failed to upload book:", err);
-    const { status, message } = classifyIngestError(err, "上传解析电子书失败");
-    return NextResponse.json({ error: message }, { status });
+    const { status, message, code } = classifyIngestError(err, "上传解析电子书失败");
+    return NextResponse.json(
+      { error: message, ...(code ? { code } : {}) },
+      { status }
+    );
   }
 }

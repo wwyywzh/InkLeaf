@@ -146,12 +146,16 @@ export async function POST(req: NextRequest) {
       effectiveContentType
     );
 
+    const pdfPassword =
+      typeof body?.password === "string" ? body.password.slice(0, 256) : undefined;
+
     const result = await ingestBookBuffer({
       buffer,
       filename,
       contentType: effectiveContentType,
       fallbackTitle,
       fallbackAuthor,
+      pdfPassword,
     });
 
     return NextResponse.json(
@@ -164,7 +168,10 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     console.error("Failed to import OPDS book:", err);
-    const { status, message } = classifyIngestError(err, "从 OPDS 导入失败");
-    return NextResponse.json({ error: message }, { status });
+    const { status, message, code } = classifyIngestError(err, "从 OPDS 导入失败");
+    return NextResponse.json(
+      { error: message, ...(code ? { code } : {}) },
+      { status }
+    );
   }
 }

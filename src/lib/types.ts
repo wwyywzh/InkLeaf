@@ -76,11 +76,30 @@ export interface Book {
   reading_status_manual?: boolean;
   shelf_ids?: string[];
   tags?: string[];
+  // Phase 7: encrypted PDF indicator (raw password is never exposed on Book)
+  is_encrypted?: boolean;
   // Joined from reading_progress
   cfi?: string | null;
   percentage?: number;
   chapter_title?: string | null;
   progress_updated_at?: number | null;
+}
+
+export interface PdfOcrCapabilities {
+  available: boolean;
+  tesseractInstalled: boolean;
+  pdftoppmInstalled: boolean;
+  languages: string[];
+  recommendedLang: string;
+  installHint: string;
+}
+
+export interface PdfOcrPageRecord {
+  book_id: string;
+  page_num: number;
+  text: string;
+  lang: string;
+  updated_at: number;
 }
 
 export interface ReadingProgress {

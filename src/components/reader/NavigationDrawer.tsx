@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { ReactNode, useState } from "react";
 import Link from "next/link";
 import {
   Bookmark as BookmarkIcon,
@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Highlighter,
   Image as ImageIcon,
+  LayoutGrid,
   List,
   Loader2,
   Pin,
@@ -33,7 +34,7 @@ export interface TocEntry {
   subitems?: TocEntry[];
 }
 
-export type NavTab = "toc" | "bookmarks" | "highlights" | "search";
+export type NavTab = "toc" | "thumbs" | "bookmarks" | "highlights" | "search";
 
 interface NavigationDrawerProps {
   open: boolean;
@@ -57,6 +58,7 @@ interface NavigationDrawerProps {
   onUpdateHighlightNote: (id: string, note: string) => void;
   onUpdateHighlightColor?: (id: string, color: HighlightColor) => void;
   onOpenQuoteCard?: (highlight: Highlight) => void;
+  renderThumbnails?: (closeIfUnpinned: () => void) => ReactNode;
 }
 
 const HIGHLIGHT_DOT: Record<HighlightColor, string> = {
@@ -91,6 +93,7 @@ export function NavigationDrawer({
   onUpdateHighlightNote,
   onUpdateHighlightColor,
   onOpenQuoteCard,
+  renderThumbnails,
 }: NavigationDrawerProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -280,6 +283,9 @@ export function NavigationDrawer({
           {(
             [
               { id: "toc", label: "目录", icon: List },
+              ...(renderThumbnails
+                ? [{ id: "thumbs" as NavTab, label: "缩略", icon: LayoutGrid }]
+                : []),
               {
                 id: "bookmarks",
                 label: "书签",
@@ -360,6 +366,16 @@ export function NavigationDrawer({
             ) : (
               renderTocItems(toc)
             )}
+          </div>
+        )}
+
+        {activeTab === "thumbs" && renderThumbnails && (
+          <div className="p-2.5">
+            {renderThumbnails(() => {
+              if (!pinned || (typeof window !== "undefined" && window.innerWidth < 1024)) {
+                onClose();
+              }
+            })}
           </div>
         )}
 

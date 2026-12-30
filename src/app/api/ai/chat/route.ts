@@ -6,7 +6,9 @@ import {
   BOOKS_DIR,
   getAiSettings,
   getBookById,
+  getBookPdfPassword,
   getCachedAiSummary,
+  getPdfOcrPagesMap,
   insertAiMessage,
   listAiMessages,
   saveCachedAiSummary,
@@ -125,12 +127,17 @@ export async function POST(req: NextRequest) {
   ) {
     try {
       if (isPdf) {
+        const pdfOpts = {
+          password: getBookPdfPassword(book.id),
+          ocrPages: getPdfOcrPagesMap(book.id),
+        };
         if (mode === "recap") {
           const fromIdx = Math.max(0, spineIndex - 14);
           const { pages } = await extractPdfPageRange(
             bookFilePath,
             fromIdx,
-            spineIndex
+            spineIndex,
+            pdfOpts
           );
           const nonEmpty = pages.filter((p) => p.text.trim().length > 20);
           const perPageBudget = Math.max(
@@ -146,7 +153,8 @@ export async function POST(req: NextRequest) {
           const { pages } = await extractPdfPageRange(
             bookFilePath,
             fromIdx,
-            toIdx
+            toIdx,
+            pdfOpts
           );
           const nonEmpty = pages.filter((p) => p.text.trim().length > 0);
           chapterContext = truncateText(

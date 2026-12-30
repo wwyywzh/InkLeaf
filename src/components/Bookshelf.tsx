@@ -45,6 +45,7 @@ import { flushPendingProgress, removeCachedEpub } from "@/lib/offline-db";
 import { AuthGate } from "./AuthGate";
 import { BatchEditModal } from "./BatchEditModal";
 import { BookEditModal } from "./BookEditModal";
+import { PdfPasswordModal } from "./PdfPasswordModal";
 
 const COVER_PALETTES = [
   "from-zinc-800 to-zinc-950",
@@ -171,6 +172,13 @@ export function Bookshelf() {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [uploadNotice, setUploadNotice] = useState("");
+  const [pendingEncryptedUpload, setPendingEncryptedUpload] = useState<{
+    file: File;
+    remainingFiles: File[];
+    shelfId: string | null;
+    error: string;
+    submitting: boolean;
+  } | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -298,7 +306,8 @@ export function Bookshelf() {
     const convertedTitles: string[] = [];
     let uploadedAny = false;
     try {
-      for (const file of supported) {
+      for (let i = 0; i < supported.length; i++) {
+        const file = supported[i];
         const fd = new FormData();
         fd.append("file", file);
         if (activeShelfId) {
@@ -306,6 +315,23 @@ export function Bookshelf() {
         }
         const res = await fetch("/api/books", { method: "POST", body: fd });
         const payload = await res.json().catch(() => ({}));
+        if (
+          res.status === 422 &&
+          (payload.code === "PDF_PASSWORD_REQUIRED" ||
+            payload.code === "PDF_PASSWORD_INCORRECT")
+        ) {
+          setPendingEncryptedUpload({
+            file,
+            remainingFiles: supported.slice(i + 1),
+            shelfId: activeShelfId,
+            error:
+              payload.code === "PDF_PASSWORD_INCORRECT"
+                ? payload.error || "PDF 密码不正确"
+                : "",
+            submitting: false,
+          });
+          return;
+        }
         if (!res.ok) {
           throw new Error(payload.error || `上传 ${file.name} 失败`);
         }
@@ -340,6 +366,58 @@ export function Bookshelf() {
       }
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function handleSubmitPdfPassword(password: string) {
+    const pending = pendingEncryptedUpload;
+    if (!pending) return;
+    setPendingEncryptedUpload({ ...pending, submitting: true, error: "" });
+    try {
+      const fd = new FormData();
+      fd.append("file", pending.file);
+      if (pending.shelfId) {
+        fd.append("shelfId", pending.shelfId);
+      }
+      fd.append("password", password);
+      const res = await fetch("/api/books", { method: "POST", body: fd });
+      const payload = await res.json().catch(() => ({}));
+      if (
+        res.status === 422 &&
+        (payload.code === "PDF_PASSWORD_REQUIRED" ||
+          payload.code === "PDF_PASSWORD_INCORRECT")
+      ) {
+        setPendingEncryptedUpload({
+          ...pending,
+          submitting: false,
+          error: payload.error || "PDF 打开密码不正确，请重试",
+        });
+        return;
+      }
+      if (!res.ok) {
+        setPendingEncryptedUpload(null);
+        setUploadError(payload.error || `上传 ${pending.file.name} 失败`);
+        return;
+      }
+      const nextQueue = pending.remainingFiles;
+      setPendingEncryptedUpload(null);
+      await fetchBooks();
+      if (payload.book?.title) {
+        setUploadNotice(
+          payload.duplicate
+            ? `《${payload.book.title}》已在书架中。`
+            : `已解锁并导入加密 PDF：《${payload.book.title}》`
+        );
+      }
+      if (nextQueue.length > 0) {
+        void handleUploadFiles(nextQueue);
+      }
+    } catch (err) {
+      setPendingEncryptedUpload({
+        ...pending,
+        submitting: false,
+        error: err instanceof Error ? err.message : "网络异常，请重试",
+      });
     }
   }
 
@@ -2081,6 +2159,21 @@ export function Bookshelf() {
           setSelectedIds(new Set());
           setSelectionMode(false);
           setUploadNotice(`已批量更新 ${affectedCount} 本书籍。`);
+        }}
+      />
+
+      <PdfPasswordModal
+        open={Boolean(pendingEncryptedUpload)}
+        filename={pendingEncryptedUpload?.file.name || ""}
+        errorMessage={pendingEncryptedUpload?.error}
+        submitting={pendingEncryptedUpload?.submitting}
+        onSubmit={handleSubmitPdfPassword}
+        onCancel={() => {
+          const nextQueue = pendingEncryptedUpload?.remainingFiles || [];
+          setPendingEncryptedUpload(null);
+          if (nextQueue.length > 0) {
+            void handleUploadFiles(nextQueue);
+          }
         }}
       />
     </div>

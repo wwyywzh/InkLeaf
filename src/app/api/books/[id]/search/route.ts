@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
 import { requireAuth } from "@/lib/api-guard";
-import { BOOKS_DIR, getBookById } from "@/lib/db";
+import {
+  BOOKS_DIR,
+  getBookById,
+  getBookPdfPassword,
+  getPdfOcrPagesMap,
+} from "@/lib/db";
 import { searchEpubText } from "@/lib/epub-parser";
 import { searchPdfText } from "@/lib/pdf-parser";
 
@@ -35,7 +40,10 @@ export async function GET(
     book.format === "pdf" || book.file_path.toLowerCase().endsWith(".pdf");
   try {
     const matches = isPdf
-      ? await searchPdfText(filePath, query)
+      ? await searchPdfText(filePath, query, 60, {
+          password: getBookPdfPassword(id),
+          ocrPages: getPdfOcrPagesMap(id),
+        })
       : await searchEpubText(filePath, query);
     return NextResponse.json({ matches });
   } catch (err) {

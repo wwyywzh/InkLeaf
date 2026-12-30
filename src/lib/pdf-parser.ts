@@ -34,7 +34,30 @@ function assertPdfMagic(buffer: Buffer) {
   }
 }
 
-async function openPdfDocument(buffer: Buffer) {
+export type PdfPasswordErrorCode =
+  | "PDF_PASSWORD_REQUIRED"
+  | "PDF_PASSWORD_INCORRECT";
+
+export class PdfPasswordError extends Error {
+  code: PdfPasswordErrorCode;
+  constructor(code: PdfPasswordErrorCode, message?: string) {
+    super(
+      message ||
+        (code === "PDF_PASSWORD_INCORRECT"
+          ? "PDF 打开密码不正确，请重新输入"
+          : "该 PDF 已加密，请输入打开密码")
+    );
+    this.name = "PdfPasswordError";
+    this.code = code;
+  }
+}
+
+export interface PdfExtractOptions {
+  password?: string;
+  ocrPages?: Map<number, string>;
+}
+
+async function openPdfDocument(buffer: Buffer, password?: string) {
   assertPdfMagic(buffer);
   const pdfjsLib = await loadPdfjs();
   // Copy into a standalone ArrayBuffer so pdf.js worker transfer/detachment
@@ -42,6 +65,7 @@ async function openPdfDocument(buffer: Buffer) {
   const isolatedCopy = Uint8Array.from(buffer);
   const loadingTask = pdfjsLib.getDocument({
     data: isolatedCopy,
+    password: password && password.length > 0 ? password : undefined,
     cMapUrl: CMAP_URL,
     cMapPacked: true,
     standardFontDataUrl: STANDARD_FONT_DATA_URL,
@@ -54,13 +78,21 @@ async function openPdfDocument(buffer: Buffer) {
   try {
     return await loadingTask.promise;
   } catch (err) {
-    const name = (err as { name?: string })?.name || "";
+    const errObj = err as { name?: string; code?: number; message?: string };
+    const name = errObj?.name || "";
     const msg = err instanceof Error ? err.message : String(err);
     if (
       name === "PasswordException" ||
       msg.toLowerCase().includes("password")
     ) {
-      throw new Error("该 PDF 已加密设置密码，暂不支持导入，请先解除密码后再上传");
+      // pdf.js PasswordResponses: NEED_PASSWORD = 1, INCORRECT_PASSWORD = 2
+      const isIncorrect =
+        errObj?.code === 2 ||
+        Boolean(password && password.length > 0) ||
+        msg.toLowerCase().includes("incorrect");
+      throw new PdfPasswordError(
+        isIncorrect ? "PDF_PASSWORD_INCORRECT" : "PDF_PASSWORD_REQUIRED"
+      );
     }
     throw new Error("无效或损坏的 PDF 文件");
   }
@@ -68,9 +100,10 @@ async function openPdfDocument(buffer: Buffer) {
 
 export async function parsePdfMetadata(
   buffer: Buffer,
-  fallbackTitle: string
+  fallbackTitle: string,
+  password?: string
 ): Promise<ParsedPdfMetadata> {
-  const doc = await openPdfDocument(buffer);
+  const doc = await openPdfDocument(buffer, password);
   try {
     const pageCount = doc.numPages;
     const meta = await doc.getMetadata().catch(() => null);
@@ -100,6 +133,19 @@ export async function parsePdfMetadata(
       language: rawLang.slice(0, 32),
       pageCount,
     };
+  } finally {
+    await doc.destroy().catch(() => {});
+  }
+}
+
+export async function getPdfPageCount(
+  filePath: string,
+  password?: string
+): Promise<number> {
+  const buffer = fs.readFileSync(filePath);
+  const doc = await openPdfDocument(buffer, password);
+  try {
+    return doc.numPages;
   } finally {
     await doc.destroy().catch(() => {});
   }
@@ -207,15 +253,33 @@ export function evictPdfCache(filePath: string) {
   pageCache.delete(filePath);
 }
 
+function mergeOcrFallback(
+  pages: EpubChapter[],
+  ocrPages?: Map<number, string>
+): EpubChapter[] {
+  if (!ocrPages || ocrPages.size === 0) return pages;
+  return pages.map((p) => {
+    const pageNum = p.index + 1;
+    const ocrText = ocrPages.get(pageNum);
+    if (!ocrText) return p;
+    const nativeCompactLen = p.text.replace(/\s+/g, "").length;
+    if (nativeCompactLen < 20) {
+      return { ...p, text: ocrText };
+    }
+    return p;
+  });
+}
+
 /**
  * Extracts only a specific 0-based page range from a PDF (used by single-page
  * TTS & AI page-window context to avoid parsing hundreds of pages upfront).
- * Uses full-book cache immediately when already warm.
+ * Uses full-book cache immediately when already warm, and overlays OCR fallback text.
  */
 export async function extractPdfPageRange(
   filePath: string,
   startIndex: number,
-  endIndex: number
+  endIndex: number,
+  options?: PdfExtractOptions
 ): Promise<{ totalPages: number; pages: EpubChapter[] }> {
   const stat = fs.statSync(filePath);
   const cached = pageCache.get(filePath);
@@ -226,14 +290,15 @@ export async function extractPdfPageRange(
     const totalPages = cached.pages.length;
     const from = Math.max(0, Math.min(totalPages - 1, Math.floor(startIndex)));
     const to = Math.max(from, Math.min(totalPages - 1, Math.floor(endIndex)));
+    const slice = totalPages > 0 ? cached.pages.slice(from, to + 1) : [];
     return {
       totalPages,
-      pages: totalPages > 0 ? cached.pages.slice(from, to + 1) : [],
+      pages: mergeOcrFallback(slice, options?.ocrPages),
     };
   }
 
   const buffer = fs.readFileSync(filePath);
-  const doc = await openPdfDocument(buffer);
+  const doc = await openPdfDocument(buffer, options?.password);
   try {
     const totalPages = doc.numPages;
     if (totalPages <= 0) return { totalPages: 0, pages: [] };
@@ -257,7 +322,7 @@ export async function extractPdfPageRange(
         page.cleanup();
       }
     }
-    return { totalPages, pages };
+    return { totalPages, pages: mergeOcrFallback(pages, options?.ocrPages) };
   } finally {
     await doc.destroy().catch(() => {});
   }
@@ -268,23 +333,29 @@ export async function extractPdfPageRange(
  * (index = pageNum - 1, href = "pdf:page:<pageNum>", title = "第 N 页") so
  * TTS, AI context, and full-text search work identically across formats.
  */
-export async function extractPdfPages(filePath: string): Promise<EpubChapter[]> {
+export async function extractPdfPages(
+  filePath: string,
+  options?: PdfExtractOptions
+): Promise<EpubChapter[]> {
   const stat = fs.statSync(filePath);
   const cached = pageCache.get(filePath);
   if (cached && cached.mtimeMs === stat.mtimeMs) {
     // True LRU: refresh entry position on hit
     pageCache.delete(filePath);
     pageCache.set(filePath, cached);
-    return cached.pages;
+    return mergeOcrFallback(cached.pages, options?.ocrPages);
   }
 
   const cacheKey = `${filePath}:${stat.mtimeMs}`;
   const pending = inFlightPages.get(cacheKey);
-  if (pending) return pending;
+  if (pending) {
+    const resolved = await pending;
+    return mergeOcrFallback(resolved, options?.ocrPages);
+  }
 
   const task = (async () => {
     const buffer = fs.readFileSync(filePath);
-    const doc = await openPdfDocument(buffer);
+    const doc = await openPdfDocument(buffer, options?.password);
 
     try {
       const pages: EpubChapter[] = [];
@@ -319,7 +390,8 @@ export async function extractPdfPages(filePath: string): Promise<EpubChapter[]> 
 
   inFlightPages.set(cacheKey, task);
   try {
-    return await task;
+    const rawPages = await task;
+    return mergeOcrFallback(rawPages, options?.ocrPages);
   } finally {
     inFlightPages.delete(cacheKey);
   }
@@ -328,12 +400,13 @@ export async function extractPdfPages(filePath: string): Promise<EpubChapter[]> 
 export async function searchPdfText(
   filePath: string,
   query: string,
-  maxResults = 60
+  maxResults = 60,
+  options?: PdfExtractOptions
 ): Promise<SearchMatch[]> {
   const q = query.trim().toLowerCase();
   if (!q) return [];
 
-  const pages = await extractPdfPages(filePath);
+  const pages = await extractPdfPages(filePath, options);
   const matches: SearchMatch[] = [];
 
   for (const page of pages) {

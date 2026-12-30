@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { OpdsEntry, OpdsFeed, OpdsSourcePublic } from "@/lib/types";
 import { AuthGate } from "./AuthGate";
+import { PdfPasswordModal } from "./PdfPasswordModal";
 
 const OPDS_PRESETS = [
   {
@@ -64,6 +65,12 @@ export function OpdsBrowser() {
     >
   >({});
   const [importError, setImportError] = useState("");
+  const [pendingEncryptedImport, setPendingEncryptedImport] = useState<{
+    entry: OpdsEntry;
+    linkIndex: number;
+    error: string;
+    submitting: boolean;
+  } | null>(null);
 
   // Local OPDS feed URL copy
   const [localFeedUrl, setLocalFeedUrl] = useState("");
@@ -223,11 +230,20 @@ export function OpdsBrowser() {
     });
   }
 
-  async function handleImportEntry(entry: OpdsEntry, linkIndex = 0) {
+  async function handleImportEntry(
+    entry: OpdsEntry,
+    linkIndex = 0,
+    password?: string
+  ) {
     if (!activeSource || entry.epubLinks.length === 0) return;
     const link = entry.epubLinks[linkIndex] || entry.epubLinks[0];
     setImportError("");
     setImportMap((prev) => ({ ...prev, [entry.id]: { loadingLinkIndex: linkIndex } }));
+    if (password !== undefined) {
+      setPendingEncryptedImport((cur) =>
+        cur ? { ...cur, submitting: true, error: "" } : cur
+      );
+    }
 
     try {
       const res = await fetch("/api/opds/import", {
@@ -239,12 +255,35 @@ export function OpdsBrowser() {
           type: link.type,
           title: entry.title,
           author: entry.author,
+          ...(password ? { password } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (
+        res.status === 422 &&
+        (data.code === "PDF_PASSWORD_REQUIRED" ||
+          data.code === "PDF_PASSWORD_INCORRECT")
+      ) {
+        setImportMap((prev) => {
+          const next = { ...prev };
+          delete next[entry.id];
+          return next;
+        });
+        setPendingEncryptedImport({
+          entry,
+          linkIndex,
+          submitting: false,
+          error:
+            data.code === "PDF_PASSWORD_INCORRECT"
+              ? data.error || "PDF 打开密码不正确，请重试"
+              : "",
+        });
+        return;
+      }
       if (!res.ok) {
         throw new Error(data.error || "导入失败");
       }
+      setPendingEncryptedImport(null);
       setImportMap((prev) => ({
         ...prev,
         [entry.id]: {
@@ -254,6 +293,7 @@ export function OpdsBrowser() {
         },
       }));
     } catch (err) {
+      setPendingEncryptedImport(null);
       setImportMap((prev) => {
         const next = { ...prev };
         delete next[entry.id];
@@ -807,6 +847,22 @@ export function OpdsBrowser() {
           </section>
         </div>
       </main>
+
+      <PdfPasswordModal
+        open={Boolean(pendingEncryptedImport)}
+        filename={pendingEncryptedImport?.entry.title || "OPDS PDF"}
+        errorMessage={pendingEncryptedImport?.error}
+        submitting={pendingEncryptedImport?.submitting}
+        onSubmit={(password) => {
+          if (!pendingEncryptedImport) return;
+          void handleImportEntry(
+            pendingEncryptedImport.entry,
+            pendingEncryptedImport.linkIndex,
+            password
+          );
+        }}
+        onCancel={() => setPendingEncryptedImport(null)}
+      />
     </div>
   );
 }

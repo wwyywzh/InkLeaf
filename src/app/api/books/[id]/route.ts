@@ -3,6 +3,7 @@ import { requireAuth } from "@/lib/api-guard";
 import {
   deleteBook,
   getBookById,
+  getBookPdfPassword,
   getProgress,
   listBookmarks,
   listHighlights,
@@ -35,8 +36,18 @@ export async function GET(
   const progress = getProgress(id);
   const bookmarks = listBookmarks(id);
   const highlights = listHighlights(id);
+  const isPdf =
+    freshBook.format === "pdf" ||
+    freshBook.file_path.toLowerCase().endsWith(".pdf");
+  const pdfPassword = isPdf ? getBookPdfPassword(id) : "";
 
-  return NextResponse.json({ book: freshBook, progress, bookmarks, highlights });
+  return NextResponse.json({
+    book: freshBook,
+    progress,
+    bookmarks,
+    highlights,
+    ...(pdfPassword ? { pdfPassword } : {}),
+  });
 }
 
 export async function PATCH(
