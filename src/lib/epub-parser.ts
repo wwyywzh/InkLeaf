@@ -108,6 +108,9 @@ export interface ParsedEpubMeta {
   author: string;
   description: string;
   language: string;
+  series: string;
+  seriesIndex: number | null;
+  tags: string[];
   coverBuffer: Buffer | null;
   coverExt: string | null;
 }
@@ -173,6 +176,71 @@ export async function parseEpubMetadata(
   const description = stripHtmlToText(extractTextValue(metadata.description));
   const language = extractTextValue(metadata.language) || "";
 
+  // Extract tags from dc:subject (splitting comma/semicolon lists cleanly)
+  const rawSubjects = toArray(metadata.subject);
+  const tags: string[] = [];
+  const seenTag = new Set<string>();
+  for (const subj of rawSubjects) {
+    const txt = extractTextValue(subj);
+    if (!txt) continue;
+    for (const part of txt.split(/[,;，；、]/)) {
+      const cleaned = part.replace(/\s+/g, " ").trim().slice(0, 40);
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seenTag.has(key)) continue;
+      seenTag.add(key);
+      tags.push(cleaned);
+      if (tags.length >= 12) break;
+    }
+    if (tags.length >= 12) break;
+  }
+
+  // Extract series & series index from Calibre meta OR EPUB3 belongs-to-collection
+  const metas = toArray(metadata.meta) as Array<Record<string, unknown>>;
+  let series = "";
+  let seriesIndex: number | null = null;
+  let collectionId = "";
+
+  for (const m of metas) {
+    const name = typeof m?.["@_name"] === "string" ? m["@_name"].toLowerCase() : "";
+    const prop = typeof m?.["@_property"] === "string" ? m["@_property"].toLowerCase() : "";
+    if (name === "calibre:series" && typeof m?.["@_content"] === "string") {
+      const cleaned = m["@_content"].trim().slice(0, 200);
+      if (cleaned) {
+        series = cleaned;
+        collectionId = "";
+      }
+    } else if (name === "calibre:series_index" && m?.["@_content"] != null) {
+      const rawIdx = String(m["@_content"]).trim();
+      if (rawIdx) {
+        const parsed = Number(rawIdx);
+        if (Number.isFinite(parsed) && parsed >= 0) seriesIndex = parsed;
+      }
+    } else if (prop === "belongs-to-collection" && !series) {
+      const txt = extractTextValue(m);
+      if (txt) {
+        series = txt.slice(0, 200);
+        if (typeof m?.["@_id"] === "string") collectionId = m["@_id"];
+      }
+    }
+  }
+  if (series && seriesIndex === null) {
+    for (const m of metas) {
+      const prop = typeof m?.["@_property"] === "string" ? m["@_property"].toLowerCase() : "";
+      const refines = typeof m?.["@_refines"] === "string" ? m["@_refines"].replace(/^#/, "") : "";
+      if (prop === "group-position" && (!collectionId || !refines || refines === collectionId)) {
+        const rawIdx = extractTextValue(m).trim();
+        if (rawIdx) {
+          const parsed = Number(rawIdx);
+          if (Number.isFinite(parsed) && parsed >= 0) {
+            seriesIndex = parsed;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   // Locate cover image: EPUB3 properties="cover-image" OR EPUB2 <meta name="cover" content="id">
   let coverItem = manifestItems.find(
     (item) =>
@@ -181,7 +249,6 @@ export async function parseEpubMetadata(
   );
 
   if (!coverItem) {
-    const metas = toArray(metadata.meta);
     const coverMeta = metas.find((m) => m?.["@_name"] === "cover");
     const coverId = coverMeta?.["@_content"];
     if (coverId) {
@@ -219,6 +286,9 @@ export async function parseEpubMetadata(
     author,
     description,
     language,
+    series,
+    seriesIndex,
+    tags,
     coverBuffer,
     coverExt,
   };

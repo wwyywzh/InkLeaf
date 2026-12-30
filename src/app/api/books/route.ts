@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
-import { listBooks } from "@/lib/db";
+import { listBooks, listShelves, listTags } from "@/lib/db";
 import {
   classifyIngestError,
   ingestBookBuffer,
@@ -15,7 +15,9 @@ export async function GET(req: NextRequest) {
   if (denied) return denied;
 
   const books = listBooks();
-  return NextResponse.json({ books });
+  const shelves = listShelves();
+  const tags = listTags();
+  return NextResponse.json({ books, shelves, tags });
 }
 
 export async function POST(req: NextRequest) {
@@ -57,10 +59,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "上传的文件为空" }, { status: 400 });
     }
 
+    const rawShelfId = formData.get("shelfId");
+    const shelfIds =
+      typeof rawShelfId === "string" && rawShelfId.trim()
+        ? [rawShelfId.trim()]
+        : undefined;
+
     const result = await ingestBookBuffer({
       buffer,
       filename: originalName,
       contentType: file.type,
+      shelfIds,
     });
 
     return NextResponse.json(

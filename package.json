@@ -8,7 +8,8 @@
     "start": "next start -H 0.0.0.0",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test:upload": "node scripts/verify-upload.mjs"
+    "test:upload": "node scripts/verify-upload.mjs",
+    "test:phase4": "node scripts/verify-phase4.mjs"
   },
   "dependencies": {
     "@fontsource/bitter": "^6.0.1",

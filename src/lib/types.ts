@@ -1,4 +1,31 @@
 export type BookFormat = "epub" | "pdf" | "mobi";
+export type ReadingStatus = "unread" | "reading" | "finished";
+export type BookSortBy =
+  | "recent"
+  | "created"
+  | "progress"
+  | "author"
+  | "language"
+  | "title"
+  | "series";
+export type SortOrder = "asc" | "desc";
+
+export interface Shelf {
+  id: string;
+  name: string;
+  description: string;
+  sort_order: number;
+  created_at: number;
+  updated_at: number;
+  book_count: number;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  created_at: number;
+  book_count: number;
+}
 
 export interface ReadingAnchorTextQuote {
   exact: string;
@@ -42,6 +69,13 @@ export interface Book {
   file_size: number;
   created_at: number;
   last_opened_at: number | null;
+  // Phase 4: organization metadata
+  series?: string;
+  series_index?: number | null;
+  reading_status?: ReadingStatus;
+  reading_status_manual?: boolean;
+  shelf_ids?: string[];
+  tags?: string[];
   // Joined from reading_progress
   cfi?: string | null;
   percentage?: number;

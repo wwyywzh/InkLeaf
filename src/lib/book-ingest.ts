@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  addBookToShelves,
   BOOKS_DIR,
   COVERS_DIR,
   computeBufferSha256,
@@ -117,6 +118,7 @@ export async function ingestBookBuffer(input: {
   contentType?: string;
   fallbackTitle?: string;
   fallbackAuthor?: string;
+  shelfIds?: string[];
 }): Promise<IngestBookResult> {
   const { buffer, filename, contentType } = input;
   if (buffer.length === 0) {
@@ -134,7 +136,11 @@ export async function ingestBookBuffer(input: {
   const inputHash = computeBufferSha256(buffer);
   const existingByInput = findBookByHash(inputHash);
   if (existingByInput) {
-    return { book: existingByInput, duplicate: true, convertedFrom: null };
+    const refreshed =
+      input.shelfIds && input.shelfIds.length > 0
+        ? addBookToShelves(existingByInput.id, input.shelfIds) ?? existingByInput
+        : existingByInput;
+    return { book: refreshed, duplicate: true, convertedFrom: null };
   }
 
   const rawExt = path.extname(filename).toLowerCase();
@@ -173,6 +179,9 @@ export async function ingestBookBuffer(input: {
     let author = fallbackAuthor || "未知作者";
     let description = "";
     let language = "";
+    let series = "";
+    let seriesIndex: number | null = null;
+    let tags: string[] = [];
     let coverBuffer: Buffer | null = null;
     let coverExt: string | null = null;
 
@@ -192,6 +201,9 @@ export async function ingestBookBuffer(input: {
           : fallbackAuthor || "未知作者";
       description = meta.description;
       language = meta.language;
+      series = meta.series;
+      seriesIndex = meta.seriesIndex;
+      tags = meta.tags;
       coverBuffer = meta.coverBuffer;
       coverExt = meta.coverExt;
     } else if (detected === "pdf") {
@@ -218,6 +230,9 @@ export async function ingestBookBuffer(input: {
           : fallbackAuthor || "未知作者";
       description = meta.description;
       language = meta.language;
+      series = meta.series;
+      seriesIndex = meta.seriesIndex;
+      tags = meta.tags;
       coverBuffer = meta.coverBuffer;
       coverExt = meta.coverExt;
     }
@@ -256,6 +271,10 @@ export async function ingestBookBuffer(input: {
       file_path: storedFilename,
       cover_path: coverFilename,
       file_size: writtenSize,
+      series,
+      series_index: seriesIndex,
+      tags,
+      shelf_ids: input.shelfIds,
     });
 
     if (duplicate) {

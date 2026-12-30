@@ -17,6 +17,9 @@ import {
   ReaderSettings,
   ReadingAnchor,
   ReadingProgress,
+  ReadingStatus,
+  Shelf,
+  Tag,
   TtsSettings,
 } from "./types";
 import { parseAnchorJson, sanitizeAnchor, serializeAnchor } from "./anchors";
@@ -132,6 +135,36 @@ export function getDb(): Database.Database {
       password TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS shelves (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS book_shelves (
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      shelf_id TEXT NOT NULL REFERENCES shelves(id) ON DELETE CASCADE,
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (book_id, shelf_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_book_shelves_shelf ON book_shelves(shelf_id, added_at DESC);
+
+    CREATE TABLE IF NOT EXISTS tags (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS book_tags (
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+      PRIMARY KEY (book_id, tag_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_book_tags_tag ON book_tags(tag_id);
   `);
 
   const ensureColumn = (
@@ -149,8 +182,14 @@ export function getDb(): Database.Database {
 
   ensureColumn("books", "content_hash", "TEXT");
   ensureColumn("books", "format", "TEXT NOT NULL DEFAULT 'epub'");
+  ensureColumn("books", "series", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("books", "series_index", "REAL");
+  ensureColumn("books", "reading_status", "TEXT");
   db.exec(
     `CREATE INDEX IF NOT EXISTS idx_books_content_hash ON books(content_hash);`
+  );
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_books_series ON books(series, series_index);`
   );
   ensureColumn("reading_progress", "anchor_json", "TEXT");
   ensureColumn("bookmarks", "anchor_json", "TEXT");
@@ -220,6 +259,254 @@ export function findBookByHash(hash: string): Book | null {
   return afterBackfill ? getBookById(afterBackfill.id) : null;
 }
 
+type RawBookRow = Omit<
+  Book,
+  "reading_status" | "reading_status_manual" | "shelf_ids" | "tags"
+> & {
+  reading_status?: string | null;
+};
+
+const VALID_READING_STATUSES = new Set<ReadingStatus>([
+  "unread",
+  "reading",
+  "finished",
+]);
+
+function deriveReadingStatus(row: {
+  reading_status?: string | null;
+  percentage?: number;
+  last_opened_at?: number | null;
+  progress_updated_at?: number | null;
+}): { reading_status: ReadingStatus; reading_status_manual: boolean } {
+  if (
+    row.reading_status &&
+    VALID_READING_STATUSES.has(row.reading_status as ReadingStatus)
+  ) {
+    return {
+      reading_status: row.reading_status as ReadingStatus,
+      reading_status_manual: true,
+    };
+  }
+  const pct = Number(row.percentage ?? 0);
+  if (pct >= 98) {
+    return { reading_status: "finished", reading_status_manual: false };
+  }
+  if (pct > 0 || row.last_opened_at != null || row.progress_updated_at != null) {
+    return { reading_status: "reading", reading_status_manual: false };
+  }
+  return { reading_status: "unread", reading_status_manual: false };
+}
+
+export function normalizeTagNames(input: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of input) {
+    if (typeof raw !== "string") continue;
+    const cleaned = raw
+      .replace(/^#+/, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 40);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 30) break;
+  }
+  return out;
+}
+
+function pruneOrphanTags(db: Database.Database) {
+  db.prepare(
+    `DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM book_tags)`
+  ).run();
+}
+
+function ensureTagId(db: Database.Database, name: string): string {
+  const existing = db
+    .prepare(`SELECT id FROM tags WHERE name = ? COLLATE NOCASE LIMIT 1`)
+    .get(name) as { id: string } | undefined;
+  if (existing) return existing.id;
+  const id = crypto.randomUUID();
+  db.prepare(`INSERT INTO tags (id, name, created_at) VALUES (?, ?, ?)`).run(
+    id,
+    name,
+    Date.now()
+  );
+  return id;
+}
+
+function setBookTagsTx(
+  db: Database.Database,
+  bookId: string,
+  tagNames: string[]
+) {
+  const normalized = normalizeTagNames(tagNames);
+  db.prepare(`DELETE FROM book_tags WHERE book_id = ?`).run(bookId);
+  const insertStmt = db.prepare(
+    `INSERT OR IGNORE INTO book_tags (book_id, tag_id) VALUES (?, ?)`
+  );
+  for (const name of normalized) {
+    const tagId = ensureTagId(db, name);
+    insertStmt.run(bookId, tagId);
+  }
+  pruneOrphanTags(db);
+}
+
+function filterValidShelfIds(
+  db: Database.Database,
+  shelfIds: string[]
+): string[] {
+  const unique = Array.from(
+    new Set(shelfIds.filter((s) => typeof s === "string" && s.trim().length > 0))
+  );
+  if (unique.length === 0) return [];
+  const valid: string[] = [];
+  const CHUNK = 400;
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const slice = unique.slice(i, i + CHUNK);
+    const placeholders = slice.map(() => "?").join(",");
+    const rows = db
+      .prepare(`SELECT id FROM shelves WHERE id IN (${placeholders})`)
+      .all(...slice) as Array<{ id: string }>;
+    for (const r of rows) valid.push(r.id);
+  }
+  return valid;
+}
+
+function addBookToShelvesTx(
+  db: Database.Database,
+  bookId: string,
+  shelfIds: string[]
+) {
+  const validIds = filterValidShelfIds(db, shelfIds);
+  if (validIds.length === 0) return;
+  const now = Date.now();
+  const insertStmt = db.prepare(
+    `INSERT OR IGNORE INTO book_shelves (book_id, shelf_id, added_at) VALUES (?, ?, ?)`
+  );
+  for (const sid of validIds) {
+    insertStmt.run(bookId, sid, now);
+  }
+}
+
+export function addBookToShelves(
+  bookId: string,
+  shelfIds: string[]
+): Book | null {
+  const db = getDb();
+  const runTx = db.transaction(() => {
+    const exists = db
+      .prepare(`SELECT id FROM books WHERE id = ? LIMIT 1`)
+      .get(bookId) as { id: string } | undefined;
+    if (!exists) return false;
+    addBookToShelvesTx(db, bookId, shelfIds);
+    return true;
+  });
+  if (!runTx()) return null;
+  return getBookById(bookId);
+}
+
+function setBookShelvesTx(
+  db: Database.Database,
+  bookId: string,
+  shelfIds: string[]
+) {
+  const validIds = filterValidShelfIds(db, shelfIds);
+  db.prepare(`DELETE FROM book_shelves WHERE book_id = ?`).run(bookId);
+  const now = Date.now();
+  const insertStmt = db.prepare(
+    `INSERT OR IGNORE INTO book_shelves (book_id, shelf_id, added_at) VALUES (?, ?, ?)`
+  );
+  for (const sid of validIds) {
+    insertStmt.run(bookId, sid, now);
+  }
+}
+
+function enrichBookRows(db: Database.Database, rows: RawBookRow[]): Book[] {
+  if (rows.length === 0) return [];
+
+  const shelfMap = new Map<string, string[]>();
+  const tagMap = new Map<string, string[]>();
+
+  if (rows.length === 1) {
+    const bid = rows[0].id;
+    const sRows = db
+      .prepare(
+        `SELECT shelf_id FROM book_shelves WHERE book_id = ? ORDER BY added_at ASC`
+      )
+      .all(bid) as Array<{ shelf_id: string }>;
+    shelfMap.set(
+      bid,
+      sRows.map((r) => r.shelf_id)
+    );
+
+    const tRows = db
+      .prepare(
+        `
+        SELECT t.name
+        FROM book_tags bt
+        JOIN tags t ON t.id = bt.tag_id
+        WHERE bt.book_id = ?
+        ORDER BY t.name COLLATE NOCASE ASC
+      `
+      )
+      .all(bid) as Array<{ name: string }>;
+    tagMap.set(
+      bid,
+      tRows.map((r) => r.name)
+    );
+  } else {
+    const allShelves = db
+      .prepare(`SELECT book_id, shelf_id FROM book_shelves ORDER BY added_at ASC`)
+      .all() as Array<{ book_id: string; shelf_id: string }>;
+    for (const r of allShelves) {
+      let arr = shelfMap.get(r.book_id);
+      if (!arr) {
+        arr = [];
+        shelfMap.set(r.book_id, arr);
+      }
+      arr.push(r.shelf_id);
+    }
+
+    const allTags = db
+      .prepare(
+        `
+        SELECT bt.book_id, t.name
+        FROM book_tags bt
+        JOIN tags t ON t.id = bt.tag_id
+        ORDER BY t.name COLLATE NOCASE ASC
+      `
+      )
+      .all() as Array<{ book_id: string; name: string }>;
+    for (const r of allTags) {
+      let arr = tagMap.get(r.book_id);
+      if (!arr) {
+        arr = [];
+        tagMap.set(r.book_id, arr);
+      }
+      arr.push(r.name);
+    }
+  }
+
+  return rows.map((row) => {
+    const statusInfo = deriveReadingStatus(row);
+    return {
+      ...row,
+      series: row.series ?? "",
+      series_index:
+        typeof row.series_index === "number" && Number.isFinite(row.series_index)
+          ? row.series_index
+          : null,
+      reading_status: statusInfo.reading_status,
+      reading_status_manual: statusInfo.reading_status_manual,
+      shelf_ids: shelfMap.get(row.id) ?? [],
+      tags: tagMap.get(row.id) ?? [],
+    };
+  });
+}
+
 export function listBooks(): Book[] {
   const db = getDb();
   const rows = db
@@ -236,8 +523,8 @@ export function listBooks(): Book[] {
       ORDER BY COALESCE(rp.updated_at, b.last_opened_at, b.created_at) DESC
     `
     )
-    .all() as Book[];
-  return rows;
+    .all() as RawBookRow[];
+  return enrichBookRows(db, rows);
 }
 
 export function getBookById(id: string): Book | null {
@@ -256,8 +543,71 @@ export function getBookById(id: string): Book | null {
       WHERE b.id = ?
     `
     )
-    .get(id) as Book | undefined;
-  return row ?? null;
+    .get(id) as RawBookRow | undefined;
+  if (!row) return null;
+  return enrichBookRows(db, [row])[0];
+}
+
+function insertBookTx(
+  db: Database.Database,
+  book: {
+    id: string;
+    title: string;
+    author: string;
+    description: string;
+    language: string;
+    format?: BookFormat;
+    content_hash?: string | null;
+    file_path: string;
+    cover_path: string | null;
+    file_size: number;
+    series?: string;
+    series_index?: number | null;
+    tags?: string[];
+    shelf_ids?: string[];
+  }
+) {
+  const now = Date.now();
+  const series = (book.series ?? "").trim().slice(0, 200);
+  const seriesIndex =
+    series &&
+    typeof book.series_index === "number" &&
+    Number.isFinite(book.series_index) &&
+    book.series_index >= 0
+      ? Math.round(book.series_index * 100) / 100
+      : null;
+
+  db.prepare(
+    `
+    INSERT INTO books (
+      id, title, author, description, language, format, content_hash,
+      file_path, cover_path, file_size, created_at, last_opened_at,
+      series, series_index, reading_status
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
+  `
+  ).run(
+    book.id,
+    book.title,
+    book.author,
+    book.description,
+    book.language,
+    book.format ?? "epub",
+    book.content_hash ?? null,
+    book.file_path,
+    book.cover_path,
+    book.file_size,
+    now,
+    series,
+    seriesIndex
+  );
+
+  if (book.tags && book.tags.length > 0) {
+    setBookTagsTx(db, book.id, book.tags);
+  }
+  if (book.shelf_ids && book.shelf_ids.length > 0) {
+    setBookShelvesTx(db, book.id, book.shelf_ids);
+  }
 }
 
 export function insertBook(book: {
@@ -271,27 +621,16 @@ export function insertBook(book: {
   file_path: string;
   cover_path: string | null;
   file_size: number;
+  series?: string;
+  series_index?: number | null;
+  tags?: string[];
+  shelf_ids?: string[];
 }): Book {
   const db = getDb();
-  const now = Date.now();
-  db.prepare(
-    `
-    INSERT INTO books (id, title, author, description, language, format, content_hash, file_path, cover_path, file_size, created_at, last_opened_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-  `
-  ).run(
-    book.id,
-    book.title,
-    book.author,
-    book.description,
-    book.language,
-    book.format ?? "epub",
-    book.content_hash ?? null,
-    book.file_path,
-    book.cover_path,
-    book.file_size,
-    now
-  );
+  const runTx = db.transaction(() => {
+    insertBookTx(db, book);
+  });
+  runTx();
   return getBookById(book.id)!;
 }
 
@@ -310,6 +649,10 @@ export function insertBookOrGetDuplicate(book: {
   file_path: string;
   cover_path: string | null;
   file_size: number;
+  series?: string;
+  series_index?: number | null;
+  tags?: string[];
+  shelf_ids?: string[];
 }): { book: Book; duplicate: boolean } {
   const db = getDb();
   const runTx = db.transaction(() => {
@@ -318,14 +661,17 @@ export function insertBookOrGetDuplicate(book: {
         .prepare(`SELECT id FROM books WHERE content_hash = ? LIMIT 1`)
         .get(book.content_hash) as { id: string } | undefined;
       if (existingRow) {
+        if (book.shelf_ids && book.shelf_ids.length > 0) {
+          addBookToShelvesTx(db, existingRow.id, book.shelf_ids);
+        }
         const existingBook = getBookById(existingRow.id);
         if (existingBook) {
           return { book: existingBook, duplicate: true };
         }
       }
     }
-    const created = insertBook(book);
-    return { book: created, duplicate: false };
+    insertBookTx(db, book);
+    return { book: getBookById(book.id)!, duplicate: false };
   });
   return runTx.immediate();
 }
@@ -337,32 +683,85 @@ export function updateBookMetadata(
     author?: string;
     description?: string;
     language?: string;
+    series?: string;
+    series_index?: number | null;
+    reading_status?: ReadingStatus | "auto" | null;
+    tags?: string[];
+    shelf_ids?: string[];
   }
 ): Book | null {
   const db = getDb();
-  const existing = getBookById(id);
-  if (!existing) return null;
+  const existingRow = db
+    .prepare(`SELECT * FROM books WHERE id = ?`)
+    .get(id) as RawBookRow | undefined;
+  if (!existingRow) return null;
 
-  const title =
-    patch.title !== undefined && patch.title.trim()
-      ? patch.title.trim().slice(0, 300)
-      : existing.title;
-  const author =
-    patch.author !== undefined
-      ? (patch.author.trim() || "未知作者").slice(0, 200)
-      : existing.author;
-  const description =
-    patch.description !== undefined
-      ? patch.description.trim().slice(0, 4000)
-      : existing.description;
-  const language =
-    patch.language !== undefined
-      ? patch.language.trim().slice(0, 32)
-      : existing.language;
+  const runTx = db.transaction(() => {
+    const title =
+      patch.title !== undefined && patch.title.trim()
+        ? patch.title.trim().slice(0, 300)
+        : existingRow.title;
+    const author =
+      patch.author !== undefined
+        ? (patch.author.trim() || "未知作者").slice(0, 200)
+        : existingRow.author;
+    const description =
+      patch.description !== undefined
+        ? patch.description.trim().slice(0, 4000)
+        : existingRow.description;
+    const language =
+      patch.language !== undefined
+        ? patch.language.trim().slice(0, 32)
+        : existingRow.language;
+    const series =
+      patch.series !== undefined
+        ? patch.series.trim().slice(0, 200)
+        : existingRow.series ?? "";
+    const seriesIndex =
+      patch.series_index !== undefined
+        ? typeof patch.series_index === "number" &&
+          Number.isFinite(patch.series_index)
+          ? Math.round(patch.series_index * 100) / 100
+          : null
+        : existingRow.series_index ?? null;
+    // Clear series_index automatically when series name is cleared
+    const finalSeriesIndex = series ? seriesIndex : null;
 
-  db.prepare(
-    `UPDATE books SET title = ?, author = ?, description = ?, language = ? WHERE id = ?`
-  ).run(title, author, description, language, id);
+    let readingStatusCol: string | null = existingRow.reading_status ?? null;
+    if (patch.reading_status !== undefined) {
+      if (patch.reading_status === null || patch.reading_status === "auto") {
+        readingStatusCol = null;
+      } else if (VALID_READING_STATUSES.has(patch.reading_status)) {
+        readingStatusCol = patch.reading_status;
+      }
+    }
+
+    db.prepare(
+      `
+      UPDATE books
+      SET title = ?, author = ?, description = ?, language = ?,
+          series = ?, series_index = ?, reading_status = ?
+      WHERE id = ?
+    `
+    ).run(
+      title,
+      author,
+      description,
+      language,
+      series,
+      finalSeriesIndex,
+      readingStatusCol,
+      id
+    );
+
+    if (patch.tags !== undefined) {
+      setBookTagsTx(db, id, patch.tags);
+    }
+    if (patch.shelf_ids !== undefined) {
+      setBookShelvesTx(db, id, patch.shelf_ids);
+    }
+  });
+  runTx();
 
   return getBookById(id);
 }
@@ -399,30 +798,409 @@ export function touchBookOpened(id: string) {
   );
 }
 
-export function deleteBook(id: string): boolean {
-  const db = getDb();
-  const book = getBookById(id);
-  if (!book) return false;
-
-  db.prepare(`DELETE FROM books WHERE id = ?`).run(id);
-
-  // Clean up files on disk
+function cleanupBookDiskFiles(file_path: string, cover_path: string | null) {
   try {
-    const epubAbs = path.join(BOOKS_DIR, path.basename(book.file_path));
-    evictPdfCache(epubAbs);
-    if (fs.existsSync(epubAbs)) fs.unlinkSync(epubAbs);
+    const abs = path.join(BOOKS_DIR, path.basename(file_path));
+    evictPdfCache(abs);
+    if (fs.existsSync(abs)) fs.unlinkSync(abs);
   } catch {
     // ignore cleanup failure
   }
-  if (book.cover_path) {
+  if (cover_path) {
     try {
-      const coverAbs = path.join(COVERS_DIR, path.basename(book.cover_path));
+      const coverAbs = path.join(COVERS_DIR, path.basename(cover_path));
       if (fs.existsSync(coverAbs)) fs.unlinkSync(coverAbs);
     } catch {
       // ignore cleanup failure
     }
   }
+}
+
+export function deleteBook(id: string): boolean {
+  const db = getDb();
+  const book = getBookById(id);
+  if (!book) return false;
+
+  const runTx = db.transaction(() => {
+    db.prepare(`DELETE FROM books WHERE id = ?`).run(id);
+    pruneOrphanTags(db);
+  });
+  runTx();
+
+  cleanupBookDiskFiles(book.file_path, book.cover_path);
   return true;
+}
+
+export function batchDeleteBooks(ids: string[]): string[] {
+  const uniqueIds = Array.from(
+    new Set(ids.filter((id) => typeof id === "string" && id.trim().length > 0))
+  );
+  if (uniqueIds.length === 0) return [];
+
+  const db = getDb();
+  const runTx = db.transaction(() => {
+    const placeholders = uniqueIds.map(() => "?").join(",");
+    const targets = db
+      .prepare(
+        `SELECT id, file_path, cover_path FROM books WHERE id IN (${placeholders})`
+      )
+      .all(...uniqueIds) as Array<{
+      id: string;
+      file_path: string;
+      cover_path: string | null;
+    }>;
+    if (targets.length === 0) return [];
+
+    const foundIds = targets.map((t) => t.id);
+    const delPlaceholders = foundIds.map(() => "?").join(",");
+    db.prepare(`DELETE FROM books WHERE id IN (${delPlaceholders})`).run(
+      ...foundIds
+    );
+    pruneOrphanTags(db);
+    return targets;
+  });
+
+  const deletedTargets = runTx();
+  for (const t of deletedTargets) {
+    cleanupBookDiskFiles(t.file_path, t.cover_path);
+  }
+  return deletedTargets.map((t) => t.id);
+}
+
+export interface BatchUpdateBooksPatch {
+  author?: string;
+  language?: string;
+  series?: string;
+  reading_status?: ReadingStatus | "auto" | null;
+  addTags?: string[];
+  removeTags?: string[];
+  setTags?: string[];
+  addShelfIds?: string[];
+  removeShelfIds?: string[];
+  setShelfIds?: string[];
+}
+
+export function batchUpdateBooks(
+  ids: string[],
+  patch: BatchUpdateBooksPatch
+): string[] {
+  const uniqueIds = Array.from(
+    new Set(ids.filter((id) => typeof id === "string" && id.trim().length > 0))
+  );
+  if (uniqueIds.length === 0) return [];
+
+  const db = getDb();
+  const runTx = db.transaction(() => {
+    const placeholders = uniqueIds.map(() => "?").join(",");
+    const existing = db
+      .prepare(`SELECT id FROM books WHERE id IN (${placeholders})`)
+      .all(...uniqueIds) as Array<{ id: string }>;
+    const targetIds = existing.map((r) => r.id);
+    if (targetIds.length === 0) return [];
+
+    const inPlaceholders = targetIds.map(() => "?").join(",");
+    const sets: string[] = [];
+    const vals: unknown[] = [];
+
+    if (patch.author !== undefined) {
+      sets.push("author = ?");
+      vals.push((patch.author.trim() || "未知作者").slice(0, 200));
+    }
+    if (patch.language !== undefined) {
+      sets.push("language = ?");
+      vals.push(patch.language.trim().slice(0, 32));
+    }
+    if (patch.series !== undefined) {
+      const cleanedSeries = patch.series.trim().slice(0, 200);
+      sets.push("series = ?");
+      vals.push(cleanedSeries);
+      if (!cleanedSeries) {
+        sets.push("series_index = NULL");
+      }
+    }
+    if (patch.reading_status !== undefined) {
+      if (patch.reading_status === null || patch.reading_status === "auto") {
+        sets.push("reading_status = NULL");
+      } else if (VALID_READING_STATUSES.has(patch.reading_status)) {
+        sets.push("reading_status = ?");
+        vals.push(patch.reading_status);
+      }
+    }
+
+    if (sets.length > 0) {
+      db.prepare(
+        `UPDATE books SET ${sets.join(", ")} WHERE id IN (${inPlaceholders})`
+      ).run(...vals, ...targetIds);
+    }
+
+    // Tags (hoisted outside per-book loop to avoid O(N) redundant lookups & orphan scans)
+    let needPruneTags = false;
+    if (patch.setTags !== undefined) {
+      db.prepare(`DELETE FROM book_tags WHERE book_id IN (${inPlaceholders})`).run(
+        ...targetIds
+      );
+      const normalized = normalizeTagNames(patch.setTags);
+      const insertStmt = db.prepare(
+        `INSERT OR IGNORE INTO book_tags (book_id, tag_id) VALUES (?, ?)`
+      );
+      for (const name of normalized) {
+        const tagId = ensureTagId(db, name);
+        for (const bid of targetIds) {
+          insertStmt.run(bid, tagId);
+        }
+      }
+      needPruneTags = true;
+    } else {
+      if (patch.addTags && patch.addTags.length > 0) {
+        const normalized = normalizeTagNames(patch.addTags);
+        const insertStmt = db.prepare(
+          `INSERT OR IGNORE INTO book_tags (book_id, tag_id) VALUES (?, ?)`
+        );
+        for (const name of normalized) {
+          const tagId = ensureTagId(db, name);
+          for (const bid of targetIds) {
+            insertStmt.run(bid, tagId);
+          }
+        }
+      }
+      if (patch.removeTags && patch.removeTags.length > 0) {
+        const normalized = normalizeTagNames(patch.removeTags);
+        const findTagStmt = db.prepare(
+          `SELECT id FROM tags WHERE name = ? COLLATE NOCASE LIMIT 1`
+        );
+        const delStmt = db.prepare(
+          `DELETE FROM book_tags WHERE book_id = ? AND tag_id = ?`
+        );
+        for (const name of normalized) {
+          const row = findTagStmt.get(name) as { id: string } | undefined;
+          if (!row) continue;
+          for (const bid of targetIds) {
+            delStmt.run(bid, row.id);
+          }
+          needPruneTags = true;
+        }
+      }
+    }
+    if (needPruneTags) {
+      pruneOrphanTags(db);
+    }
+
+    // Shelves (hoisted validation outside per-book loop)
+    const now = Date.now();
+    if (patch.setShelfIds !== undefined) {
+      const validIds = filterValidShelfIds(db, patch.setShelfIds);
+      db.prepare(
+        `DELETE FROM book_shelves WHERE book_id IN (${inPlaceholders})`
+      ).run(...targetIds);
+      const insertStmt = db.prepare(
+        `INSERT OR IGNORE INTO book_shelves (book_id, shelf_id, added_at) VALUES (?, ?, ?)`
+      );
+      for (const sid of validIds) {
+        for (const bid of targetIds) {
+          insertStmt.run(bid, sid, now);
+        }
+      }
+    } else {
+      if (patch.addShelfIds && patch.addShelfIds.length > 0) {
+        const validIds = filterValidShelfIds(db, patch.addShelfIds);
+        const insertStmt = db.prepare(
+          `INSERT OR IGNORE INTO book_shelves (book_id, shelf_id, added_at) VALUES (?, ?, ?)`
+        );
+        for (const sid of validIds) {
+          for (const bid of targetIds) {
+            insertStmt.run(bid, sid, now);
+          }
+        }
+      }
+      if (patch.removeShelfIds && patch.removeShelfIds.length > 0) {
+        const delStmt = db.prepare(
+          `DELETE FROM book_shelves WHERE book_id = ? AND shelf_id = ?`
+        );
+        for (const sid of patch.removeShelfIds) {
+          for (const bid of targetIds) {
+            delStmt.run(bid, sid);
+          }
+        }
+      }
+    }
+
+    return targetIds;
+  });
+
+  return runTx();
+}
+
+// ─── Shelves & Tags ─────────────────────────────────────────────────
+
+export class ShelfError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "ShelfError";
+    this.status = status;
+  }
+}
+
+export function listShelves(): Shelf[] {
+  const db = getDb();
+  return db
+    .prepare(
+      `
+      SELECT
+        s.*,
+        COUNT(bs.book_id) AS book_count
+      FROM shelves s
+      LEFT JOIN book_shelves bs ON bs.shelf_id = s.id
+      GROUP BY s.id
+      ORDER BY s.sort_order ASC, s.created_at ASC
+    `
+    )
+    .all() as Shelf[];
+}
+
+export function getShelfById(id: string): Shelf | null {
+  const db = getDb();
+  const row = db
+    .prepare(
+      `
+      SELECT
+        s.*,
+        COUNT(bs.book_id) AS book_count
+      FROM shelves s
+      LEFT JOIN book_shelves bs ON bs.shelf_id = s.id
+      WHERE s.id = ?
+      GROUP BY s.id
+    `
+    )
+    .get(id) as Shelf | undefined;
+  return row ?? null;
+}
+
+export function createShelf(input: {
+  name: string;
+  description?: string;
+}): Shelf {
+  const db = getDb();
+  const name = input.name.replace(/\s+/g, " ").trim().slice(0, 60);
+  if (!name) {
+    throw new ShelfError("书架名称不能为空", 400);
+  }
+  const description = (input.description ?? "").trim().slice(0, 300);
+  const runTx = db.transaction(() => {
+    const dup = db
+      .prepare(`SELECT id FROM shelves WHERE name = ? COLLATE NOCASE LIMIT 1`)
+      .get(name) as { id: string } | undefined;
+    if (dup) {
+      throw new ShelfError("已存在同名书架", 409);
+    }
+    const maxOrder = db
+      .prepare(`SELECT COALESCE(MAX(sort_order), -1) AS m FROM shelves`)
+      .get() as { m: number };
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    db.prepare(
+      `
+      INSERT INTO shelves (id, name, description, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `
+    ).run(id, name, description, (maxOrder?.m ?? -1) + 1, now, now);
+    return id;
+  });
+
+  try {
+    const createdId = runTx.immediate();
+    return getShelfById(createdId)!;
+  } catch (err) {
+    if (err instanceof ShelfError) throw err;
+    const code = (err as { code?: string })?.code;
+    if (code === "SQLITE_CONSTRAINT_UNIQUE") {
+      throw new ShelfError("已存在同名书架", 409);
+    }
+    throw err;
+  }
+}
+
+export function updateShelf(
+  id: string,
+  patch: { name?: string; description?: string; sort_order?: number }
+): Shelf | null {
+  const db = getDb();
+  const runTx = db.transaction(() => {
+    const existing = getShelfById(id);
+    if (!existing) return false;
+
+    let name = existing.name;
+    if (patch.name !== undefined) {
+      const cleaned = patch.name.replace(/\s+/g, " ").trim().slice(0, 60);
+      if (!cleaned) {
+        throw new ShelfError("书架名称不能为空", 400);
+      }
+      const dup = db
+        .prepare(
+          `SELECT id FROM shelves WHERE name = ? COLLATE NOCASE AND id != ? LIMIT 1`
+        )
+        .get(cleaned, id) as { id: string } | undefined;
+      if (dup) {
+        throw new ShelfError("已存在同名书架", 409);
+      }
+      name = cleaned;
+    }
+
+    const description =
+      patch.description !== undefined
+        ? patch.description.trim().slice(0, 300)
+        : existing.description;
+    const sortOrder =
+      typeof patch.sort_order === "number" && Number.isFinite(patch.sort_order)
+        ? Math.round(patch.sort_order)
+        : existing.sort_order;
+
+    db.prepare(
+      `UPDATE shelves SET name = ?, description = ?, sort_order = ?, updated_at = ? WHERE id = ?`
+    ).run(name, description, sortOrder, Date.now(), id);
+    return true;
+  });
+
+  try {
+    const found = runTx.immediate();
+    return found ? getShelfById(id) : null;
+  } catch (err) {
+    if (err instanceof ShelfError) throw err;
+    const code = (err as { code?: string })?.code;
+    if (code === "SQLITE_CONSTRAINT_UNIQUE") {
+      throw new ShelfError("已存在同名书架", 409);
+    }
+    throw err;
+  }
+}
+
+export function deleteShelf(id: string): boolean {
+  const db = getDb();
+  const res = db.prepare(`DELETE FROM shelves WHERE id = ?`).run(id);
+  return res.changes > 0;
+}
+
+export function listTags(): Tag[] {
+  const db = getDb();
+  return db
+    .prepare(
+      `
+      SELECT
+        t.*,
+        COUNT(bt.book_id) AS book_count
+      FROM tags t
+      JOIN book_tags bt ON bt.tag_id = t.id
+      GROUP BY t.id
+      ORDER BY book_count DESC, t.name COLLATE NOCASE ASC
+    `
+    )
+    .all() as Tag[];
+}
+
+export function deleteTag(id: string): boolean {
+  const db = getDb();
+  const res = db.prepare(`DELETE FROM tags WHERE id = ?`).run(id);
+  return res.changes > 0;
 }
 
 // ─── Reading Progress ───────────────────────────────────────────────
@@ -458,36 +1236,49 @@ export function upsertProgress(input: {
 }): ReadingProgress {
   const db = getDb();
   const now = input.updated_at ?? Date.now();
+  const pct = Math.max(0, Math.min(100, input.percentage));
   const anchorJson = serializeAnchor(input.anchor);
-  db.prepare(
+  const runTx = db.transaction(() => {
+    db.prepare(
+      `
+      INSERT INTO reading_progress (book_id, cfi, percentage, chapter_title, spine_index, updated_at, anchor_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(book_id) DO UPDATE SET
+        cfi = excluded.cfi,
+        percentage = excluded.percentage,
+        chapter_title = excluded.chapter_title,
+        spine_index = excluded.spine_index,
+        updated_at = excluded.updated_at,
+        anchor_json = CASE
+          WHEN excluded.anchor_json IS NOT NULL THEN excluded.anchor_json
+          WHEN excluded.cfi = reading_progress.cfi THEN reading_progress.anchor_json
+          ELSE NULL
+        END
     `
-    INSERT INTO reading_progress (book_id, cfi, percentage, chapter_title, spine_index, updated_at, anchor_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(book_id) DO UPDATE SET
-      cfi = excluded.cfi,
-      percentage = excluded.percentage,
-      chapter_title = excluded.chapter_title,
-      spine_index = excluded.spine_index,
-      updated_at = excluded.updated_at,
-      anchor_json = CASE
-        WHEN excluded.anchor_json IS NOT NULL THEN excluded.anchor_json
-        WHEN excluded.cfi = reading_progress.cfi THEN reading_progress.anchor_json
-        ELSE NULL
-      END
-  `
-  ).run(
-    input.book_id,
-    input.cfi,
-    Math.max(0, Math.min(100, input.percentage)),
-    input.chapter_title ?? "",
-    input.spine_index ?? 0,
-    now,
-    anchorJson
-  );
-  db.prepare(`UPDATE books SET last_opened_at = ? WHERE id = ?`).run(
-    now,
-    input.book_id
-  );
+    ).run(
+      input.book_id,
+      input.cfi,
+      pct,
+      input.chapter_title ?? "",
+      input.spine_index ?? 0,
+      now,
+      anchorJson
+    );
+    // Clear manual 'unread' once reading past 1%, and clear manual 'reading' once reaching >= 98%
+    db.prepare(
+      `
+      UPDATE books
+      SET last_opened_at = ?,
+          reading_status = CASE
+            WHEN ? >= 1 AND reading_status = 'unread' THEN NULL
+            WHEN ? >= 98 AND reading_status = 'reading' THEN NULL
+            ELSE reading_status
+          END
+      WHERE id = ?
+    `
+    ).run(now, pct, pct, input.book_id);
+  });
+  runTx();
   return getProgress(input.book_id)!;
 }
 
