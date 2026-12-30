@@ -75,7 +75,7 @@ export function DisplayComfortControls({
   const segActive =
     "bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)] font-medium";
   const segIdle =
-    "border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]";
+    "bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]";
 
   function patchGestures(patch: Partial<MobileGestureSettings>) {
     onChange({

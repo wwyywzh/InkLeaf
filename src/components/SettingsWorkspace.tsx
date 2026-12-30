@@ -260,7 +260,7 @@ function FontChoiceGroup({
               <span
                 className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] leading-none ${
                   active
-                    ? "bg-white/20 text-[var(--accent-contrast)]"
+                    ? "border border-current/25 text-[var(--accent-contrast)]"
                     : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
                 }`}
               >
@@ -909,7 +909,7 @@ export function SettingsWorkspace({
   const segActive =
     "bg-[var(--accent)] text-[var(--accent-contrast)] border-[var(--accent)] font-medium";
   const segIdle =
-    "border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]";
+    "bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]";
 
   const activeCjkLabel =
     CJK_BUILTIN_FONTS.find((f) => f.id === (reader.cjkFont || "LXGW WenKai GB Screen"))
@@ -1104,7 +1104,7 @@ export function SettingsWorkspace({
                                     onClick={() =>
                                       setReader((prev) => ({ ...prev, flow: item.id }))
                                     }
-                                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
                                       reader.flow === item.id ? segActive : segIdle
                                     }`}
                                   >
@@ -1134,7 +1134,7 @@ export function SettingsWorkspace({
                                     },
                                   }))
                                 }
-                                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer disabled:opacity-45 bg-[var(--bg-card)] ${
+                                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer disabled:opacity-45 ${
                                   (reader.desktopLayout?.spread ?? reader.spread) ===
                                   "none"
                                     ? segActive
@@ -1157,7 +1157,7 @@ export function SettingsWorkspace({
                                     },
                                   }))
                                 }
-                                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer disabled:opacity-45 bg-[var(--bg-card)] ${
+                                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer disabled:opacity-45 ${
                                   (reader.desktopLayout?.spread ?? reader.spread) ===
                                   "auto"
                                     ? segActive
@@ -1224,7 +1224,7 @@ export function SettingsWorkspace({
                                     footerProgressMode: item.id,
                                   }))
                                 }
-                                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
                                   (reader.footerProgressMode || "chapter") === item.id
                                     ? segActive
                                     : segIdle
@@ -1273,7 +1273,7 @@ export function SettingsWorkspace({
                                     textAlign: "left",
                                   }))
                                 }
-                                className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs border cursor-pointer bg-[var(--bg-card)] ${
+                                className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs border cursor-pointer ${
                                   (reader.textAlign || "left") === "left"
                                     ? segActive
                                     : segIdle
@@ -1291,7 +1291,7 @@ export function SettingsWorkspace({
                                     textAlign: "justify",
                                   }))
                                 }
-                                className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs border cursor-pointer bg-[var(--bg-card)] ${
+                                className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs border cursor-pointer ${
                                   reader.textAlign === "justify"
                                     ? segActive
                                     : segIdle
@@ -1314,7 +1314,7 @@ export function SettingsWorkspace({
                                 onClick={() =>
                                   setReader((prev) => ({ ...prev, textIndent: 0 }))
                                 }
-                                className={`py-1.5 rounded-lg text-xs border cursor-pointer bg-[var(--bg-card)] ${
+                                className={`py-1.5 rounded-lg text-xs border cursor-pointer ${
                                   (reader.textIndent ?? 0) === 0
                                     ? segActive
                                     : segIdle
@@ -1327,7 +1327,7 @@ export function SettingsWorkspace({
                                 onClick={() =>
                                   setReader((prev) => ({ ...prev, textIndent: 2 }))
                                 }
-                                className={`py-1.5 rounded-lg text-xs border cursor-pointer bg-[var(--bg-card)] ${
+                                className={`py-1.5 rounded-lg text-xs border cursor-pointer ${
                                   reader.textIndent === 2 ? segActive : segIdle
                                 }`}
                               >
@@ -1467,7 +1467,7 @@ export function SettingsWorkspace({
                                     marginHorizontal: preset.value,
                                   })
                                 }
-                                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
                                   activeLayout.marginHorizontal === preset.value
                                     ? segActive
                                     : segIdle
@@ -1515,7 +1515,7 @@ export function SettingsWorkspace({
                                     marginVertical: preset.value,
                                   })
                                 }
-                                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
                                   activeLayout.marginVertical === preset.value
                                     ? segActive
                                     : segIdle
@@ -1571,7 +1571,7 @@ export function SettingsWorkspace({
                                         : "",
                                   }))
                                 }
-                                className={`py-1.5 px-2 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                className={`py-1.5 px-2 rounded-lg text-xs border transition-colors cursor-pointer ${
                                   reader.fontFamily === item.id ? segActive : segIdle
                                 }`}
                               >
@@ -1596,7 +1596,7 @@ export function SettingsWorkspace({
                                     fontWeight: w.value,
                                   }))
                                 }
-                                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
                                   (reader.fontWeight || 400) === w.value
                                     ? segActive
                                     : segIdle
@@ -1761,7 +1761,7 @@ export function SettingsWorkspace({
                             return (
                               <div
                                 key={font.file}
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition-colors bg-[var(--bg-card)] ${
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition-colors ${
                                   active ? segActive : segIdle
                                 }`}
                               >
@@ -1867,7 +1867,7 @@ export function SettingsWorkspace({
                               key={item.id}
                               type="button"
                               onClick={() => setTtsProvider(item.id)}
-                              className={`py-2 px-2 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                              className={`py-2 px-2 rounded-lg text-xs border transition-colors cursor-pointer ${
                                 ttsProvider === item.id ? segActive : segIdle
                               }`}
                             >
@@ -2087,7 +2087,7 @@ export function SettingsWorkspace({
                             key={v}
                             type="button"
                             onClick={() => setTtsRate(v)}
-                            className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                            className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
                               Math.abs(ttsRate - v) < 0.01 ? segActive : segIdle
                             }`}
                           >
@@ -2150,7 +2150,7 @@ export function SettingsWorkspace({
                                   <span
                                     className={`px-1 py-0.5 rounded text-[9px] leading-none ${
                                       isSelected
-                                        ? "bg-white/20 text-current"
+                                        ? "border border-current/30 text-current"
                                         : "bg-[var(--accent-soft)] text-[var(--text-ink)]"
                                     }`}
                                   >
