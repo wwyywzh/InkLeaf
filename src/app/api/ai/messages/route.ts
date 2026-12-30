@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
-import { clearAiMessages, listAiMessages } from "@/lib/db";
+import {
+  clearAiMessages,
+  ensureActiveAiSession,
+  getAiUsageStats,
+  listAiMessages,
+  listAiSessions,
+} from "@/lib/db";
 
 export const runtime = "nodejs";
 
@@ -13,8 +19,19 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "缺少 bookId" }, { status: 400 });
   }
 
-  const messages = listAiMessages(bookId);
-  return NextResponse.json({ messages });
+  const requestedSessionId = req.nextUrl.searchParams.get("sessionId");
+  const activeSession = ensureActiveAiSession(bookId, requestedSessionId);
+  const messages = listAiMessages(bookId, 120, activeSession.id);
+  const sessions = listAiSessions(bookId, true);
+  const usage = getAiUsageStats(bookId);
+
+  return NextResponse.json({
+    sessionId: activeSession.id,
+    session: activeSession,
+    messages,
+    sessions,
+    usage,
+  });
 }
 
 export async function DELETE(req: NextRequest) {
@@ -26,6 +43,9 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: "缺少 bookId" }, { status: 400 });
   }
 
-  clearAiMessages(bookId);
-  return NextResponse.json({ ok: true });
+  const sessionId = req.nextUrl.searchParams.get("sessionId") || undefined;
+  clearAiMessages(bookId, sessionId);
+  const sessions = listAiSessions(bookId, true);
+  const usage = getAiUsageStats(bookId);
+  return NextResponse.json({ ok: true, sessions, usage });
 }

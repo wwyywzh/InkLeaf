@@ -3658,6 +3658,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         pendingAction={pendingAiAction}
         onPendingActionConsumed={() => setPendingAiAction(null)}
         onOpenSettings={() => openSettingsAt("ai")}
+        settingsVersion={settingsVersion}
+        onNavigateToCitation={(citation) => {
+          handleNavigate("", citation.anchor);
+          if (typeof window !== "undefined" && window.innerWidth < 1024) {
+            setAiOpen(false);
+          }
+        }}
       />
 
       <SettingsModal

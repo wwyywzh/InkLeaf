@@ -206,11 +206,41 @@ export interface CustomFontInfo {
   url: string;
 }
 
+export type AiMode =
+  | "chat"
+  | "explain"
+  | "translate"
+  | "simplify"
+  | "chapter_summary"
+  | "recap"
+  | "characters"
+  | "quiz"
+  | "glossary";
+
+export interface AiModelProfile {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface AiModelProfilePublic {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+  model: string;
+}
+
 export interface AiSettings {
   baseUrl: string;
   apiKey: string;
   model: string;
   systemPrompt: string;
+  profiles: AiModelProfile[];
+  activeProfileId: string;
 }
 
 export interface AiSettingsPublic {
@@ -219,15 +249,65 @@ export interface AiSettingsPublic {
   apiKeyPreview: string;
   model: string;
   systemPrompt: string;
+  profiles: AiModelProfilePublic[];
+  activeProfileId: string;
+}
+
+export interface AiCitation {
+  ref: string;
+  chapterIndex: number;
+  chapterTitle: string;
+  href: string;
+  page?: number;
+  blockIndex: number;
+  excerpt: string;
+  anchor: ReadingAnchor;
+}
+
+export interface AiSession {
+  id: string;
+  book_id: string;
+  title: string;
+  archived: boolean;
+  created_at: number;
+  updated_at: number;
+  message_count: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface AiUsageModelBreakdown {
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  messages: number;
+}
+
+export interface AiUsageStats {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  message_count: number;
+  by_model: AiUsageModelBreakdown[];
 }
 
 export interface AiMessage {
   id: string;
   book_id: string;
+  session_id?: string;
   role: "user" | "assistant";
   content: string;
   context_text?: string | null;
   chapter_title?: string | null;
+  model?: string;
+  mode?: string;
+  citations?: AiCitation[];
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  estimated_tokens?: boolean;
   created_at: number;
 }
 
@@ -417,4 +497,14 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   model: "gpt-4o-mini",
   systemPrompt:
     "你是一位博学、克制且善于启发思考的电子书伴读助手。请结合书籍上下文，用清晰、自然的中文回答读者的问题。",
+  profiles: [
+    {
+      id: "default",
+      name: "默认模型",
+      baseUrl: "https://api.openai.com/v1",
+      apiKey: "",
+      model: "gpt-4o-mini",
+    },
+  ],
+  activeProfileId: "default",
 };

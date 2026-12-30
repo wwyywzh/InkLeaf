@@ -38,6 +38,15 @@ function toPublicAiSettings(): AiSettingsPublic {
     apiKeyPreview: maskApiKey(ai.apiKey),
     model: ai.model,
     systemPrompt: ai.systemPrompt,
+    profiles: ai.profiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      baseUrl: p.baseUrl,
+      hasApiKey: p.apiKey.length > 0,
+      apiKeyPreview: maskApiKey(p.apiKey),
+      model: p.model,
+    })),
+    activeProfileId: ai.activeProfileId,
   };
 }
 
@@ -234,11 +243,30 @@ export async function PUT(req: NextRequest) {
   }
 
   if (body.ai && typeof body.ai === "object") {
-    const patch: Record<string, string> = {};
+    const patch: Parameters<typeof saveAiSettings>[0] = {};
     if (typeof body.ai.baseUrl === "string") patch.baseUrl = body.ai.baseUrl;
     if (typeof body.ai.model === "string") patch.model = body.ai.model;
     if (typeof body.ai.systemPrompt === "string")
       patch.systemPrompt = body.ai.systemPrompt;
+    if (typeof body.ai.activeProfileId === "string") {
+      patch.activeProfileId = body.ai.activeProfileId;
+    }
+    if (Array.isArray(body.ai.profiles)) {
+      patch.profiles = body.ai.profiles
+        .filter((p: unknown): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
+        .slice(0, 20)
+        .map((p: Record<string, unknown>) => ({
+          id: typeof p.id === "string" ? p.id : undefined,
+          name: typeof p.name === "string" ? p.name : undefined,
+          baseUrl: typeof p.baseUrl === "string" ? p.baseUrl : undefined,
+          model: typeof p.model === "string" ? p.model : undefined,
+          apiKey:
+            typeof p.apiKey === "string" && p.apiKey.trim().length > 0
+              ? p.apiKey
+              : undefined,
+          clearApiKey: p.clearApiKey === true,
+        }));
+    }
     if (typeof body.ai.apiKey === "string" && body.ai.apiKey.trim().length > 0) {
       patch.apiKey = body.ai.apiKey;
     } else if (body.ai.clearApiKey === true) {

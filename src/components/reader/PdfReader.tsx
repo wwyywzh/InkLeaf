@@ -3122,6 +3122,13 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         pendingAction={pendingAiAction}
         onPendingActionConsumed={() => setPendingAiAction(null)}
         onOpenSettings={() => openSettingsAt("ai")}
+        settingsVersion={settingsVersion}
+        onNavigateToCitation={(citation) => {
+          handleNavigate(citation.href, citation.anchor);
+          if (typeof window !== "undefined" && window.innerWidth < 1024) {
+            setAiOpen(false);
+          }
+        }}
       />
 
       <SettingsModal

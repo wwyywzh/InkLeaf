@@ -7,12 +7,15 @@ import {
   AlignJustify,
   AlignLeft,
   ArrowLeft,
+  BarChart3,
   BookOpen,
+  Check,
   CheckCircle2,
   Columns2,
   Headphones,
   KeyRound,
   Loader2,
+  Plus,
   Rss,
   ScrollText,
   SlidersHorizontal,
@@ -25,6 +28,7 @@ import {
 } from "lucide-react";
 import {
   AiSettingsPublic,
+  AiUsageStats,
   CustomFontInfo,
   DEEPGRAM_TTS_VOICES,
   DEFAULT_READER_SETTINGS,
@@ -260,14 +264,33 @@ export function SettingsWorkspace({
   const [fontError, setFontError] = useState("");
   const fontInputRef = useRef<HTMLInputElement>(null);
 
-  // AI settings
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [apiKeyPreview, setApiKeyPreview] = useState("");
-  const [hasApiKey, setHasApiKey] = useState(false);
-  const [clearApiKey, setClearApiKey] = useState(false);
-  const [model, setModel] = useState("");
+  // AI multi-model settings
+  interface DraftAiProfile {
+    id: string;
+    name: string;
+    baseUrl: string;
+    model: string;
+    apiKey: string;
+    hasApiKey: boolean;
+    apiKeyPreview: string;
+    clearApiKey: boolean;
+  }
+  const [aiProfiles, setAiProfiles] = useState<DraftAiProfile[]>([
+    {
+      id: "default",
+      name: "默认模型",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      apiKey: "",
+      hasApiKey: false,
+      apiKeyPreview: "",
+      clearApiKey: false,
+    },
+  ]);
+  const [activeAiProfileId, setActiveAiProfileId] = useState("default");
+  const [editingAiProfileId, setEditingAiProfileId] = useState("default");
   const [systemPrompt, setSystemPrompt] = useState("");
+  const [globalAiUsage, setGlobalAiUsage] = useState<AiUsageStats | null>(null);
 
   // TTS settings
   const [ttsProvider, setTtsProvider] = useState<TtsProvider>(
@@ -318,12 +341,44 @@ export function SettingsWorkspace({
     }
   }, []);
 
+  function hydrateAiProfilesFromPublic(ai: AiSettingsPublic) {
+    const mapped: DraftAiProfile[] =
+      Array.isArray(ai.profiles) && ai.profiles.length > 0
+        ? ai.profiles.map((p) => ({
+            id: p.id,
+            name: p.name,
+            baseUrl: p.baseUrl,
+            model: p.model,
+            apiKey: "",
+            hasApiKey: p.hasApiKey,
+            apiKeyPreview: p.apiKeyPreview,
+            clearApiKey: false,
+          }))
+        : [
+            {
+              id: "default",
+              name: ai.model || "默认模型",
+              baseUrl: ai.baseUrl,
+              model: ai.model,
+              apiKey: "",
+              hasApiKey: ai.hasApiKey,
+              apiKeyPreview: ai.apiKeyPreview,
+              clearApiKey: false,
+            },
+          ];
+    setAiProfiles(mapped);
+    const activeId = ai.activeProfileId || mapped[0].id;
+    setActiveAiProfileId(activeId);
+    setEditingAiProfileId((prev) =>
+      mapped.some((p) => p.id === prev) ? prev : activeId
+    );
+    setSystemPrompt(ai.systemPrompt);
+  }
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setStatusMsg(null);
-    setApiKey("");
-    setClearApiKey(false);
     setTtsOpenaiApiKey("");
     setClearTtsApiKey(false);
     setDeepgramApiKey("");
@@ -336,9 +391,12 @@ export function SettingsWorkspace({
       fetch("/api/fonts", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : { fonts: [] }))
         .catch(() => ({ fonts: [] })),
+      fetch("/api/ai/sessions", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : { usage: null }))
+        .catch(() => ({ usage: null })),
     ])
       .then(
-        ([data, fontsData]: [
+        ([data, fontsData, aiUsageData]: [
           {
             reader?: ReaderSettings;
             ai?: AiSettingsPublic;
@@ -347,6 +405,7 @@ export function SettingsWorkspace({
             envPasswordLocked?: boolean;
           },
           { fonts?: CustomFontInfo[] },
+          { usage?: AiUsageStats | null },
         ]) => {
           if (cancelled) return;
           if (data.reader) {
@@ -369,11 +428,10 @@ export function SettingsWorkspace({
           }
           setCustomFonts(fontsData.fonts || []);
           if (data.ai) {
-            setBaseUrl(data.ai.baseUrl);
-            setHasApiKey(data.ai.hasApiKey);
-            setApiKeyPreview(data.ai.apiKeyPreview);
-            setModel(data.ai.model);
-            setSystemPrompt(data.ai.systemPrompt);
+            hydrateAiProfilesFromPublic(data.ai);
+          }
+          if (aiUsageData?.usage) {
+            setGlobalAiUsage(aiUsageData.usage);
           }
           if (data.tts) {
             setTtsProvider(data.tts.provider);
@@ -580,14 +638,19 @@ export function SettingsWorkspace({
           desktopLayout: reader.desktopLayout,
         },
         ai: {
-          baseUrl,
-          model,
           systemPrompt,
-          ...(clearApiKey
-            ? { clearApiKey: true }
-            : apiKey.trim()
-            ? { apiKey: apiKey.trim() }
-            : {}),
+          activeProfileId: activeAiProfileId,
+          profiles: aiProfiles.map((p) => ({
+            id: p.id,
+            name: p.name.trim() || p.model.trim() || "自定义模型",
+            baseUrl: p.baseUrl.trim(),
+            model: p.model.trim(),
+            ...(p.clearApiKey
+              ? { clearApiKey: true }
+              : p.apiKey.trim()
+              ? { apiKey: p.apiKey.trim() }
+              : {}),
+          })),
         },
         tts: {
           provider: ttsProvider,
@@ -632,8 +695,7 @@ export function SettingsWorkspace({
         setReader({ ...DEFAULT_READER_SETTINGS, ...data.reader });
       }
       if (data.ai) {
-        setHasApiKey(data.ai.hasApiKey);
-        setApiKeyPreview(data.ai.apiKeyPreview);
+        hydrateAiProfilesFromPublic(data.ai);
       }
       if (data.tts) {
         setHasTtsApiKey(data.tts.hasOpenaiApiKey);
@@ -642,8 +704,6 @@ export function SettingsWorkspace({
         setDeepgramApiKeyPreview(data.tts.deepgramApiKeyPreview);
       }
       setHasPassword(Boolean(data.hasPassword));
-      setApiKey("");
-      setClearApiKey(false);
       setTtsOpenaiApiKey("");
       setClearTtsApiKey(false);
       setDeepgramApiKey("");
@@ -659,7 +719,55 @@ export function SettingsWorkspace({
     }
   }
 
+  const editingAiProfile =
+    aiProfiles.find((p) => p.id === editingAiProfileId) || aiProfiles[0];
+
+  function updateEditingAiProfile(
+    patch: Partial<{
+      name: string;
+      baseUrl: string;
+      model: string;
+      apiKey: string;
+      clearApiKey: boolean;
+    }>
+  ) {
+    if (!editingAiProfile) return;
+    setAiProfiles((prev) =>
+      prev.map((p) => (p.id === editingAiProfile.id ? { ...p, ...patch } : p))
+    );
+  }
+
+  function handleAddAiProfile() {
+    if (aiProfiles.length >= 20) return;
+    const newId = `profile-${Date.now().toString(36)}`;
+    const nextProfile = {
+      id: newId,
+      name: `模型配置 ${aiProfiles.length + 1}`,
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+      apiKey: "",
+      hasApiKey: false,
+      apiKeyPreview: "",
+      clearApiKey: false,
+    };
+    setAiProfiles((prev) => [...prev, nextProfile]);
+    setEditingAiProfileId(newId);
+  }
+
+  function handleDeleteAiProfile(id: string) {
+    if (aiProfiles.length <= 1) return;
+    const remaining = aiProfiles.filter((p) => p.id !== id);
+    setAiProfiles(remaining);
+    if (editingAiProfileId === id) {
+      setEditingAiProfileId(remaining[0].id);
+    }
+    if (activeAiProfileId === id) {
+      setActiveAiProfileId(remaining[0].id);
+    }
+  }
+
   async function handleTestAi() {
+    if (!editingAiProfile) return;
     setTesting(true);
     setStatusMsg(null);
     try {
@@ -667,16 +775,22 @@ export function SettingsWorkspace({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          baseUrl,
-          model,
-          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+          profileId: editingAiProfile.id,
+          baseUrl: editingAiProfile.baseUrl,
+          model: editingAiProfile.model,
+          clearApiKey: editingAiProfile.clearApiKey,
+          ...(editingAiProfile.apiKey.trim()
+            ? { apiKey: editingAiProfile.apiKey.trim() }
+            : {}),
         }),
       });
       const data = await res.json();
       if (data.ok) {
         setStatusMsg({
           type: "ok",
-          text: `AI 接口连接成功（回复：${String(data.reply).slice(0, 40)}）`,
+          text: `「${editingAiProfile.name}」连接成功（回复：${String(
+            data.reply
+          ).slice(0, 40)}）`,
         });
       } else {
         setStatusMsg({ type: "err", text: data.error || "连接测试失败" });
@@ -1768,90 +1882,236 @@ export function SettingsWorkspace({
                 )}
 
                 {/* ─── Section 4: AI Assistant ─── */}
-                {section === "ai" && (
-                  <div className="max-w-2xl space-y-4">
-                    <div className="space-y-1.5">
-                      <div className="text-xs font-medium text-[var(--text-muted)]">
-                        常用服务商预设
+                {section === "ai" && editingAiProfile && (
+                  <div className="max-w-2xl space-y-5">
+                    {/* Multi-model Profile Bar */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold">
+                            多模型配置（阅读时可一键切换）
+                          </h3>
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            可同时保存 OpenAI、DeepSeek、OpenRouter、本地 Ollama 等多个配置。
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAddAiProfile}
+                          disabled={aiProfiles.length >= 20}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-xs font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          新增模型
+                        </button>
                       </div>
+
                       <div className="flex flex-wrap gap-1.5">
-                        {AI_PRESETS.map((p) => (
-                          <button
-                            key={p.label}
-                            type="button"
-                            onClick={() => {
-                              setBaseUrl(p.baseUrl);
-                              setModel(p.model);
-                            }}
-                            className="px-2.5 py-1 rounded-lg text-xs border border-[var(--border-subtle)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                          >
-                            {p.label}
-                          </button>
-                        ))}
+                        {aiProfiles.map((profile) => {
+                          const isSelected = profile.id === editingAiProfile.id;
+                          const isDefault = profile.id === activeAiProfileId;
+                          return (
+                            <button
+                              key={profile.id}
+                              type="button"
+                              onClick={() => setEditingAiProfileId(profile.id)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
+                                isSelected
+                                  ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-paper)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)]"
+                              }`}
+                            >
+                              <span className="truncate max-w-[140px]">
+                                {profile.name || profile.model || "未命名"}
+                              </span>
+                              {isDefault && (
+                                <span
+                                  className={`px-1 py-0.5 rounded text-[9px] leading-none ${
+                                    isSelected
+                                      ? "bg-white/20 text-current"
+                                      : "bg-[var(--accent-soft)] text-[var(--text-ink)]"
+                                  }`}
+                                >
+                                  默认
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                        Base URL
-                      </label>
-                      <input
-                        type="url"
-                        value={baseUrl}
-                        onChange={(e) => setBaseUrl(e.target.value)}
-                        placeholder="https://api.openai.com/v1"
-                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                      />
-                    </div>
+                    {/* Selected Profile Editor Card */}
+                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+                        <div className="text-xs font-semibold">
+                          编辑配置：{editingAiProfile.name || "未命名"}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {editingAiProfile.id !== activeAiProfileId ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActiveAiProfileId(editingAiProfile.id)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-[11px] font-medium cursor-pointer"
+                            >
+                              <Check className="w-3 h-3" />
+                              设为默认模型
+                            </button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[11px] font-medium">
+                              <Check className="w-3 h-3" />
+                              当前默认
+                            </span>
+                          )}
+                          {aiProfiles.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDeleteAiProfile(editingAiProfile.id)
+                              }
+                              className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
+                              title="删除此模型配置"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                          快捷填充服务商预设
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {AI_PRESETS.map((p) => (
+                            <button
+                              key={p.label}
+                              type="button"
+                              onClick={() => {
+                                updateEditingAiProfile({
+                                  baseUrl: p.baseUrl,
+                                  model: p.model,
+                                  name:
+                                    editingAiProfile.name.startsWith("模型配置") ||
+                                    editingAiProfile.name === "默认模型"
+                                      ? p.label.split(" ")[0]
+                                      : editingAiProfile.name,
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded-lg text-xs border border-[var(--border-subtle)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                            配置名称（用于阅读器快速切换）
+                          </label>
+                          <input
+                            type="text"
+                            value={editingAiProfile.name}
+                            onChange={(e) =>
+                              updateEditingAiProfile({ name: e.target.value })
+                            }
+                            placeholder="例如 DeepSeek / GPT-4o / 本地 Ollama"
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                            模型名称 (Model)
+                          </label>
+                          <input
+                            type="text"
+                            value={editingAiProfile.model}
+                            onChange={(e) =>
+                              updateEditingAiProfile({ model: e.target.value })
+                            }
+                            placeholder="gpt-4o-mini / deepseek-chat"
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                          />
+                        </div>
+                      </div>
+
                       <div>
                         <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                          API Key {hasApiKey && `（已保存: ${apiKeyPreview}）`}
+                          Base URL
+                        </label>
+                        <input
+                          type="url"
+                          value={editingAiProfile.baseUrl}
+                          onChange={(e) =>
+                            updateEditingAiProfile({ baseUrl: e.target.value })
+                          }
+                          placeholder="https://api.openai.com/v1"
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                          API Key{" "}
+                          {editingAiProfile.hasApiKey &&
+                            `（已保存: ${editingAiProfile.apiKeyPreview}）`}
                         </label>
                         <input
                           type="password"
-                          value={apiKey}
-                          onChange={(e) => {
-                            setApiKey(e.target.value);
-                            setClearApiKey(false);
-                          }}
+                          value={editingAiProfile.apiKey}
+                          onChange={(e) =>
+                            updateEditingAiProfile({
+                              apiKey: e.target.value,
+                              clearApiKey: false,
+                            })
+                          }
                           placeholder={
-                            hasApiKey
+                            editingAiProfile.hasApiKey
                               ? "留空保持原 Key 不变"
                               : "本地 Ollama 可留空"
                           }
-                          className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                         />
-                        {hasApiKey && (
+                        {editingAiProfile.hasApiKey && (
                           <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
                             <input
                               type="checkbox"
-                              checked={clearApiKey}
-                              onChange={(e) => setClearApiKey(e.target.checked)}
+                              checked={editingAiProfile.clearApiKey}
+                              onChange={(e) =>
+                                updateEditingAiProfile({
+                                  clearApiKey: e.target.checked,
+                                })
+                              }
                               className="rounded accent-[var(--accent)]"
                             />
-                            清除已保存的 API Key
+                            清除此配置已保存的 API Key
                           </label>
                         )}
                       </div>
-                      <div>
-                        <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                          模型名称 (Model)
-                        </label>
-                        <input
-                          type="text"
-                          value={model}
-                          onChange={(e) => setModel(e.target.value)}
-                          placeholder="gpt-4o-mini / deepseek-chat"
-                          className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                        />
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleTestAi}
+                          disabled={testing}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] text-xs font-medium hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                        >
+                          {testing && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          )}
+                          测试当前配置连接
+                        </button>
                       </div>
                     </div>
 
+                    {/* System Prompt */}
                     <div>
                       <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                        伴读人设提示词 (System Prompt)
+                        伴读人设提示词 (System Prompt · 全部模型共享)
                       </label>
                       <textarea
                         rows={3}
@@ -1861,15 +2121,60 @@ export function SettingsWorkspace({
                       />
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleTestAi}
-                      disabled={testing}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] text-xs font-medium hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                    >
-                      {testing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                      测试 AI 连接
-                    </button>
+                    {/* Global Token Usage Stats */}
+                    {globalAiUsage && globalAiUsage.message_count > 0 && (
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 p-4 space-y-2.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold">
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          <span>全库 AI Token 用量统计</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              总计 Tokens
+                            </div>
+                            <div className="text-sm font-semibold tabular-nums mt-0.5">
+                              {globalAiUsage.total_tokens.toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              输入 / 输出
+                            </div>
+                            <div className="text-xs font-medium tabular-nums mt-1">
+                              {globalAiUsage.prompt_tokens.toLocaleString()} /{" "}
+                              {globalAiUsage.completion_tokens.toLocaleString()}
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              AI 回复数
+                            </div>
+                            <div className="text-sm font-semibold tabular-nums mt-0.5">
+                              {globalAiUsage.message_count}
+                            </div>
+                          </div>
+                        </div>
+                        {globalAiUsage.by_model.length > 0 && (
+                          <div className="space-y-1 pt-1">
+                            {globalAiUsage.by_model.slice(0, 6).map((row) => (
+                              <div
+                                key={row.model}
+                                className="flex items-center justify-between text-[11px] text-[var(--text-soft)] px-1"
+                              >
+                                <span className="font-mono truncate max-w-[60%]">
+                                  {row.model}
+                                </span>
+                                <span className="tabular-nums text-[var(--text-muted)]">
+                                  {row.total_tokens.toLocaleString()} tokens ·{" "}
+                                  {row.messages} 次
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 

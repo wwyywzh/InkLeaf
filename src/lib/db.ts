@@ -3,8 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
+  AiCitation,
   AiMessage,
+  AiModelProfile,
+  AiSession,
   AiSettings,
+  AiUsageModelBreakdown,
+  AiUsageStats,
   Book,
   BookFormat,
   Bookmark,
@@ -177,6 +182,16 @@ export function getDb(): Database.Database {
       PRIMARY KEY (book_id, page_num)
     );
     CREATE INDEX IF NOT EXISTS idx_pdf_ocr_book ON pdf_ocr_pages(book_id, page_num ASC);
+
+    CREATE TABLE IF NOT EXISTS ai_sessions (
+      id TEXT PRIMARY KEY,
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      title TEXT NOT NULL DEFAULT '新对话',
+      archived INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_sessions_book ON ai_sessions(book_id, archived ASC, updated_at DESC);
   `);
 
   const ensureColumn = (
@@ -207,6 +222,17 @@ export function getDb(): Database.Database {
   ensureColumn("reading_progress", "anchor_json", "TEXT");
   ensureColumn("bookmarks", "anchor_json", "TEXT");
   ensureColumn("highlights", "anchor_json", "TEXT");
+  ensureColumn("ai_messages", "session_id", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("ai_messages", "model", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("ai_messages", "mode", "TEXT NOT NULL DEFAULT 'chat'");
+  ensureColumn("ai_messages", "citations_json", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("ai_messages", "prompt_tokens", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("ai_messages", "completion_tokens", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("ai_messages", "total_tokens", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("ai_messages", "estimated_tokens", "INTEGER NOT NULL DEFAULT 0");
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_ai_messages_session ON ai_messages(book_id, session_id, created_at ASC);`
+  );
 
   global.__epubReaderDb = db;
   return db;
@@ -1639,11 +1665,301 @@ export function deleteHighlightById(id: string): boolean {
   return res.changes > 0;
 }
 
-// ─── AI Messages & Summary Cache ────────────────────────────────────
+// ─── AI Sessions, Messages, Usage & Summary Cache ───────────────────
 
-export function listAiMessages(bookId: string, limit = 60): AiMessage[] {
+interface RawAiMessageRow {
+  id: string;
+  book_id: string;
+  session_id: string | null;
+  role: "user" | "assistant";
+  content: string;
+  context_text: string | null;
+  chapter_title: string | null;
+  model: string | null;
+  mode: string | null;
+  citations_json: string | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  total_tokens: number | null;
+  estimated_tokens: number | null;
+  created_at: number;
+}
+
+function parseCitationsJson(raw: string | null | undefined): AiCitation[] | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0
+      ? (parsed as AiCitation[])
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function hydrateAiMessageRow(row: RawAiMessageRow): AiMessage {
+  const citations = parseCitationsJson(row.citations_json);
+  return {
+    id: row.id,
+    book_id: row.book_id,
+    session_id: row.session_id || undefined,
+    role: row.role,
+    content: row.content,
+    context_text: row.context_text ?? null,
+    chapter_title: row.chapter_title ?? null,
+    model: row.model || undefined,
+    mode: row.mode || undefined,
+    ...(citations ? { citations } : {}),
+    prompt_tokens: Number(row.prompt_tokens || 0),
+    completion_tokens: Number(row.completion_tokens || 0),
+    total_tokens: Number(row.total_tokens || 0),
+    estimated_tokens: Boolean(row.estimated_tokens),
+    created_at: row.created_at,
+  };
+}
+
+function backfillLegacyAiMessagesToSession(bookId: string): string | null {
   const db = getDb();
-  return db
+  const orphanRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt, MIN(created_at) AS first_at, MAX(created_at) AS last_at
+       FROM ai_messages WHERE book_id = ? AND (session_id IS NULL OR session_id = '')`
+    )
+    .get(bookId) as { cnt: number; first_at: number | null; last_at: number | null };
+
+  if (!orphanRow || orphanRow.cnt === 0) return null;
+
+  // Reuse an existing non-archived session if present, else create a default session
+  const existing = db
+    .prepare(
+      `SELECT id FROM ai_sessions WHERE book_id = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 1`
+    )
+    .get(bookId) as { id: string } | undefined;
+
+  let sessionId = existing?.id;
+  if (!sessionId) {
+    sessionId = crypto.randomUUID();
+    const firstUser = db
+      .prepare(
+        `SELECT content FROM ai_messages
+         WHERE book_id = ? AND role = 'user' AND (session_id IS NULL OR session_id = '')
+         ORDER BY created_at ASC LIMIT 1`
+      )
+      .get(bookId) as { content: string } | undefined;
+    const title = firstUser?.content
+      ? firstUser.content.replace(/\s+/g, " ").trim().slice(0, 28)
+      : "默认对话";
+    const createdAt = orphanRow.first_at ?? Date.now();
+    const updatedAt = orphanRow.last_at ?? createdAt;
+    db.prepare(
+      `INSERT INTO ai_sessions (id, book_id, title, archived, created_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, ?)`
+    ).run(sessionId, bookId, title || "默认对话", createdAt, updatedAt);
+  }
+
+  db.prepare(
+    `UPDATE ai_messages SET session_id = ? WHERE book_id = ? AND (session_id IS NULL OR session_id = '')`
+  ).run(sessionId, bookId);
+  return sessionId;
+}
+
+export function getAiSessionById(sessionId: string): AiSession | null {
+  if (!sessionId) return null;
+  const db = getDb();
+  const row = db
+    .prepare(
+      `
+      SELECT
+        s.id,
+        s.book_id,
+        s.title,
+        s.archived,
+        s.created_at,
+        s.updated_at,
+        COUNT(m.id) AS message_count,
+        COALESCE(SUM(m.prompt_tokens), 0) AS prompt_tokens,
+        COALESCE(SUM(m.completion_tokens), 0) AS completion_tokens,
+        COALESCE(SUM(m.total_tokens), 0) AS total_tokens
+      FROM ai_sessions s
+      LEFT JOIN ai_messages m ON m.session_id = s.id
+      WHERE s.id = ?
+      GROUP BY s.id
+    `
+    )
+    .get(sessionId) as
+    | {
+        id: string;
+        book_id: string;
+        title: string;
+        archived: number;
+        created_at: number;
+        updated_at: number;
+        message_count: number;
+        prompt_tokens: number;
+        completion_tokens: number;
+        total_tokens: number;
+      }
+    | undefined;
+  if (!row) return null;
+  return {
+    id: row.id,
+    book_id: row.book_id,
+    title: row.title,
+    archived: Boolean(row.archived),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    message_count: Number(row.message_count || 0),
+    prompt_tokens: Number(row.prompt_tokens || 0),
+    completion_tokens: Number(row.completion_tokens || 0),
+    total_tokens: Number(row.total_tokens || 0),
+  };
+}
+
+export function listAiSessions(
+  bookId: string,
+  includeArchived = true
+): AiSession[] {
+  backfillLegacyAiMessagesToSession(bookId);
+  const db = getDb();
+  const whereArchived = includeArchived ? "" : "AND s.archived = 0";
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        s.id,
+        s.book_id,
+        s.title,
+        s.archived,
+        s.created_at,
+        s.updated_at,
+        COUNT(m.id) AS message_count,
+        COALESCE(SUM(m.prompt_tokens), 0) AS prompt_tokens,
+        COALESCE(SUM(m.completion_tokens), 0) AS completion_tokens,
+        COALESCE(SUM(m.total_tokens), 0) AS total_tokens
+      FROM ai_sessions s
+      LEFT JOIN ai_messages m ON m.session_id = s.id
+      WHERE s.book_id = ? ${whereArchived}
+      GROUP BY s.id
+      ORDER BY s.archived ASC, s.updated_at DESC
+    `
+    )
+    .all(bookId) as Array<{
+    id: string;
+    book_id: string;
+    title: string;
+    archived: number;
+    created_at: number;
+    updated_at: number;
+    message_count: number;
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  }>;
+
+  return rows.map((row) => ({
+    id: row.id,
+    book_id: row.book_id,
+    title: row.title,
+    archived: Boolean(row.archived),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    message_count: Number(row.message_count || 0),
+    prompt_tokens: Number(row.prompt_tokens || 0),
+    completion_tokens: Number(row.completion_tokens || 0),
+    total_tokens: Number(row.total_tokens || 0),
+  }));
+}
+
+export function createAiSession(bookId: string, title = "新对话"): AiSession {
+  const db = getDb();
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const cleanTitle = title.replace(/\s+/g, " ").trim().slice(0, 60) || "新对话";
+  db.prepare(
+    `INSERT INTO ai_sessions (id, book_id, title, archived, created_at, updated_at)
+     VALUES (?, ?, ?, 0, ?, ?)`
+  ).run(id, bookId, cleanTitle, now, now);
+  return {
+    id,
+    book_id: bookId,
+    title: cleanTitle,
+    archived: false,
+    created_at: now,
+    updated_at: now,
+    message_count: 0,
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+  };
+}
+
+export function ensureActiveAiSession(
+  bookId: string,
+  requestedSessionId?: string | null
+): AiSession {
+  backfillLegacyAiMessagesToSession(bookId);
+  if (requestedSessionId) {
+    const found = getAiSessionById(requestedSessionId);
+    if (found && found.book_id === bookId) {
+      return found;
+    }
+  }
+  const active = listAiSessions(bookId, false);
+  if (active.length > 0) return active[0];
+  return createAiSession(bookId, "新对话");
+}
+
+export function updateAiSession(
+  sessionId: string,
+  patch: { title?: string; archived?: boolean }
+): AiSession | null {
+  const existing = getAiSessionById(sessionId);
+  if (!existing) return null;
+  const db = getDb();
+  const nextTitle =
+    patch.title !== undefined
+      ? patch.title.replace(/\s+/g, " ").trim().slice(0, 60) || existing.title
+      : existing.title;
+  const nextArchived =
+    patch.archived !== undefined ? (patch.archived ? 1 : 0) : existing.archived ? 1 : 0;
+  db.prepare(
+    `UPDATE ai_sessions SET title = ?, archived = ?, updated_at = ? WHERE id = ?`
+  ).run(nextTitle, nextArchived, Date.now(), sessionId);
+  return getAiSessionById(sessionId);
+}
+
+export function deleteAiSession(sessionId: string): boolean {
+  const db = getDb();
+  const tx = db.transaction((id: string) => {
+    db.prepare(`DELETE FROM ai_messages WHERE session_id = ?`).run(id);
+    const res = db.prepare(`DELETE FROM ai_sessions WHERE id = ?`).run(id);
+    return res.changes > 0;
+  });
+  return tx(sessionId);
+}
+
+export function listAiMessages(
+  bookId: string,
+  limit = 60,
+  sessionId?: string
+): AiMessage[] {
+  backfillLegacyAiMessagesToSession(bookId);
+  const db = getDb();
+  if (sessionId) {
+    const rows = db
+      .prepare(
+        `
+        SELECT * FROM (
+          SELECT * FROM ai_messages
+          WHERE book_id = ? AND session_id = ?
+          ORDER BY created_at DESC LIMIT ?
+        ) ORDER BY created_at ASC
+      `
+      )
+      .all(bookId, sessionId, limit) as RawAiMessageRow[];
+    return rows.map(hydrateAiMessageRow);
+  }
+  const rows = db
     .prepare(
       `
       SELECT * FROM (
@@ -1651,47 +1967,185 @@ export function listAiMessages(bookId: string, limit = 60): AiMessage[] {
       ) ORDER BY created_at ASC
     `
     )
-    .all(bookId, limit) as AiMessage[];
+    .all(bookId, limit) as RawAiMessageRow[];
+  return rows.map(hydrateAiMessageRow);
 }
 
 export function insertAiMessage(input: {
   book_id: string;
+  session_id?: string;
   role: "user" | "assistant";
   content: string;
   context_text?: string | null;
   chapter_title?: string | null;
+  model?: string;
+  mode?: string;
+  citations?: AiCitation[];
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  estimated_tokens?: boolean;
 }): AiMessage {
   const db = getDb();
   const id = crypto.randomUUID();
   const now = Date.now();
+  const sessionId =
+    input.session_id || ensureActiveAiSession(input.book_id).id;
+  const citationsJson =
+    input.citations && input.citations.length > 0
+      ? JSON.stringify(input.citations)
+      : "";
+  const promptTokens = Math.max(0, Math.floor(Number(input.prompt_tokens || 0)));
+  const completionTokens = Math.max(
+    0,
+    Math.floor(Number(input.completion_tokens || 0))
+  );
+  const totalTokens = Math.max(
+    promptTokens + completionTokens,
+    Math.floor(Number(input.total_tokens || 0))
+  );
+  const estimatedFlag = input.estimated_tokens ? 1 : 0;
+
   db.prepare(
     `
-    INSERT INTO ai_messages (id, book_id, role, content, context_text, chapter_title, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO ai_messages (
+      id, book_id, session_id, role, content, context_text, chapter_title,
+      model, mode, citations_json, prompt_tokens, completion_tokens, total_tokens,
+      estimated_tokens, created_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `
   ).run(
     id,
     input.book_id,
+    sessionId,
     input.role,
     input.content,
     input.context_text ?? null,
     input.chapter_title ?? null,
+    input.model ?? "",
+    input.mode ?? "chat",
+    citationsJson,
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    estimatedFlag,
     now
   );
+
+  // Auto-title default session from first user question and bump updated_at
+  const sessionRow = db
+    .prepare(`SELECT title FROM ai_sessions WHERE id = ?`)
+    .get(sessionId) as { title: string } | undefined;
+  if (sessionRow) {
+    if (
+      input.role === "user" &&
+      (sessionRow.title === "新对话" || sessionRow.title === "默认对话")
+    ) {
+      const autoTitle =
+        input.content.replace(/\s+/g, " ").trim().slice(0, 28) || sessionRow.title;
+      db.prepare(
+        `UPDATE ai_sessions SET title = ?, updated_at = ? WHERE id = ?`
+      ).run(autoTitle, now, sessionId);
+    } else {
+      db.prepare(`UPDATE ai_sessions SET updated_at = ? WHERE id = ?`).run(
+        now,
+        sessionId
+      );
+    }
+  }
+
   return {
     id,
     book_id: input.book_id,
+    session_id: sessionId,
     role: input.role,
     content: input.content,
     context_text: input.context_text ?? null,
     chapter_title: input.chapter_title ?? null,
+    model: input.model || undefined,
+    mode: input.mode || undefined,
+    ...(input.citations && input.citations.length > 0
+      ? { citations: input.citations }
+      : {}),
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+    estimated_tokens: Boolean(input.estimated_tokens),
     created_at: now,
   };
 }
 
-export function clearAiMessages(bookId: string) {
+export function clearAiMessages(bookId: string, sessionId?: string) {
   const db = getDb();
+  if (sessionId) {
+    db.prepare(`DELETE FROM ai_messages WHERE book_id = ? AND session_id = ?`).run(
+      bookId,
+      sessionId
+    );
+    db.prepare(`UPDATE ai_sessions SET updated_at = ? WHERE id = ?`).run(
+      Date.now(),
+      sessionId
+    );
+    return;
+  }
   db.prepare(`DELETE FROM ai_messages WHERE book_id = ?`).run(bookId);
+  db.prepare(`DELETE FROM ai_sessions WHERE book_id = ?`).run(bookId);
+}
+
+export function getAiUsageStats(bookId?: string): AiUsageStats {
+  const db = getDb();
+  const where = bookId ? "WHERE book_id = ? AND role = 'assistant'" : "WHERE role = 'assistant'";
+  const params = bookId ? [bookId] : [];
+  const totals = db
+    .prepare(
+      `
+      SELECT
+        COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+        COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+        COUNT(*) AS message_count
+      FROM ai_messages
+      ${where}
+    `
+    )
+    .get(...params) as {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    message_count: number;
+  };
+
+  const byModelRows = db
+    .prepare(
+      `
+      SELECT
+        CASE WHEN model IS NULL OR model = '' THEN '未知模型' ELSE model END AS model,
+        COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+        COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+        COUNT(*) AS messages
+      FROM ai_messages
+      ${where}
+      GROUP BY 1
+      ORDER BY total_tokens DESC, messages DESC
+    `
+    )
+    .all(...params) as AiUsageModelBreakdown[];
+
+  return {
+    prompt_tokens: Number(totals?.prompt_tokens || 0),
+    completion_tokens: Number(totals?.completion_tokens || 0),
+    total_tokens: Number(totals?.total_tokens || 0),
+    message_count: Number(totals?.message_count || 0),
+    by_model: byModelRows.map((r) => ({
+      model: r.model,
+      prompt_tokens: Number(r.prompt_tokens || 0),
+      completion_tokens: Number(r.completion_tokens || 0),
+      total_tokens: Number(r.total_tokens || 0),
+      messages: Number(r.messages || 0),
+    })),
+  };
 }
 
 export function getCachedAiSummary(cacheKey: string): string | null {
@@ -1812,6 +2266,43 @@ export function saveReaderSettings(
   return merged;
 }
 
+function normalizeAiProfiles(
+  rawProfiles: unknown,
+  fallback: { baseUrl: string; apiKey: string; model: string }
+): AiModelProfile[] {
+  const out: AiModelProfile[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(rawProfiles)) {
+    for (const item of rawProfiles) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Partial<AiModelProfile>;
+      const rawId = typeof obj.id === "string" ? obj.id.trim() : "";
+      const id = rawId && !seen.has(rawId) ? rawId : crypto.randomUUID();
+      seen.add(id);
+      const baseUrl =
+        typeof obj.baseUrl === "string" ? obj.baseUrl.trim() : "";
+      const model = typeof obj.model === "string" ? obj.model.trim() : "";
+      const name =
+        typeof obj.name === "string" && obj.name.trim()
+          ? obj.name.trim().slice(0, 48)
+          : model || "自定义模型";
+      const apiKey = typeof obj.apiKey === "string" ? obj.apiKey.trim() : "";
+      out.push({ id, name, baseUrl, apiKey, model });
+      if (out.length >= 20) break;
+    }
+  }
+  if (out.length === 0) {
+    out.push({
+      id: "default",
+      name: fallback.model || "默认模型",
+      baseUrl: fallback.baseUrl,
+      apiKey: fallback.apiKey,
+      model: fallback.model,
+    });
+  }
+  return out;
+}
+
 export function getAiSettings(): AiSettings {
   const raw = getSettingRaw("ai_settings");
   let saved: Partial<AiSettings> = {};
@@ -1822,24 +2313,137 @@ export function getAiSettings(): AiSettings {
       saved = {};
     }
   }
+  const fallbackBaseUrl =
+    saved.baseUrl || process.env.OPENAI_BASE_URL || DEFAULT_AI_SETTINGS.baseUrl;
+  const fallbackApiKey =
+    saved.apiKey || process.env.OPENAI_API_KEY || DEFAULT_AI_SETTINGS.apiKey;
+  const fallbackModel =
+    saved.model || process.env.OPENAI_MODEL || DEFAULT_AI_SETTINGS.model;
+
+  const profiles = normalizeAiProfiles(saved.profiles, {
+    baseUrl: fallbackBaseUrl,
+    apiKey: fallbackApiKey,
+    model: fallbackModel,
+  });
+
+  const activeProfile =
+    profiles.find((p) => p.id === saved.activeProfileId) || profiles[0];
+
   return {
-    baseUrl: saved.baseUrl || process.env.OPENAI_BASE_URL || DEFAULT_AI_SETTINGS.baseUrl,
-    apiKey: saved.apiKey || process.env.OPENAI_API_KEY || DEFAULT_AI_SETTINGS.apiKey,
-    model: saved.model || process.env.OPENAI_MODEL || DEFAULT_AI_SETTINGS.model,
+    baseUrl: activeProfile.baseUrl || fallbackBaseUrl,
+    apiKey: activeProfile.apiKey || (activeProfile.id === "default" ? fallbackApiKey : ""),
+    model: activeProfile.model || fallbackModel,
     systemPrompt: saved.systemPrompt || DEFAULT_AI_SETTINGS.systemPrompt,
+    profiles,
+    activeProfileId: activeProfile.id,
   };
 }
 
-export function saveAiSettings(patch: Partial<AiSettings>): AiSettings {
+export function resolveAiProfile(profileId?: string | null): AiModelProfile {
+  const ai = getAiSettings();
+  if (profileId) {
+    const found = ai.profiles.find((p) => p.id === profileId);
+    if (found) return found;
+  }
+  return (
+    ai.profiles.find((p) => p.id === ai.activeProfileId) ||
+    ai.profiles[0] || {
+      id: "default",
+      name: ai.model || "默认模型",
+      baseUrl: ai.baseUrl,
+      apiKey: ai.apiKey,
+      model: ai.model,
+    }
+  );
+}
+
+export function saveAiSettings(
+  patch: Partial<AiSettings> & {
+    profiles?: Array<
+      Partial<AiModelProfile> & { clearApiKey?: boolean }
+    >;
+  }
+): AiSettings {
   const current = getAiSettings();
+  const prevById = new Map(current.profiles.map((p) => [p.id, p]));
+
+  let nextProfiles: AiModelProfile[] = current.profiles.map((p) => ({ ...p }));
+  let nextActiveId =
+    typeof patch.activeProfileId === "string" && patch.activeProfileId.trim()
+      ? patch.activeProfileId.trim()
+      : current.activeProfileId;
+
+  if (Array.isArray(patch.profiles) && patch.profiles.length > 0) {
+    const seen = new Set<string>();
+    const rebuilt: AiModelProfile[] = [];
+    for (const item of patch.profiles) {
+      if (!item || typeof item !== "object") continue;
+      const rawId = typeof item.id === "string" ? item.id.trim() : "";
+      const id = rawId && !seen.has(rawId) ? rawId : crypto.randomUUID();
+      seen.add(id);
+      const prev = prevById.get(id);
+      const baseUrl =
+        typeof item.baseUrl === "string"
+          ? item.baseUrl.trim()
+          : prev?.baseUrl || "";
+      const model =
+        typeof item.model === "string" ? item.model.trim() : prev?.model || "";
+      const name =
+        typeof item.name === "string" && item.name.trim()
+          ? item.name.trim().slice(0, 48)
+          : model || prev?.name || "自定义模型";
+      let apiKey = prev?.apiKey || "";
+      if (item.clearApiKey === true) {
+        apiKey = "";
+      } else if (typeof item.apiKey === "string" && item.apiKey.trim().length > 0) {
+        apiKey = item.apiKey.trim();
+      }
+      rebuilt.push({ id, name, baseUrl, apiKey, model });
+      if (rebuilt.length >= 20) break;
+    }
+    if (rebuilt.length > 0) {
+      nextProfiles = rebuilt;
+    }
+  } else if (
+    patch.baseUrl !== undefined ||
+    patch.apiKey !== undefined ||
+    patch.model !== undefined
+  ) {
+    // Legacy single-model save updates the currently active profile in place
+    const idx = Math.max(
+      0,
+      nextProfiles.findIndex((p) => p.id === nextActiveId)
+    );
+    const target = nextProfiles[idx] || {
+      id: "default",
+      name: "默认模型",
+      baseUrl: current.baseUrl,
+      apiKey: current.apiKey,
+      model: current.model,
+    };
+    nextProfiles[idx] = {
+      ...target,
+      baseUrl:
+        patch.baseUrl !== undefined ? patch.baseUrl.trim() : target.baseUrl,
+      apiKey: patch.apiKey !== undefined ? patch.apiKey.trim() : target.apiKey,
+      model: patch.model !== undefined ? patch.model.trim() : target.model,
+    };
+  }
+
+  const activeProfile =
+    nextProfiles.find((p) => p.id === nextActiveId) || nextProfiles[0];
+  nextActiveId = activeProfile.id;
+
   const merged: AiSettings = {
-    baseUrl: patch.baseUrl !== undefined ? patch.baseUrl.trim() : current.baseUrl,
-    apiKey: patch.apiKey !== undefined ? patch.apiKey.trim() : current.apiKey,
-    model: patch.model !== undefined ? patch.model.trim() : current.model,
+    baseUrl: activeProfile.baseUrl,
+    apiKey: activeProfile.apiKey,
+    model: activeProfile.model,
     systemPrompt:
       patch.systemPrompt !== undefined
-        ? patch.systemPrompt.trim()
+        ? patch.systemPrompt.trim() || DEFAULT_AI_SETTINGS.systemPrompt
         : current.systemPrompt,
+    profiles: nextProfiles,
+    activeProfileId: nextActiveId,
   };
   setSettingRaw("ai_settings", JSON.stringify(merged));
   return merged;

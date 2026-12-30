@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
-import { getAiSettings } from "@/lib/db";
+import { resolveAiProfile } from "@/lib/db";
 
 export const runtime = "nodejs";
 
@@ -9,9 +9,14 @@ export async function POST(req: NextRequest) {
   if (denied) return denied;
 
   const body = await req.json().catch(() => ({}));
-  const saved = getAiSettings();
+  const profileId =
+    typeof body.profileId === "string" ? body.profileId.trim() : undefined;
+  const saved = resolveAiProfile(profileId);
   const baseUrl = (body.baseUrl || saved.baseUrl || "").replace(/\/+$/, "");
-  const apiKey = body.apiKey || saved.apiKey || "";
+  const apiKey =
+    body.clearApiKey === true
+      ? ""
+      : body.apiKey || saved.apiKey || "";
   const model = body.model || saved.model || "";
 
   if (!baseUrl || !model) {
