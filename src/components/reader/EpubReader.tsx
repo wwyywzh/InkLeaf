@@ -430,6 +430,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
   // Micro-interaction states
   const [navHistory, setNavHistory] = useState<NavHistoryEntry[]>([]);
+  const [jumpPillVisible, setJumpPillVisible] = useState(false);
   const [lightbox, setLightbox] = useState<{
     src: string;
     caption?: string;
@@ -482,6 +483,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const brightnessHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jumpPillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSettingsPatchRef = useRef<Partial<ReaderSettings>>({});
   const settingsRef = useRef(settings);
   const customFontsRef = useRef(customFonts);
@@ -2233,6 +2235,30 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pushNavHistory]);
 
+  // Show the jump-back pill briefly after a jump (including sync-conflict
+  // notices), then auto-dismiss so it never stays on screen forever.
+  useEffect(() => {
+    if (jumpPillTimerRef.current) {
+      clearTimeout(jumpPillTimerRef.current);
+      jumpPillTimerRef.current = null;
+    }
+    if (navHistory.length === 0) {
+      setJumpPillVisible(false);
+      return;
+    }
+    setJumpPillVisible(true);
+    jumpPillTimerRef.current = setTimeout(() => {
+      setJumpPillVisible(false);
+      jumpPillTimerRef.current = null;
+    }, 8000);
+    return () => {
+      if (jumpPillTimerRef.current) {
+        clearTimeout(jumpPillTimerRef.current);
+        jumpPillTimerRef.current = null;
+      }
+    };
+  }, [navHistory]);
+
   // Clean up debounced settings & HUD timers on unmount
   useEffect(() => {
     return () => {
@@ -2241,6 +2267,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       }
       if (brightnessHudTimerRef.current) {
         clearTimeout(brightnessHudTimerRef.current);
+      }
+      if (jumpPillTimerRef.current) {
+        clearTimeout(jumpPillTimerRef.current);
       }
     };
   }, []);
@@ -3274,7 +3303,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         </div>
 
         {/* Jump-back Floating Pill (Kindle-style Back) */}
-        {lastJump && !selection && !footnote && (
+        {lastJump && jumpPillVisible && !selection && !footnote && (
           <button
             onClick={handleJumpBack}
             className={`absolute left-4 z-30 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-md hover:bg-[var(--bg-muted)] text-xs font-medium transition-all cursor-pointer ${
