@@ -14,11 +14,14 @@ import {
   BookFormat,
   Bookmark,
   DEFAULT_AI_SETTINGS,
+  DEFAULT_KOREADER_SETTINGS,
   DEFAULT_READER_SETTINGS,
   DEFAULT_TTS_SETTINGS,
   Highlight,
   HighlightColor,
   HighlightWithBook,
+  KoreaderSettings,
+  KoreaderSyncRecord,
   OpdsSource,
   PdfOcrPageRecord,
   ReaderSettings,
@@ -30,6 +33,12 @@ import {
   TtsSettings,
 } from "./types";
 import { parseAnchorJson, sanitizeAnchor, serializeAnchor } from "./anchors";
+import {
+  computeKoreaderPartialMd5FromFile,
+  getBookCandidateFilenameHashes,
+  md5Hex,
+  parseKoreaderProgressToWeb,
+} from "./koreader";
 import { evictPdfCache } from "./pdf-parser";
 
 export const DATA_DIR = process.env.DATA_DIR
@@ -192,6 +201,18 @@ export function getDb(): Database.Database {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ai_sessions_book ON ai_sessions(book_id, archived ASC, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS koreader_sync_state (
+      document TEXT PRIMARY KEY,
+      book_id TEXT REFERENCES books(id) ON DELETE SET NULL,
+      username TEXT NOT NULL DEFAULT '',
+      progress TEXT NOT NULL DEFAULT '',
+      percentage REAL NOT NULL DEFAULT 0,
+      device TEXT NOT NULL DEFAULT '',
+      device_id TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_koreader_sync_book ON koreader_sync_state(book_id);
   `);
 
   const ensureColumn = (
@@ -208,6 +229,7 @@ export function getDb(): Database.Database {
   };
 
   ensureColumn("books", "content_hash", "TEXT");
+  ensureColumn("books", "koreader_hash", "TEXT");
   ensureColumn("books", "format", "TEXT NOT NULL DEFAULT 'epub'");
   ensureColumn("books", "series", "TEXT NOT NULL DEFAULT ''");
   ensureColumn("books", "series_index", "REAL");
@@ -215,6 +237,9 @@ export function getDb(): Database.Database {
   ensureColumn("books", "pdf_password", "TEXT NOT NULL DEFAULT ''");
   db.exec(
     `CREATE INDEX IF NOT EXISTS idx_books_content_hash ON books(content_hash);`
+  );
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_books_koreader_hash ON books(koreader_hash);`
   );
   db.exec(
     `CREATE INDEX IF NOT EXISTS idx_books_series ON books(series, series_index);`
@@ -601,6 +626,7 @@ function insertBookTx(
     language: string;
     format?: BookFormat;
     content_hash?: string | null;
+    koreader_hash?: string | null;
     file_path: string;
     cover_path: string | null;
     file_size: number;
@@ -624,11 +650,11 @@ function insertBookTx(
   db.prepare(
     `
     INSERT INTO books (
-      id, title, author, description, language, format, content_hash,
+      id, title, author, description, language, format, content_hash, koreader_hash,
       file_path, cover_path, file_size, created_at, last_opened_at,
       series, series_index, reading_status, pdf_password
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)
   `
   ).run(
     book.id,
@@ -638,6 +664,7 @@ function insertBookTx(
     book.language,
     book.format ?? "epub",
     book.content_hash ?? null,
+    book.koreader_hash ?? null,
     book.file_path,
     book.cover_path,
     book.file_size,
@@ -663,6 +690,7 @@ export function insertBook(book: {
   language: string;
   format?: BookFormat;
   content_hash?: string | null;
+  koreader_hash?: string | null;
   file_path: string;
   cover_path: string | null;
   file_size: number;
@@ -692,6 +720,7 @@ export function insertBookOrGetDuplicate(book: {
   language: string;
   format?: BookFormat;
   content_hash?: string | null;
+  koreader_hash?: string | null;
   file_path: string;
   cover_path: string | null;
   file_size: number;
@@ -716,6 +745,11 @@ export function insertBookOrGetDuplicate(book: {
             book.pdf_password,
             existingRow.id
           );
+        }
+        if (book.koreader_hash) {
+          db.prepare(
+            `UPDATE books SET koreader_hash = COALESCE(koreader_hash, ?) WHERE id = ?`
+          ).run(book.koreader_hash, existingRow.id);
         }
         const existingBook = getBookById(existingRow.id);
         if (existingBook) {
@@ -2665,5 +2699,256 @@ export function deletePdfOcrPages(bookId: string, pageNum?: number): number {
     .run(bookId);
   return res.changes;
 }
+
+// ─── Phase 9: KOReader Sync (kosync) Settings & State ───────────────
+
+let legacyKoreaderHashesBackfilled = false;
+
+export function backfillMissingKoreaderHashesOnce() {
+  if (legacyKoreaderHashesBackfilled) return;
+  legacyKoreaderHashesBackfilled = true;
+  const db = getDb();
+  const missing = db
+    .prepare(
+      `SELECT id, file_path FROM books WHERE koreader_hash IS NULL OR koreader_hash = ''`
+    )
+    .all() as Array<{ id: string; file_path: string }>;
+  if (missing.length === 0) return;
+
+  const updateStmt = db.prepare(
+    `UPDATE books SET koreader_hash = ? WHERE id = ?`
+  );
+  for (const row of missing) {
+    try {
+      const absPath = path.join(BOOKS_DIR, path.basename(row.file_path));
+      if (!fs.existsSync(absPath)) continue;
+      const koHash = computeKoreaderPartialMd5FromFile(absPath);
+      updateStmt.run(koHash, row.id);
+    } catch {
+      // Ignore unreadable legacy files
+    }
+  }
+}
+
+export function findBookByKoreaderDocument(documentHash: string): Book | null {
+  const norm = (documentHash || "").trim().toLowerCase();
+  if (!norm) return null;
+  const db = getDb();
+
+  // 1. Primary: exact binary util.partialMD5 match
+  const direct = db
+    .prepare(`SELECT id FROM books WHERE LOWER(koreader_hash) = ? LIMIT 1`)
+    .get(norm) as { id: string } | undefined;
+  if (direct) return getBookById(direct.id);
+
+  // Backfill legacy books once and re-check binary partialMD5
+  backfillMissingKoreaderHashesOnce();
+  const afterBackfill = db
+    .prepare(`SELECT id FROM books WHERE LOWER(koreader_hash) = ? LIMIT 1`)
+    .get(norm) as { id: string } | undefined;
+  if (afterBackfill) return getBookById(afterBackfill.id);
+
+  // 2. Fallback: KOReader "Filename" matching mode (MD5 of book download/stored filename)
+  const candidates = db
+    .prepare(`SELECT id, title, author, file_path FROM books`)
+    .all() as Array<{ id: string; title: string; author: string; file_path: string }>;
+  for (const row of candidates) {
+    const hashes = getBookCandidateFilenameHashes(row);
+    if (hashes.includes(norm)) {
+      return getBookById(row.id);
+    }
+  }
+  return null;
+}
+
+export function getKoreaderSettings(): KoreaderSettings {
+  const raw = getSettingRaw("koreader_settings");
+  let saved: Partial<KoreaderSettings> = {};
+  if (raw) {
+    try {
+      saved = JSON.parse(raw);
+    } catch {
+      saved = {};
+    }
+  }
+  return {
+    enabled:
+      typeof saved.enabled === "boolean"
+        ? saved.enabled
+        : DEFAULT_KOREADER_SETTINGS.enabled,
+    username:
+      typeof saved.username === "string" && saved.username.trim()
+        ? saved.username.trim()
+        : DEFAULT_KOREADER_SETTINGS.username,
+    passwordHash:
+      typeof saved.passwordHash === "string"
+        ? saved.passwordHash.trim().toLowerCase()
+        : "",
+    allowRegistration:
+      typeof saved.allowRegistration === "boolean"
+        ? saved.allowRegistration
+        : DEFAULT_KOREADER_SETTINGS.allowRegistration,
+  };
+}
+
+export function saveKoreaderSettings(
+  patch: Partial<KoreaderSettings> & {
+    rawPassword?: string;
+    clearPassword?: boolean;
+  }
+): KoreaderSettings {
+  const current = getKoreaderSettings();
+  let nextPasswordHash = current.passwordHash;
+  if (patch.clearPassword === true) {
+    nextPasswordHash = "";
+  } else if (typeof patch.passwordHash === "string" && patch.passwordHash.trim()) {
+    nextPasswordHash = patch.passwordHash.trim().toLowerCase();
+  } else if (typeof patch.rawPassword === "string" && patch.rawPassword.trim()) {
+    nextPasswordHash = md5Hex(patch.rawPassword.trim());
+  }
+
+  const merged: KoreaderSettings = {
+    enabled:
+      typeof patch.enabled === "boolean" ? patch.enabled : current.enabled,
+    username:
+      typeof patch.username === "string" && patch.username.trim()
+        ? patch.username.trim().slice(0, 64)
+        : current.username,
+    passwordHash: nextPasswordHash,
+    allowRegistration:
+      typeof patch.allowRegistration === "boolean"
+        ? patch.allowRegistration
+        : current.allowRegistration,
+  };
+  setSettingRaw("koreader_settings", JSON.stringify(merged));
+  return merged;
+}
+
+export function getKoreaderSyncByDocument(
+  documentHash: string
+): KoreaderSyncRecord | null {
+  const norm = (documentHash || "").trim().toLowerCase();
+  if (!norm) return null;
+  const db = getDb();
+  const row = db
+    .prepare(
+      `
+      SELECT
+        k.*,
+        b.title AS book_title,
+        b.format AS book_format
+      FROM koreader_sync_state k
+      LEFT JOIN books b ON b.id = k.book_id
+      WHERE LOWER(k.document) = ?
+      LIMIT 1
+    `
+    )
+    .get(norm) as KoreaderSyncRecord | undefined;
+  return row ?? null;
+}
+
+export function upsertKoreaderSyncState(input: {
+  document: string;
+  book_id?: string | null;
+  username: string;
+  progress: string;
+  percentage: number;
+  device: string;
+  device_id: string;
+  updated_at?: number;
+}): KoreaderSyncRecord {
+  const db = getDb();
+  const doc = input.document.trim().toLowerCase();
+  const updatedAt =
+    typeof input.updated_at === "number" && Number.isFinite(input.updated_at)
+      ? Math.floor(input.updated_at)
+      : Date.now();
+  db.prepare(
+    `
+    INSERT INTO koreader_sync_state (
+      document, book_id, username, progress, percentage, device, device_id, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(document) DO UPDATE SET
+      book_id = COALESCE(excluded.book_id, koreader_sync_state.book_id),
+      username = excluded.username,
+      progress = excluded.progress,
+      percentage = excluded.percentage,
+      device = excluded.device,
+      device_id = excluded.device_id,
+      updated_at = excluded.updated_at
+  `
+  ).run(
+    doc,
+    input.book_id ?? null,
+    input.username,
+    input.progress,
+    input.percentage,
+    input.device,
+    input.device_id,
+    updatedAt
+  );
+  return getKoreaderSyncByDocument(doc)!;
+}
+
+export function listKoreaderSyncRecords(limit = 50): KoreaderSyncRecord[] {
+  const db = getDb();
+  return db
+    .prepare(
+      `
+      SELECT
+        k.*,
+        b.title AS book_title,
+        b.format AS book_format
+      FROM koreader_sync_state k
+      LEFT JOIN books b ON b.id = k.book_id
+      ORDER BY k.updated_at DESC
+      LIMIT ?
+    `
+    )
+    .all(limit) as KoreaderSyncRecord[];
+}
+
+export function deleteKoreaderSyncRecord(documentHash: string): boolean {
+  const db = getDb();
+  const res = db
+    .prepare(`DELETE FROM koreader_sync_state WHERE LOWER(document) = ?`)
+    .run(documentHash.trim().toLowerCase());
+  return res.changes > 0;
+}
+
+/**
+ * When a new book is uploaded to InkLeaf, link any pre-existing KOReader sync
+ * record matching its partialMD5 and seed Web reading_progress if none exists yet.
+ */
+export function linkExistingKoreaderSyncForBook(book: Book) {
+  if (!book.koreader_hash) return;
+  const existingSync = getKoreaderSyncByDocument(book.koreader_hash);
+  if (!existingSync) return;
+  const db = getDb();
+  db.prepare(
+    `UPDATE koreader_sync_state SET book_id = ? WHERE LOWER(document) = ?`
+  ).run(book.id, book.koreader_hash.toLowerCase());
+
+  const currentProg = getProgress(book.id);
+  if (!currentProg || existingSync.updated_at > currentProg.updated_at) {
+    const converted = parseKoreaderProgressToWeb({
+      progress: existingSync.progress,
+      percentage01: existingSync.percentage,
+      format: book.format || "epub",
+      device: existingSync.device,
+    });
+    upsertProgress({
+      book_id: book.id,
+      cfi: converted.cfi,
+      percentage: converted.percentage100,
+      chapter_title: converted.chapterTitle,
+      spine_index: converted.spineIndex,
+      updated_at: existingSync.updated_at,
+      anchor: converted.anchor,
+    });
+  }
+}
+
 
 

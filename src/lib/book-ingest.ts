@@ -8,8 +8,10 @@ import {
   computeBufferSha256,
   findBookByHash,
   insertBookOrGetDuplicate,
+  linkExistingKoreaderSyncForBook,
 } from "./db";
 import { parseEpubMetadata } from "./epub-parser";
+import { computeKoreaderPartialMd5FromBuffer } from "./koreader";
 import { convertMobiToEpub } from "./mobi-to-epub";
 import { parsePdfMetadata, PdfPasswordError } from "./pdf-parser";
 import { Book, BookFormat } from "./types";
@@ -271,6 +273,8 @@ export async function ingestBookBuffer(input: {
       fs.writeFileSync(writtenCoverPath, coverBuffer);
     }
 
+    const koreaderHash = computeKoreaderPartialMd5FromBuffer(finalBuffer);
+
     const { book, duplicate } = insertBookOrGetDuplicate({
       id,
       title,
@@ -279,6 +283,7 @@ export async function ingestBookBuffer(input: {
       language,
       format: finalFormat,
       content_hash: inputHash,
+      koreader_hash: koreaderHash,
       file_path: storedFilename,
       cover_path: coverFilename,
       file_size: writtenSize,
@@ -294,6 +299,7 @@ export async function ingestBookBuffer(input: {
       return { book, duplicate: true, convertedFrom: null };
     }
 
+    linkExistingKoreaderSyncForBook(book);
     return { book, duplicate: false, convertedFrom };
   } catch (err) {
     cleanupWrittenFiles();

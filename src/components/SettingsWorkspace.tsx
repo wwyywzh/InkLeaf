@@ -12,10 +12,12 @@ import {
   Check,
   CheckCircle2,
   Columns2,
+  Copy,
   Headphones,
   KeyRound,
   Loader2,
   Plus,
+  RefreshCw,
   Rss,
   ScrollText,
   SlidersHorizontal,
@@ -35,6 +37,8 @@ import {
   DEFAULT_TTS_SETTINGS,
   EDGE_TTS_VOICES,
   FooterProgressMode,
+  KoreaderSettingsPublic,
+  KoreaderSyncRecord,
   ReaderFlow,
   ReaderFont,
   ReaderSettings,
@@ -326,6 +330,17 @@ export function SettingsWorkspace({
   const [newPassword, setNewPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
 
+  // KOReader progress sync (kosync) settings
+  const [koEnabled, setKoEnabled] = useState(true);
+  const [koUsername, setKoUsername] = useState("inkleaf");
+  const [koHasPassword, setKoHasPassword] = useState(false);
+  const [koPassword, setKoPassword] = useState("");
+  const [koClearPassword, setKoClearPassword] = useState(false);
+  const [koAllowReg, setKoAllowReg] = useState(true);
+  const [koServerUrl, setKoServerUrl] = useState("");
+  const [koCopiedUrl, setKoCopiedUrl] = useState(false);
+  const [koRecords, setKoRecords] = useState<KoreaderSyncRecord[]>([]);
+
   const [statusMsg, setStatusMsg] = useState<{
     type: "ok" | "err";
     text: string;
@@ -336,8 +351,11 @@ export function SettingsWorkspace({
   }, [initialSection]);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && window.innerWidth < 640) {
-      setLayoutDeviceTab("mobile");
+    if (typeof window !== "undefined") {
+      setKoServerUrl(`${window.location.origin}/api/koreader`);
+      if (window.innerWidth < 640) {
+        setLayoutDeviceTab("mobile");
+      }
     }
   }, []);
 
@@ -385,6 +403,8 @@ export function SettingsWorkspace({
     setClearDeepgramApiKey(false);
     setNewPassword("");
     setClearPassword(false);
+    setKoPassword("");
+    setKoClearPassword(false);
 
     Promise.all([
       fetch("/api/settings", { cache: "no-store" }).then((r) => r.json()),
@@ -394,18 +414,23 @@ export function SettingsWorkspace({
       fetch("/api/ai/sessions", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : { usage: null }))
         .catch(() => ({ usage: null })),
+      fetch("/api/koreader/status", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : { records: [] }))
+        .catch(() => ({ records: [] })),
     ])
       .then(
-        ([data, fontsData, aiUsageData]: [
+        ([data, fontsData, aiUsageData, koStatusData]: [
           {
             reader?: ReaderSettings;
             ai?: AiSettingsPublic;
             tts?: TtsSettingsPublic;
+            koreader?: KoreaderSettingsPublic;
             hasPassword?: boolean;
             envPasswordLocked?: boolean;
           },
           { fonts?: CustomFontInfo[] },
           { usage?: AiUsageStats | null },
+          { records?: KoreaderSyncRecord[] },
         ]) => {
           if (cancelled) return;
           if (data.reader) {
@@ -432,6 +457,15 @@ export function SettingsWorkspace({
           }
           if (aiUsageData?.usage) {
             setGlobalAiUsage(aiUsageData.usage);
+          }
+          if (data.koreader) {
+            setKoEnabled(Boolean(data.koreader.enabled));
+            setKoUsername(data.koreader.username || "inkleaf");
+            setKoHasPassword(Boolean(data.koreader.hasPassword));
+            setKoAllowReg(Boolean(data.koreader.allowRegistration));
+          }
+          if (Array.isArray(koStatusData?.records)) {
+            setKoRecords(koStatusData.records);
           }
           if (data.tts) {
             setTtsProvider(data.tts.provider);
@@ -672,6 +706,16 @@ export function SettingsWorkspace({
             ? { deepgramApiKey: deepgramApiKey.trim() }
             : {}),
         },
+        koreader: {
+          enabled: koEnabled,
+          username: koUsername.trim() || "inkleaf",
+          allowRegistration: koAllowReg,
+          ...(koClearPassword
+            ? { clearPassword: true }
+            : koPassword.trim()
+            ? { password: koPassword.trim() }
+            : {}),
+        },
       };
       if (!envPasswordLocked) {
         if (clearPassword) {
@@ -703,6 +747,12 @@ export function SettingsWorkspace({
         setHasDeepgramApiKey(data.tts.hasDeepgramApiKey);
         setDeepgramApiKeyPreview(data.tts.deepgramApiKeyPreview);
       }
+      if (data.koreader) {
+        setKoEnabled(Boolean(data.koreader.enabled));
+        setKoUsername(data.koreader.username || "inkleaf");
+        setKoHasPassword(Boolean(data.koreader.hasPassword));
+        setKoAllowReg(Boolean(data.koreader.allowRegistration));
+      }
       setHasPassword(Boolean(data.hasPassword));
       setTtsOpenaiApiKey("");
       setClearTtsApiKey(false);
@@ -710,6 +760,8 @@ export function SettingsWorkspace({
       setClearDeepgramApiKey(false);
       setNewPassword("");
       setClearPassword(false);
+      setKoPassword("");
+      setKoClearPassword(false);
       setStatusMsg({ type: "ok", text: "设置已保存到本地 SQLite" });
       onSaved?.();
     } catch {
@@ -2242,6 +2294,215 @@ export function SettingsWorkspace({
                           <Rss className="w-3.5 h-3.5" />
                           前往 OPDS
                         </Link>
+                      </div>
+                    </div>
+
+                    {/* KOReader Progress Sync (kosync) */}
+                    <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold">
+                            KOReader 进度同步（Kindle / Kobo / 墨水屏）
+                          </h3>
+                          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                            完整兼容官方 kosync 协议，让 Kindle / KOReader 与 Web 端双向共享 EPUB / PDF 阅读进度。
+                          </p>
+                        </div>
+                        <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={koEnabled}
+                            onChange={(e) => setKoEnabled(e.target.checked)}
+                            className="rounded accent-[var(--accent)]"
+                          />
+                          启用
+                        </label>
+                      </div>
+
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/70 p-3.5 space-y-3">
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                            自定义同步服务器地址（Custom Sync Server）
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <code className="flex-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] font-mono text-xs break-all">
+                              {koServerUrl || "/api/koreader"}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const val = koServerUrl || `${window.location.origin}/api/koreader`;
+                                const done = () => {
+                                  setKoCopiedUrl(true);
+                                  setTimeout(() => setKoCopiedUrl(false), 1800);
+                                };
+                                if (navigator.clipboard?.writeText && window.isSecureContext) {
+                                  navigator.clipboard.writeText(val).then(done).catch(() => {});
+                                } else {
+                                  const ta = document.createElement("textarea");
+                                  ta.value = val;
+                                  ta.style.position = "fixed";
+                                  ta.style.left = "-9999px";
+                                  document.body.appendChild(ta);
+                                  ta.select();
+                                  document.execCommand("copy");
+                                  document.body.removeChild(ta);
+                                  done();
+                                }
+                              }}
+                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs cursor-pointer"
+                            >
+                              {koCopiedUrl ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              {koCopiedUrl ? "已复制" : "复制"}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                              同步用户名
+                            </label>
+                            <input
+                              type="text"
+                              value={koUsername}
+                              onChange={(e) => setKoUsername(e.target.value)}
+                              placeholder="inkleaf"
+                              className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                              同步密码 {koHasPassword && "（已设置）"}
+                            </label>
+                            <input
+                              type="password"
+                              value={koPassword}
+                              onChange={(e) => {
+                                setKoPassword(e.target.value);
+                                setKoClearPassword(false);
+                              }}
+                              placeholder={
+                                koHasPassword
+                                  ? "留空保持当前同步密码"
+                                  : "设置供 KOReader 登录的密码"
+                              }
+                              className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                            {koHasPassword && (
+                              <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={koClearPassword}
+                                  onChange={(e) =>
+                                    setKoClearPassword(e.target.checked)
+                                  }
+                                  className="rounded accent-[var(--accent)]"
+                                />
+                                清除已保存的同步密码
+                              </label>
+                            )}
+                          </div>
+                        </div>
+
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-soft)] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={koAllowReg}
+                            onChange={(e) => setKoAllowReg(e.target.checked)}
+                            className="rounded accent-[var(--accent)]"
+                          />
+                          允许在 KOReader 设备端首次点击「注册」自动创建/绑定同步账号
+                        </label>
+
+                        <div className="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-2.5 text-[11px] text-[var(--text-muted)] space-y-1 leading-relaxed">
+                          <div className="font-medium text-[var(--text-soft)]">
+                            KOReader 配置步骤：
+                          </div>
+                          <div>
+                            1. 打开书籍 → 顶部菜单「工具（扳手图标）」→「进度同步」→「自定义同步服务器」，填入上方地址。
+                          </div>
+                          <div>
+                            2. 使用上方用户名与密码点击「登录」（若此处未设密码且已勾选允许注册，也可直接在 KOReader 点击「注册」）。
+                          </div>
+                          <div>
+                            3. 建议将「文档匹配方式」保持默认的「二进制（Binary）」，通过 OPDS 或下载同一电子书即可自动双向同步。
+                          </div>
+                        </div>
+
+                        {/* Recent KOReader sync activity */}
+                        <div className="space-y-1.5 pt-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-[var(--text-soft)]">
+                              最近 KOReader 同步记录（{koRecords.length}）
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const r = await fetch("/api/koreader/status", {
+                                  cache: "no-store",
+                                }).catch(() => null);
+                                if (r?.ok) {
+                                  const d = await r.json();
+                                  if (Array.isArray(d.records)) setKoRecords(d.records);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              刷新
+                            </button>
+                          </div>
+                          {koRecords.length === 0 ? (
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              暂无来自 KOReader 设备的同步记录。
+                            </p>
+                          ) : (
+                            <div className="space-y-1 max-h-40 overflow-y-auto">
+                              {koRecords.slice(0, 10).map((rec) => (
+                                <div
+                                  key={rec.document}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[11px]"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="font-medium truncate">
+                                      {rec.book_title || `未入库文档 (${rec.document.slice(0, 10)}…)`}
+                                    </div>
+                                    <div className="text-[10px] text-[var(--text-muted)] truncate">
+                                      {rec.device || "KOReader"} ·{" "}
+                                      {Math.round((rec.percentage || 0) * 100)}% ·{" "}
+                                      {new Date(rec.updated_at).toLocaleString()}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const r = await fetch(
+                                        `/api/koreader/status?document=${encodeURIComponent(
+                                          rec.document
+                                        )}`,
+                                        { method: "DELETE" }
+                                      );
+                                      if (r.ok) {
+                                        const d = await r.json();
+                                        if (Array.isArray(d.records))
+                                          setKoRecords(d.records);
+                                      }
+                                    }}
+                                    className="p-1 rounded text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
+                                    title="删除此同步记录"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
 

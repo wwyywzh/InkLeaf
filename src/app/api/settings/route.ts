@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
 import {
   getAiSettings,
+  getKoreaderSettings,
   getReaderSettings,
   getTtsSettings,
   saveAiSettings,
+  saveKoreaderSettings,
   saveReaderSettings,
   saveTtsSettings,
   setSettingRaw,
@@ -20,7 +22,12 @@ import {
   VALID_SANS_FONT_IDS,
   VALID_SERIF_FONT_IDS,
 } from "@/lib/reader-fonts";
-import { AiSettingsPublic, TtsProvider, TtsSettingsPublic } from "@/lib/types";
+import {
+  AiSettingsPublic,
+  KoreaderSettingsPublic,
+  TtsProvider,
+  TtsSettingsPublic,
+} from "@/lib/types";
 
 export const runtime = "nodejs";
 
@@ -65,6 +72,16 @@ function toPublicTtsSettings(): TtsSettingsPublic {
     deepgramApiKeyPreview: maskApiKey(tts.deepgramApiKey),
     deepgramVoice: tts.deepgramVoice,
     rate: tts.rate,
+  };
+}
+
+function toPublicKoreaderSettings(): KoreaderSettingsPublic {
+  const ko = getKoreaderSettings();
+  return {
+    enabled: ko.enabled,
+    username: ko.username,
+    hasPassword: ko.passwordHash.length > 0,
+    allowRegistration: ko.allowRegistration,
   };
 }
 
@@ -222,6 +239,7 @@ export async function GET(req: NextRequest) {
     reader: getReaderSettings(),
     ai: toPublicAiSettings(),
     tts: toPublicTtsSettings(),
+    koreader: toPublicKoreaderSettings(),
     hasPassword,
     envPasswordLocked,
   });
@@ -312,6 +330,28 @@ export async function PUT(req: NextRequest) {
     saveTtsSettings(patch);
   }
 
+  if (body.koreader && typeof body.koreader === "object") {
+    const patch: Parameters<typeof saveKoreaderSettings>[0] = {};
+    if (typeof body.koreader.enabled === "boolean") {
+      patch.enabled = body.koreader.enabled;
+    }
+    if (typeof body.koreader.username === "string") {
+      patch.username = body.koreader.username;
+    }
+    if (typeof body.koreader.allowRegistration === "boolean") {
+      patch.allowRegistration = body.koreader.allowRegistration;
+    }
+    if (body.koreader.clearPassword === true) {
+      patch.clearPassword = true;
+    } else if (
+      typeof body.koreader.password === "string" &&
+      body.koreader.password.trim().length > 0
+    ) {
+      patch.rawPassword = body.koreader.password;
+    }
+    saveKoreaderSettings(patch);
+  }
+
   let updatedPassword: string | null = null;
   if (
     typeof body.accessPassword === "string" &&
@@ -326,6 +366,7 @@ export async function PUT(req: NextRequest) {
     reader: getReaderSettings(),
     ai: toPublicAiSettings(),
     tts: toPublicTtsSettings(),
+    koreader: toPublicKoreaderSettings(),
     hasPassword: getActivePassword().length > 0,
     envPasswordLocked: Boolean(process.env.ACCESS_PASSWORD?.trim()),
   });

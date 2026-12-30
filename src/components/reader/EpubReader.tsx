@@ -1932,7 +1932,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             initialTitle = serverProg.chapter_title || "";
             lastLocalProgressAtRef.current = serverProg.updated_at;
             if (
-              serverProg.cfi !== localProg.cfi &&
+              (serverProg.cfi !== localProg.cfi ||
+                Math.abs((serverProg.percentage || 0) - (localProg.percentage || 0)) >=
+                  0.5) &&
               serverProg.updated_at - localProg.updated_at > 5000
             ) {
               // Keep local position in jump-back history so the reader can undo if needed

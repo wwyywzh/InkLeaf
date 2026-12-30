@@ -78,12 +78,49 @@ export interface Book {
   tags?: string[];
   // Phase 7: encrypted PDF indicator (raw password is never exposed on Book)
   is_encrypted?: boolean;
+  // Phase 9: KOReader util.partialMD5 document fingerprint
+  koreader_hash?: string | null;
   // Joined from reading_progress
   cfi?: string | null;
   percentage?: number;
   chapter_title?: string | null;
   progress_updated_at?: number | null;
 }
+
+export interface KoreaderSettings {
+  enabled: boolean;
+  username: string;
+  /** Lowercase 32-char hex MD5 of the sync password (matches KOReader x-auth-key) */
+  passwordHash: string;
+  allowRegistration: boolean;
+}
+
+export interface KoreaderSettingsPublic {
+  enabled: boolean;
+  username: string;
+  hasPassword: boolean;
+  allowRegistration: boolean;
+}
+
+export interface KoreaderSyncRecord {
+  document: string;
+  book_id: string | null;
+  book_title?: string | null;
+  book_format?: BookFormat | null;
+  username: string;
+  progress: string;
+  percentage: number; // 0..1
+  device: string;
+  device_id: string;
+  updated_at: number; // ms
+}
+
+export const DEFAULT_KOREADER_SETTINGS: KoreaderSettings = {
+  enabled: true,
+  username: "inkleaf",
+  passwordHash: "",
+  allowRegistration: true,
+};
 
 export interface PdfOcrCapabilities {
   available: boolean;
