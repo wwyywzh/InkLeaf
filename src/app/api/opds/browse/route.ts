@@ -49,6 +49,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ feed });
   } catch (err) {
     const message = err instanceof Error ? err.message : "加载 OPDS 目录失败";
+    // Calibre-Web/Calibre OPDS returns HTTP 404 with "No books found" for
+    // an empty search result; surface it as an empty feed instead of a 502.
+    if (searchQuery && message.includes("OPDS 服务器返回 404")) {
+      return NextResponse.json({
+        feed: {
+          title: "搜索无结果",
+          url: targetUrl,
+          kind: "acquisition",
+          entries: [],
+          nextUrl: null,
+          prevUrl: null,
+          searchUrl: searchHref || null,
+        },
+      });
+    }
     return NextResponse.json({ error: message }, { status: 502 });
   }
 }
