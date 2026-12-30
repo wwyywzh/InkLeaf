@@ -6,12 +6,15 @@ import {
   AlignLeft,
   BookOpen,
   Columns2,
+  Keyboard,
   Loader2,
   Monitor,
   ScrollText,
   Smartphone,
   Square,
+  Sun,
   Trash2,
+  Type,
   Upload,
   X,
 } from "lucide-react";
@@ -29,6 +32,7 @@ import {
   LATIN_SERIF_BUILTIN_FONTS,
   MONO_BUILTIN_FONTS,
 } from "@/lib/reader-fonts";
+import { DisplayComfortControls } from "./DisplayComfortControls";
 
 interface AppearancePanelProps {
   open: boolean;
@@ -38,6 +42,16 @@ interface AppearancePanelProps {
   onFontsChange: (fonts: CustomFontInfo[]) => void;
   onChange: (patch: Partial<ReaderSettings>) => void;
   onOpenFontSettings?: () => void;
+  onOpenShortcuts?: () => void;
+  fullscreen?: {
+    supported: boolean;
+    active: boolean;
+    onToggle: () => void;
+  };
+  wakeLock?: {
+    supported: boolean;
+    active: boolean;
+  };
   onClose: () => void;
 }
 
@@ -77,11 +91,15 @@ export function AppearancePanel({
   onFontsChange,
   onChange,
   onOpenFontSettings,
+  onOpenShortcuts,
+  fullscreen,
+  wakeLock,
   onClose,
 }: AppearancePanelProps) {
   const fontInputRef = useRef<HTMLInputElement>(null);
   const [uploadingFont, setUploadingFont] = useState(false);
   const [fontError, setFontError] = useState("");
+  const [tab, setTab] = useState<"typography" | "display">("typography");
 
   if (!open) return null;
 
@@ -137,10 +155,15 @@ export function AppearancePanel({
   return (
     <div className="fixed inset-0 z-40 flex items-end sm:items-start sm:justify-end bg-black/30 sm:bg-transparent">
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 w-full sm:w-[340px] max-h-[85vh] overflow-y-auto sm:mt-14 sm:mr-4 rounded-t-2xl sm:rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-5 space-y-5 safe-bottom">
-        <div className="flex items-center justify-between">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="排版与显示设置"
+        className="relative z-10 w-full sm:w-[356px] max-h-[85vh] overflow-y-auto sm:mt-14 sm:mr-4 rounded-t-2xl sm:rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-5 space-y-5 safe-bottom"
+      >
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold tracking-tight">排版与外观</h3>
+            <h3 className="text-sm font-semibold tracking-tight">排版与显示</h3>
             <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
               {deviceProfile === "mobile" ? (
                 <>
@@ -156,6 +179,8 @@ export function AppearancePanel({
             </p>
           </div>
           <button
+            type="button"
+            aria-label="关闭"
             onClick={onClose}
             className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
           >
@@ -163,6 +188,61 @@ export function AppearancePanel({
           </button>
         </div>
 
+        {/* Panel section switcher */}
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)]">
+          <button
+            type="button"
+            onClick={() => setTab("typography")}
+            className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
+              tab === "typography"
+                ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                : "text-[var(--text-muted)] hover:text-[var(--text-ink)]"
+            }`}
+          >
+            <Type className="w-3.5 h-3.5" />
+            排版与字体
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("display")}
+            className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
+              tab === "display"
+                ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                : "text-[var(--text-muted)] hover:text-[var(--text-ink)]"
+            }`}
+          >
+            <Sun className="w-3.5 h-3.5" />
+            护眼与手势
+          </button>
+        </div>
+
+        {tab === "display" ? (
+          <div className="space-y-4">
+            <DisplayComfortControls
+              settings={settings}
+              onChange={onChange}
+              fullscreen={fullscreen}
+              wakeLock={wakeLock}
+              compact
+            />
+            {onOpenShortcuts && (
+              <div className="pt-3 border-t border-[var(--border-subtle)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenShortcuts();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-xs font-medium cursor-pointer"
+                >
+                  <Keyboard className="w-3.5 h-3.5" />
+                  查看全部键盘快捷键 (?)
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-5">
         {/* Theme */}
         <div>
           <div className="text-xs text-[var(--text-muted)] mb-2">阅读主题</div>
@@ -707,6 +787,8 @@ export function AppearancePanel({
             className="w-4 h-4 accent-[var(--accent)] cursor-pointer"
           />
         </label>
+          </div>
+        )}
       </div>
     </div>
   );

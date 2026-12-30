@@ -49,6 +49,7 @@ import {
   getBuiltinFontStylesheetUrl,
   getCompositeReaderFontStack,
 } from "@/lib/reader-fonts";
+import { DisplayComfortControls } from "./reader/DisplayComfortControls";
 
 export type SettingsSectionId =
   | "reading"
@@ -352,6 +353,10 @@ export function SettingsWorkspace({
             setReader({
               ...DEFAULT_READER_SETTINGS,
               ...data.reader,
+              mobileGestures: {
+                ...DEFAULT_READER_SETTINGS.mobileGestures!,
+                ...(data.reader.mobileGestures || {}),
+              },
               mobileLayout: {
                 ...DEFAULT_READER_SETTINGS.mobileLayout,
                 ...(data.reader.mobileLayout || {}),
@@ -567,6 +572,10 @@ export function SettingsWorkspace({
           textAlign: reader.textAlign,
           overrideBookStyles: reader.overrideBookStyles,
           footerProgressMode: reader.footerProgressMode || "chapter",
+          brightness: reader.brightness ?? 100,
+          warmth: reader.warmth ?? 0,
+          keepScreenAwake: reader.keepScreenAwake ?? false,
+          mobileGestures: reader.mobileGestures,
           mobileLayout: reader.mobileLayout,
           desktopLayout: reader.desktopLayout,
         },
@@ -1278,6 +1287,23 @@ export function SettingsWorkspace({
                         className="w-4 h-4 accent-[var(--accent)] cursor-pointer"
                       />
                     </label>
+
+                    <div className="pt-4 border-t border-[var(--border-subtle)]">
+                      <DisplayComfortControls
+                        settings={reader}
+                        onChange={(patch) =>
+                          setReader((prev) => ({
+                            ...prev,
+                            ...patch,
+                            mobileGestures: {
+                              ...DEFAULT_READER_SETTINGS.mobileGestures,
+                              ...(prev.mobileGestures || {}),
+                              ...(patch.mobileGestures || {}),
+                            },
+                          }))
+                        }
+                      />
+                    </div>
                   </div>
                 )}
 

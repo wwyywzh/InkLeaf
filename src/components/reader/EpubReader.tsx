@@ -14,16 +14,17 @@ import {
   Download,
   Headphones,
   Image as ImageIcon,
+  Keyboard,
   List,
   Loader2,
+  Maximize,
+  Minimize,
   NotebookPen,
   Search,
   Sparkles,
   Type,
   Undo2,
   X,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import type BookType from "epubjs/types/book";
 import type RenditionType from "epubjs/types/rendition";
@@ -64,9 +65,21 @@ import { QuoteCardModal } from "../QuoteCardModal";
 import { SettingsModal } from "../SettingsModal";
 import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AppearancePanel } from "./AppearancePanel";
+import { ImageLightbox } from "./ImageLightbox";
 import { NavTab, NavigationDrawer, TocEntry } from "./NavigationDrawer";
 import { AiDrawer, PendingAiAction } from "./AiDrawer";
+import {
+  BrightnessDragHud,
+  ReaderDisplayOverlay,
+} from "./ReaderDisplayOverlay";
+import { ShortcutsModal } from "./ShortcutsModal";
 import { TtsPlayerBar } from "./TtsPlayerBar";
+import {
+  getSwipeThresholdPx,
+  resolveTapZoneAction,
+  useFullscreen,
+  useWakeLock,
+} from "./useReaderDisplayControls";
 
 interface EpubReaderProps {
   bookId: string;
@@ -217,6 +230,14 @@ function resolveSettingsForDevice(
         : layoutOverride?.spread ?? raw.spread ?? fallbackSpread,
     footerProgressMode:
       raw.footerProgressMode ?? DEFAULT_READER_SETTINGS.footerProgressMode,
+    brightness: raw.brightness ?? DEFAULT_READER_SETTINGS.brightness,
+    warmth: raw.warmth ?? DEFAULT_READER_SETTINGS.warmth,
+    keepScreenAwake:
+      raw.keepScreenAwake ?? DEFAULT_READER_SETTINGS.keepScreenAwake,
+    mobileGestures: {
+      ...DEFAULT_READER_SETTINGS.mobileGestures!,
+      ...(raw.mobileGestures || {}),
+    },
   };
 }
 
@@ -409,9 +430,18 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
   // Micro-interaction states
   const [navHistory, setNavHistory] = useState<NavHistoryEntry[]>([]);
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
-  const [lightboxZoom, setLightboxZoom] = useState<number>(1);
+  const [lightbox, setLightbox] = useState<{
+    src: string;
+    caption?: string;
+  } | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [dragBrightnessHud, setDragBrightnessHud] = useState<number | null>(null);
   const [footnote, setFootnote] = useState<FootnotePreview | null>(null);
+
+  const { isFullscreen, fullscreenSupported, toggleFullscreen } = useFullscreen();
+  const { wakeLockSupported, wakeLockActive } = useWakeLock(
+    Boolean(settings.keepScreenAwake)
+  );
 
   // Text selection popover + inline note composer
   const [selection, setSelection] = useState<{
@@ -451,6 +481,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   } | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const brightnessHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSettingsPatchRef = useRef<Partial<ReaderSettings>>({});
   const settingsRef = useRef(settings);
   const customFontsRef = useRef(customFonts);
@@ -464,6 +495,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const sliderStartCfiRef = useRef<string | null>(null);
   const toggleBookmarkRef = useRef<() => void>(() => {});
   const jumpBackRef = useRef<() => void>(() => {});
+  const handleUpdateSettingsRef = useRef<(patch: Partial<ReaderSettings>) => void>(
+    () => {}
+  );
+  const toggleFullscreenRef = useRef<() => void>(() => {});
 
   settingsRef.current = settings;
   customFontsRef.current = customFonts;
@@ -473,10 +508,14 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   spineIndexRef.current = spineIndex;
   navPinnedRef.current = navPinned;
   navHistoryRef.current = navHistory;
+  toggleFullscreenRef.current = () => {
+    void toggleFullscreen();
+  };
   modalOpenRef.current =
     settingsOpen ||
     appearanceOpen ||
-    Boolean(lightboxSrc) ||
+    shortcutsOpen ||
+    Boolean(lightbox) ||
     Boolean(quoteCardData);
 
   // Sync deviceProfile & desktop pinned sidebar preference on client mount (SSR-safe)
@@ -661,6 +700,37 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         },
         "code, pre, kbd, samp": {
           "font-family": `${monoFont} !important`,
+        },
+        ".inkleaf-table-scroll": {
+          display: "block !important",
+          width: "100% !important",
+          "max-width": "100% !important",
+          "overflow-x": "auto !important",
+          "-webkit-overflow-scrolling": "touch",
+          "overscroll-behavior-x": "contain",
+          "touch-action": "pan-x pan-y",
+          margin: "0.9em 0 !important",
+        },
+        ".inkleaf-table-scroll table": {
+          "border-collapse": "collapse",
+          "min-width": "100%",
+          "max-width": "none !important",
+          margin: "0 !important",
+        },
+        ".inkleaf-table-scroll th, .inkleaf-table-scroll td": {
+          border: `1px solid ${t.border}`,
+          padding: "0.35em 0.6em",
+          "min-width": "4.5em",
+          "vertical-align": "top",
+          color: `${t.fg}${force ? " !important" : ""}`,
+          background: force ? "transparent !important" : "transparent",
+        },
+        ".inkleaf-table-scroll th": {
+          "font-weight": "600",
+          background:
+            s.theme === "dark"
+              ? "rgba(255,255,255,0.06) !important"
+              : "rgba(0,0,0,0.04) !important",
         },
       };
 
@@ -1230,6 +1300,25 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             scheduleFontReadyReflow(doc, rendition);
           }
 
+          // Wrap complex top-level tables in horizontal-scroll containers (safe & idempotent)
+          try {
+            const tables = Array.from(doc.querySelectorAll("table"));
+            for (const table of tables) {
+              if (table.closest(".inkleaf-table-scroll")) continue;
+              if (table.parentElement?.closest("table")) continue; // nested table
+              // Skip full-page layout wrapper tables containing many paragraphs/headings
+              if (table.querySelectorAll("p, h1, h2, h3").length > 8) continue;
+              const parent = table.parentNode;
+              if (!parent) continue;
+              const wrapper = doc.createElement("div");
+              wrapper.className = "inkleaf-table-scroll";
+              parent.insertBefore(wrapper, table);
+              wrapper.appendChild(table);
+            }
+          } catch {
+            // ignore DOM errors on malformed XHTML
+          }
+
           // Prevent duplicate listener binding if epubjs re-emits rendered for same doc
           const flaggedDoc = doc as Document & { __inkleafBound?: boolean };
           if (flaggedDoc.__inkleafBound) {
@@ -1243,6 +1332,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           let touchStartTime = 0;
           let touchMoved = false;
           let lastTouchHandledAt = 0;
+          let touchStartTableEl: HTMLElement | null = null;
+          let touchStartTableScrollLeft = 0;
+          let edgeDragEligible = false;
+          let edgeDragActive = false;
+          let edgeDragStartBrightness = 100;
 
           const resolveSectionRelativeHref = (rawHref: string): string => {
             const hashIdx = rawHref.indexOf("#");
@@ -1287,21 +1381,43 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               return;
             }
             const ratio = computeViewportRatio(clientX, screenX);
-            if (ratio < 0.3) {
+            const action = resolveTapZoneAction(
+              ratio,
+              settingsRef.current.mobileGestures?.tapZones
+            );
+            if (action === "prev") {
               rendition.prev();
-            } else if (ratio > 0.7) {
+            } else if (action === "next") {
               rendition.next();
             } else {
               setBarsVisible((v) => !v);
             }
           };
 
+          const extractImageCaption = (el: Element): string | undefined => {
+            const figcaption = el
+              .closest("figure")
+              ?.querySelector("figcaption")
+              ?.textContent?.trim();
+            if (figcaption) return figcaption.slice(0, 200);
+            const alt = el.getAttribute("alt")?.trim();
+            if (alt) return alt.slice(0, 200);
+            const svgTitle = el
+              .closest("svg")
+              ?.querySelector("title")
+              ?.textContent?.trim();
+            if (svgTitle) return svgTitle.slice(0, 200);
+            return undefined;
+          };
+
           const tryOpenImage = (target: HTMLElement | null): boolean => {
             const imgEl = target?.closest("img") as HTMLImageElement | null;
             if (imgEl && imgEl.src) {
               if (isSafeLightboxUrl(imgEl.src)) {
-                setLightboxZoom(1);
-                setLightboxSrc(imgEl.src);
+                setLightbox({
+                  src: imgEl.src,
+                  caption: extractImageCaption(imgEl),
+                });
                 return true;
               }
               return false;
@@ -1313,9 +1429,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                 svgImage.getAttribute("xlink:href") ||
                 "";
               if (!rawHref) return false;
+              const caption = extractImageCaption(svgImage);
               if (isSafeLightboxUrl(rawHref)) {
-                setLightboxZoom(1);
-                setLightboxSrc(rawHref);
+                setLightbox({ src: rawHref, caption });
                 return true;
               }
               // Resolve relative EPUB archive path for SVG <image>
@@ -1330,8 +1446,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                   .createUrl(resolvedPath)
                   .then((blobUrl) => {
                     if (blobUrl && isSafeLightboxUrl(blobUrl)) {
-                      setLightboxZoom(1);
-                      setLightboxSrc(blobUrl);
+                      setLightbox({ src: blobUrl, caption });
                     }
                   })
                   .catch(() => {});
@@ -1425,10 +1540,32 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             "touchstart",
             (e: TouchEvent) => {
               if (e.touches.length === 1) {
-                touchStartScreenX = e.touches[0].screenX;
-                touchStartScreenY = e.touches[0].screenY;
+                const t = e.touches[0];
+                touchStartScreenX = t.screenX;
+                touchStartScreenY = t.screenY;
                 touchStartTime = Date.now();
                 touchMoved = false;
+                const targetEl = e.target as HTMLElement | null;
+                const tableWrapper = targetEl?.closest(
+                  ".inkleaf-table-scroll"
+                ) as HTMLElement | null;
+                touchStartTableEl =
+                  tableWrapper &&
+                  tableWrapper.scrollWidth > tableWrapper.clientWidth + 2
+                    ? tableWrapper
+                    : null;
+                touchStartTableScrollLeft = touchStartTableEl?.scrollLeft ?? 0;
+
+                const startRatio = computeViewportRatio(t.clientX, t.screenX);
+                edgeDragEligible =
+                  Boolean(settingsRef.current.mobileGestures?.edgeBrightnessDrag) &&
+                  !touchStartTableEl &&
+                  startRatio <= 0.14;
+                edgeDragActive = false;
+                edgeDragStartBrightness = settingsRef.current.brightness ?? 100;
+              } else {
+                edgeDragEligible = false;
+                edgeDragActive = false;
               }
             },
             { passive: true }
@@ -1438,18 +1575,73 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             "touchmove",
             (e: TouchEvent) => {
               if (e.touches.length !== 1) return;
-              const dx = Math.abs(e.touches[0].screenX - touchStartScreenX);
-              const dy = Math.abs(e.touches[0].screenY - touchStartScreenY);
-              if (dx > 12 || dy > 12) {
+              const rawDx = e.touches[0].screenX - touchStartScreenX;
+              const rawDy = e.touches[0].screenY - touchStartScreenY;
+              const absDx = Math.abs(rawDx);
+              const absDy = Math.abs(rawDy);
+              if (absDx > 12 || absDy > 12) {
                 touchMoved = true;
               }
+
+              if (edgeDragEligible) {
+                if (win.getSelection()?.toString()?.trim()) {
+                  edgeDragEligible = false;
+                  edgeDragActive = false;
+                  return;
+                }
+                if (!edgeDragActive && absDy > 16 && absDy > absDx * 1.4) {
+                  edgeDragActive = true;
+                }
+                if (edgeDragActive) {
+                  e.preventDefault();
+                  const deltaBrightness = (-rawDy / 220) * 60;
+                  const nextBrightness = Math.max(
+                    40,
+                    Math.min(100, Math.round(edgeDragStartBrightness + deltaBrightness))
+                  );
+                  if (nextBrightness !== settingsRef.current.brightness) {
+                    handleUpdateSettingsRef.current({ brightness: nextBrightness });
+                  }
+                  setDragBrightnessHud(nextBrightness);
+                }
+              }
             },
-            { passive: true }
+            { passive: false }
           );
+
+          const finishEdgeDrag = () => {
+            if (!edgeDragActive) return false;
+            edgeDragActive = false;
+            edgeDragEligible = false;
+            lastTouchHandledAt = Date.now();
+            if (brightnessHudTimerRef.current) {
+              clearTimeout(brightnessHudTimerRef.current);
+            }
+            brightnessHudTimerRef.current = setTimeout(() => {
+              setDragBrightnessHud(null);
+            }, 500);
+            return true;
+          };
+
+          doc.addEventListener("touchcancel", () => {
+            finishEdgeDrag();
+            edgeDragEligible = false;
+            touchStartTableEl = null;
+          });
 
           doc.addEventListener(
             "touchend",
             (e: TouchEvent) => {
+              if (finishEdgeDrag()) return;
+              edgeDragEligible = false;
+              const startedInScrollableTable = touchStartTableEl;
+              const tableScrollDelta = startedInScrollableTable
+                ? Math.abs(
+                    startedInScrollableTable.scrollLeft - touchStartTableScrollLeft
+                  )
+                : 0;
+              touchStartTableEl = null;
+
               if (e.changedTouches.length !== 1) return;
               const target = e.target as HTMLElement | null;
               if (target?.closest("a")) return;
@@ -1463,10 +1655,21 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               const selText = win.getSelection()?.toString()?.trim();
               if (selText) return;
 
-              // 1. Horizontal swipe in paginated mode
+              // If user scrolled inside a wide horizontal table, do not turn page or tap
+              if (tableScrollDelta > 4) {
+                lastTouchHandledAt = Date.now();
+                return;
+              }
+
+              // 1. Horizontal swipe in paginated mode (respects mobileGestures settings & wide tables)
+              const gestureCfg = settingsRef.current.mobileGestures;
+              const swipeEnabled = gestureCfg?.swipeTurnPage ?? true;
+              const swipeThreshold = getSwipeThresholdPx(gestureCfg?.swipeSensitivity);
               if (
                 settingsRef.current.flow === "paginated" &&
-                Math.abs(dx) > 40 &&
+                swipeEnabled &&
+                !startedInScrollableTable &&
+                Math.abs(dx) > swipeThreshold &&
                 Math.abs(dx) > Math.abs(dy) * 1.25
               ) {
                 lastTouchHandledAt = Date.now();
@@ -1531,8 +1734,15 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           );
 
           doc.addEventListener("keydown", (e: KeyboardEvent) => {
-            if (e.metaKey || e.ctrlKey || modalOpenRef.current) return;
-            if (
+            if (e.isComposing || e.metaKey || e.ctrlKey || modalOpenRef.current)
+              return;
+            if (e.key === "?") {
+              e.preventDefault();
+              setShortcutsOpen(true);
+            } else if (e.shiftKey && !e.altKey && (e.key === "F" || e.key === "f")) {
+              e.preventDefault();
+              toggleFullscreenRef.current();
+            } else if (
               e.key === "Backspace" ||
               (e.altKey && e.key === "ArrowLeft")
             ) {
@@ -1554,15 +1764,18 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             ) {
               e.preventDefault();
               rendition.prev();
-            } else if (e.key === "t" || e.key === "T") {
+            } else if (!e.altKey && (e.key === "t" || e.key === "T")) {
               e.preventDefault();
               setNavTab("toc");
               setNavOpen((v) => !v);
-            } else if (e.key === "f" || e.key === "F" || e.key === "/") {
+            } else if (
+              !e.altKey &&
+              ((!e.shiftKey && e.key === "f") || e.key === "/")
+            ) {
               e.preventDefault();
               setNavTab("search");
               setNavOpen(true);
-            } else if (e.key === "b" || e.key === "B") {
+            } else if (!e.altKey && (e.key === "b" || e.key === "B")) {
               e.preventDefault();
               toggleBookmarkRef.current();
             } else if (e.key === "[") {
@@ -1583,7 +1796,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                 rendition.display(item.href);
               }
             } else if (e.key === "Escape") {
-              setLightboxSrc(null);
+              setLightbox(null);
+              setShortcutsOpen(false);
               setFootnote(null);
               setAiOpen(false);
               setAppearanceOpen(false);
@@ -1917,6 +2131,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   // Global keyboard shortcuts when focus is outside iframe
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (
@@ -1933,7 +2148,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       if (e.metaKey || e.ctrlKey) return;
 
       if (e.key === "Escape") {
-        setLightboxSrc(null);
+        setLightbox(null);
+        setShortcutsOpen(false);
         setFootnote(null);
         setAiOpen(false);
         setAppearanceOpen(false);
@@ -1945,7 +2161,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       // Don't hijack reader shortcuts while a modal/popover/lightbox is open
       if (modalOpenRef.current) return;
 
-      if (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) {
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+      } else if (e.shiftKey && !e.altKey && (e.key === "F" || e.key === "f")) {
+        e.preventDefault();
+        toggleFullscreenRef.current();
+      } else if (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) {
         e.preventDefault();
         jumpBackRef.current();
       } else if (
@@ -1964,15 +2186,18 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       ) {
         e.preventDefault();
         renditionRef.current?.prev();
-      } else if (e.key === "t" || e.key === "T") {
+      } else if (!e.altKey && (e.key === "t" || e.key === "T")) {
         e.preventDefault();
         setNavTab("toc");
         setNavOpen((v) => !v);
-      } else if (e.key === "f" || e.key === "F" || e.key === "/") {
+      } else if (
+        !e.altKey &&
+        ((!e.shiftKey && e.key === "f") || e.key === "/")
+      ) {
         e.preventDefault();
         setNavTab("search");
         setNavOpen(true);
-      } else if (e.key === "b" || e.key === "B") {
+      } else if (!e.altKey && (e.key === "b" || e.key === "B")) {
         e.preventDefault();
         toggleBookmarkRef.current();
       } else if (e.key === "[") {
@@ -2003,11 +2228,14 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [pushNavHistory]);
 
-  // Clean up debounced settings timer on unmount
+  // Clean up debounced settings & HUD timers on unmount
   useEffect(() => {
     return () => {
       if (settingsSaveTimerRef.current) {
         clearTimeout(settingsSaveTimerRef.current);
+      }
+      if (brightnessHudTimerRef.current) {
+        clearTimeout(brightnessHudTimerRef.current);
       }
     };
   }, []);
@@ -2039,16 +2267,43 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         ? { ...(cur.desktopLayout || {}), ...layoutPatch }
         : cur.desktopLayout;
 
+    const nextMobileGestures = patch.mobileGestures
+      ? {
+          ...DEFAULT_READER_SETTINGS.mobileGestures!,
+          ...(cur.mobileGestures || {}),
+          ...patch.mobileGestures,
+        }
+      : cur.mobileGestures;
+
     const next: ReaderSettings = {
       ...cur,
       ...patch,
       mobileLayout: nextMobileLayout,
       desktopLayout: nextDesktopLayout,
+      mobileGestures: nextMobileGestures,
     };
 
     const needRemount =
       (patch.flow !== undefined && patch.flow !== cur.flow) ||
       (patch.spread !== undefined && patch.spread !== cur.spread);
+
+    const needThemeApply =
+      patch.theme !== undefined ||
+      patch.fontSize !== undefined ||
+      patch.lineHeight !== undefined ||
+      patch.fontFamily !== undefined ||
+      patch.cjkFont !== undefined ||
+      patch.serifFont !== undefined ||
+      patch.sansFont !== undefined ||
+      patch.monoFont !== undefined ||
+      patch.customFont !== undefined ||
+      patch.fontWeight !== undefined ||
+      patch.paragraphSpacing !== undefined ||
+      patch.textIndent !== undefined ||
+      patch.textAlign !== undefined ||
+      patch.overrideBookStyles !== undefined ||
+      patch.marginHorizontal !== undefined ||
+      patch.marginVertical !== undefined;
 
     settingsRef.current = next;
     setSettings(next);
@@ -2061,7 +2316,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         currentAnchorRef.current,
         percentageRef.current
       );
-    } else if (renditionRef.current) {
+    } else if (needThemeApply && renditionRef.current) {
       applyThemeToRendition(renditionRef.current, next);
     }
 
@@ -2086,6 +2341,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       serverPatch.overrideBookStyles = patch.overrideBookStyles;
     if (patch.footerProgressMode !== undefined)
       serverPatch.footerProgressMode = patch.footerProgressMode;
+    if (patch.brightness !== undefined) serverPatch.brightness = patch.brightness;
+    if (patch.warmth !== undefined) serverPatch.warmth = patch.warmth;
+    if (patch.keepScreenAwake !== undefined)
+      serverPatch.keepScreenAwake = patch.keepScreenAwake;
+    if (patch.mobileGestures !== undefined)
+      serverPatch.mobileGestures = nextMobileGestures;
 
     if (Object.keys(layoutPatch).length > 0) {
       if (profile === "mobile") {
@@ -2108,6 +2369,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       }).catch(() => {});
     }, 300);
   }
+  handleUpdateSettingsRef.current = handleUpdateSettings;
 
   function cycleFooterProgressMode() {
     const curMode: FooterProgressMode = settingsRef.current.footerProgressMode || "chapter";
@@ -2799,9 +3061,31 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                 className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
                   appearanceOpen ? "bg-[var(--accent-soft)]" : ""
                 }`}
-                title="排版与主题"
+                title="排版、护眼与手势"
               >
                 <Type className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+              {fullscreenSupported && (
+                <button
+                  onClick={() => void toggleFullscreen()}
+                  className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                    isFullscreen ? "bg-[var(--accent-soft)]" : ""
+                  }`}
+                  title={isFullscreen ? "退出全屏 (Shift+F)" : "进入全屏 (Shift+F)"}
+                >
+                  {isFullscreen ? (
+                    <Minimize className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                  ) : (
+                    <Maximize className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                  )}
+                </button>
+              )}
+              <button
+                onClick={() => setShortcutsOpen(true)}
+                className="hidden sm:inline-flex p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                title="快捷键帮助 (?)"
+              >
+                <Keyboard className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </button>
               <a
                 href={`/api/books/${bookId}/file?download=1`}
@@ -3329,68 +3613,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         </div>
       </div>
 
-      {/* Image Lightbox Modal */}
-      {lightboxSrc && (
-        <div
-          className="fixed inset-0 z-50 bg-black/88 backdrop-blur-xs flex p-4 overflow-auto"
-          onClick={() => setLightboxSrc(null)}
-        >
-          <div
-            className="fixed top-4 right-4 z-10 flex items-center gap-1.5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              onClick={() =>
-                setLightboxZoom((z) => Math.max(1, Math.round((z - 0.5) * 10) / 10))
-              }
-              className="p-2 rounded-lg bg-white/12 hover:bg-white/22 text-white cursor-pointer"
-              title="缩小"
-            >
-              <ZoomOut className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() =>
-                setLightboxZoom((z) => (z >= 2.5 ? 1 : Math.round((z + 0.75) * 100) / 100))
-              }
-              className="px-2.5 py-1.5 rounded-lg bg-white/12 hover:bg-white/22 text-white text-xs tabular-nums cursor-pointer"
-              title="放大"
-            >
-              <span className="inline-flex items-center gap-1">
-                <ZoomIn className="w-3.5 h-3.5" />
-                {Math.round(lightboxZoom * 100)}%
-              </span>
-            </button>
-            <button
-              onClick={() => setLightboxSrc(null)}
-              className="p-2 rounded-lg bg-white/12 hover:bg-white/22 text-white cursor-pointer"
-              title="关闭 (Esc)"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div
-            className="m-auto p-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={lightboxSrc}
-              alt="插图预览"
-              onClick={() => setLightboxZoom((z) => (z === 1 ? 1.75 : 1))}
-              style={
-                lightboxZoom > 1
-                  ? { width: `${Math.round(lightboxZoom * 70)}vw`, maxWidth: "none" }
-                  : undefined
-              }
-              className={`block rounded-lg transition-all duration-150 ${
-                lightboxZoom > 1
-                  ? "h-auto cursor-zoom-out"
-                  : "max-w-[92vw] max-h-[84vh] object-contain cursor-zoom-in"
-              }`}
-            />
-          </div>
-        </div>
-      )}
+      <ImageLightbox
+        src={lightbox?.src ?? null}
+        caption={lightbox?.caption}
+        onClose={() => setLightbox(null)}
+      />
 
       <AppearancePanel
         open={appearanceOpen}
@@ -3402,6 +3629,21 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         onOpenFontSettings={() => {
           setAppearanceOpen(false);
           openSettingsAt("fonts");
+        }}
+        onOpenShortcuts={() => {
+          setAppearanceOpen(false);
+          setShortcutsOpen(true);
+        }}
+        fullscreen={{
+          supported: fullscreenSupported,
+          active: isFullscreen,
+          onToggle: () => {
+            void toggleFullscreen();
+          },
+        }}
+        wakeLock={{
+          supported: wakeLockSupported,
+          active: wakeLockActive,
         }}
         onClose={() => setAppearanceOpen(false)}
       />
@@ -3432,6 +3674,20 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         data={quoteCardData}
         onClose={() => setQuoteCardData(null)}
       />
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        mode="epub"
+        onClose={() => setShortcutsOpen(false)}
+      />
+
+      <ReaderDisplayOverlay
+        brightness={settings.brightness ?? 100}
+        warmth={settings.warmth ?? 0}
+        theme={settings.theme}
+      />
+
+      <BrightnessDragHud brightness={dragBrightnessHud} />
     </div>
   );
 }

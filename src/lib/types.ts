@@ -136,6 +136,15 @@ export type FooterProgressMode =
   | "pages"
   | "time"
   | "hidden";
+export type TapZonePreset = "standard" | "both-next" | "inverted" | "menu-only";
+export type SwipeSensitivity = "sensitive" | "normal" | "firm";
+
+export interface MobileGestureSettings {
+  tapZones: TapZonePreset;
+  swipeTurnPage: boolean;
+  swipeSensitivity: SwipeSensitivity;
+  edgeBrightnessDrag: boolean;
+}
 
 export interface DeviceLayoutSettings {
   fontSize: number; // 14 - 28
@@ -161,6 +170,11 @@ export interface ReaderSettings extends DeviceLayoutSettings {
   textAlign: ReaderTextAlign;
   overrideBookStyles: boolean;
   footerProgressMode: FooterProgressMode;
+  // Phase 6: display comfort, Wake Lock & mobile gestures
+  brightness: number; // 40 - 100 (%)
+  warmth: number; // 0 - 60 (%)
+  keepScreenAwake: boolean;
+  mobileGestures: MobileGestureSettings;
   // Separate layout memory for phone (<640px) vs desktop (>=640px)
   mobileLayout?: Partial<DeviceLayoutSettings>;
   desktopLayout?: Partial<DeviceLayoutSettings>;
@@ -353,6 +367,15 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   textAlign: "left",
   overrideBookStyles: true,
   footerProgressMode: "chapter",
+  brightness: 100,
+  warmth: 0,
+  keepScreenAwake: false,
+  mobileGestures: {
+    tapZones: "standard",
+    swipeTurnPage: true,
+    swipeSensitivity: "normal",
+    edgeBrightnessDrag: false,
+  },
   mobileLayout: {
     fontSize: 18,
     lineHeight: 1.75,

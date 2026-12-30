@@ -1739,6 +1739,10 @@ export function getReaderSettings(): ReaderSettings {
     return {
       ...DEFAULT_READER_SETTINGS,
       ...parsed,
+      mobileGestures: {
+        ...DEFAULT_READER_SETTINGS.mobileGestures,
+        ...(parsed.mobileGestures || {}),
+      },
       mobileLayout: {
         ...DEFAULT_READER_SETTINGS.mobileLayout,
         ...(parsed.mobileLayout
@@ -1765,6 +1769,10 @@ export function saveReaderSettings(
   const merged: ReaderSettings = {
     ...current,
     ...patch,
+    mobileGestures: {
+      ...current.mobileGestures,
+      ...(patch.mobileGestures || {}),
+    },
     mobileLayout: {
       ...current.mobileLayout,
       ...(patch.mobileLayout || {}),

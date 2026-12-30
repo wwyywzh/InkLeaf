@@ -16,10 +16,13 @@ import {
   FileText,
   Headphones,
   Image as ImageIcon,
+  Keyboard,
   List,
   Loader2,
+  Maximize,
   Maximize2,
   MessageSquarePlus,
+  Minimize,
   Moon,
   ScrollText,
   Search,
@@ -59,8 +62,20 @@ import { QuoteCardModal } from "../QuoteCardModal";
 import { SettingsModal } from "../SettingsModal";
 import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AiDrawer, PendingAiAction } from "./AiDrawer";
+import { DisplayComfortControls } from "./DisplayComfortControls";
 import { NavigationDrawer, NavTab, TocEntry } from "./NavigationDrawer";
+import {
+  BrightnessDragHud,
+  ReaderDisplayOverlay,
+} from "./ReaderDisplayOverlay";
+import { ShortcutsModal } from "./ShortcutsModal";
 import { TtsPlayerBar } from "./TtsPlayerBar";
+import {
+  getSwipeThresholdPx,
+  resolveTapZoneAction,
+  useFullscreen,
+  useWakeLock,
+} from "./useReaderDisplayControls";
 
 const NAV_PIN_STORAGE_KEY = "inkleaf_nav_pinned";
 const SCROLL_RENDER_RADIUS = 3;
@@ -103,6 +118,14 @@ function resolvePdfSettingsForDevice(
       layoutOverride?.marginVertical ?? raw.marginVertical ?? fallbackVertical,
     footerProgressMode:
       raw.footerProgressMode ?? DEFAULT_READER_SETTINGS.footerProgressMode,
+    brightness: raw.brightness ?? DEFAULT_READER_SETTINGS.brightness,
+    warmth: raw.warmth ?? DEFAULT_READER_SETTINGS.warmth,
+    keepScreenAwake:
+      raw.keepScreenAwake ?? DEFAULT_READER_SETTINGS.keepScreenAwake,
+    mobileGestures: {
+      ...DEFAULT_READER_SETTINGS.mobileGestures!,
+      ...(raw.mobileGestures || {}),
+    },
   };
 }
 
@@ -622,11 +645,19 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const [navTab, setNavTab] = useState<NavTab>("toc");
   const [aiOpen, setAiOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
+  const [displayPanelOpen, setDisplayPanelOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [dragBrightnessHud, setDragBrightnessHud] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("reading");
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [pageSyncVersion, setPageSyncVersion] = useState(0);
   const [pendingAiAction, setPendingAiAction] = useState<PendingAiAction | null>(null);
+
+  const { isFullscreen, fullscreenSupported, toggleFullscreen } = useFullscreen();
+  const { wakeLockSupported, wakeLockActive } = useWakeLock(
+    Boolean(settings.keepScreenAwake)
+  );
 
   // Selection popover + inline note composer
   const [selection, setSelection] = useState<{
@@ -671,6 +702,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const suppressObserverSyncUntilRef = useRef(0);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const brightnessHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSettingsPatchRef = useRef<Partial<ReaderSettings>>({});
   const latestProgressRef = useRef<{
     cfi: string;
     percentage: number;
@@ -680,6 +714,23 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     anchor: ReadingAnchor;
   } | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  const edgeDragRef = useRef<{
+    eligible: boolean;
+    active: boolean;
+    startX: number;
+    startY: number;
+    startBrightness: number;
+  }>({
+    eligible: false,
+    active: false,
+    startX: 0,
+    startY: 0,
+    startBrightness: 100,
+  });
+  const lastEdgeDragAtRef = useRef(0);
+  const handleUpdateDisplaySettingsRef = useRef<
+    (patch: Partial<ReaderSettings>) => void
+  >(() => {});
 
   currentPageRef.current = currentPage;
   numPagesRef.current = numPages;
@@ -1462,14 +1513,107 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     }
   }
 
+  // Clean up debounced settings & HUD timers on unmount
+  useEffect(() => {
+    return () => {
+      if (settingsSaveTimerRef.current) {
+        clearTimeout(settingsSaveTimerRef.current);
+      }
+      if (brightnessHudTimerRef.current) {
+        clearTimeout(brightnessHudTimerRef.current);
+      }
+    };
+  }, []);
+
+  function handleUpdateDisplaySettings(patch: Partial<ReaderSettings>) {
+    const cur = settingsRef.current;
+    const nextMobileGestures = patch.mobileGestures
+      ? {
+          ...DEFAULT_READER_SETTINGS.mobileGestures!,
+          ...(cur.mobileGestures || {}),
+          ...patch.mobileGestures,
+        }
+      : cur.mobileGestures;
+
+    const next: ReaderSettings = {
+      ...cur,
+      ...patch,
+      mobileGestures: nextMobileGestures,
+    };
+
+    rawSettingsRef.current = {
+      ...rawSettingsRef.current,
+      ...patch,
+      mobileGestures: nextMobileGestures,
+    };
+    settingsRef.current = next;
+    setSettings(next);
+
+    const serverPatch: Partial<ReaderSettings> = {
+      ...pendingSettingsPatchRef.current,
+    };
+    if (patch.theme !== undefined) serverPatch.theme = patch.theme;
+    if (patch.footerProgressMode !== undefined)
+      serverPatch.footerProgressMode = patch.footerProgressMode;
+    if (patch.brightness !== undefined) serverPatch.brightness = patch.brightness;
+    if (patch.warmth !== undefined) serverPatch.warmth = patch.warmth;
+    if (patch.keepScreenAwake !== undefined)
+      serverPatch.keepScreenAwake = patch.keepScreenAwake;
+    if (patch.mobileGestures !== undefined)
+      serverPatch.mobileGestures = nextMobileGestures;
+
+    pendingSettingsPatchRef.current = serverPatch;
+    if (settingsSaveTimerRef.current) clearTimeout(settingsSaveTimerRef.current);
+    settingsSaveTimerRef.current = setTimeout(() => {
+      const payload = pendingSettingsPatchRef.current;
+      pendingSettingsPatchRef.current = {};
+      if (Object.keys(payload).length === 0) return;
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reader: payload }),
+      }).catch(() => {});
+    }, 300);
+  }
+  handleUpdateDisplaySettingsRef.current = handleUpdateDisplaySettings;
+
+  // Non-passive touchmove listener on PDF viewport for smooth left-edge brightness drag
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const onTouchMove = (e: TouchEvent) => {
+      const drag = edgeDragRef.current;
+      if (edgeDragRef.current.eligible && e.touches.length === 1) {
+        if (window.getSelection()?.toString().trim()) {
+          drag.eligible = false;
+          drag.active = false;
+          return;
+        }
+        const dx = e.touches[0].clientX - drag.startX;
+        const dy = e.touches[0].clientY - drag.startY;
+        if (!drag.active && Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+          drag.active = true;
+        }
+        if (drag.active) {
+          e.preventDefault();
+          const deltaBrightness = (-dy / 220) * 60;
+          const nextBrightness = Math.max(
+            40,
+            Math.min(100, Math.round(drag.startBrightness + deltaBrightness))
+          );
+          if (nextBrightness !== settingsRef.current.brightness) {
+            handleUpdateDisplaySettingsRef.current({ brightness: nextBrightness });
+          }
+          setDragBrightnessHud(nextBrightness);
+        }
+      }
+    };
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    return () => el.removeEventListener("touchmove", onTouchMove);
+  }, [authLocked]);
+
   function handleCycleTheme(nextTheme: ReaderTheme) {
-    rawSettingsRef.current = { ...rawSettingsRef.current, theme: nextTheme };
-    setSettings((prev) => ({ ...prev, theme: nextTheme }));
-    fetch("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reader: { theme: nextTheme } }),
-    }).catch(() => {});
+    handleUpdateDisplaySettings({ theme: nextTheme });
   }
 
   function cycleFooterProgressMode() {
@@ -1478,16 +1622,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     const nextIdx =
       (FOOTER_MODE_ORDER.indexOf(curMode) + 1) % FOOTER_MODE_ORDER.length;
     const nextMode = FOOTER_MODE_ORDER[nextIdx];
-    rawSettingsRef.current = {
-      ...rawSettingsRef.current,
-      footerProgressMode: nextMode,
-    };
-    setSettings((prev) => ({ ...prev, footerProgressMode: nextMode }));
-    fetch("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reader: { footerProgressMode: nextMode } }),
-    }).catch(() => {});
+    handleUpdateDisplaySettings({ footerProgressMode: nextMode });
     if (nextMode === "hidden") {
       setSyncNotice("已隐藏纸书页脚，点击屏幕中央可随时重新开启");
       if (syncNoticeTimerRef.current) clearTimeout(syncNoticeTimerRef.current);
@@ -1560,7 +1695,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   // Keyboard shortcuts (ignore browser modifier combos & editable targets)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       const targetEl = e.target as HTMLElement | null;
       const tag = targetEl?.tagName;
       if (
@@ -1571,14 +1706,37 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       ) {
         return;
       }
-      if (settingsOpen || Boolean(quoteCardData)) return;
 
       if (e.key === "Escape") {
+        if (displayPanelOpen) {
+          setDisplayPanelOpen(false);
+          return;
+        }
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+          return;
+        }
         setSelection(null);
         setSelectionNoteOpen(false);
         return;
       }
+
       if (
+        settingsOpen ||
+        shortcutsOpen ||
+        displayPanelOpen ||
+        Boolean(quoteCardData)
+      ) {
+        return;
+      }
+
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+      } else if (e.shiftKey && (e.key === "F" || e.key === "f")) {
+        e.preventDefault();
+        void toggleFullscreen();
+      } else if (
         e.key === "ArrowRight" ||
         e.key === "PageDown" ||
         (e.key === " " && !e.shiftKey && viewMode === "single")
@@ -1617,12 +1775,15 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    displayPanelOpen,
     goToPage,
     handleToggleBookmark,
     handleZoomIn,
     handleZoomOut,
     quoteCardData,
     settingsOpen,
+    shortcutsOpen,
+    toggleFullscreen,
     viewMode,
   ]);
 
@@ -1888,11 +2049,37 @@ export function PdfReader({ bookId }: PdfReaderProps) {
               </button>
 
               <button
-                onClick={() => openSettingsAt("reading")}
-                className="p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                title="阅读与页眉页脚设置"
+                onClick={() => setDisplayPanelOpen((v) => !v)}
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  displayPanelOpen ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="护眼、亮度与手势设置"
               >
                 <SlidersHorizontal className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              {fullscreenSupported && (
+                <button
+                  onClick={() => void toggleFullscreen()}
+                  className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                    isFullscreen ? "bg-[var(--accent-soft)]" : ""
+                  }`}
+                  title={isFullscreen ? "退出全屏 (Shift+F)" : "进入全屏 (Shift+F)"}
+                >
+                  {isFullscreen ? (
+                    <Minimize className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                  ) : (
+                    <Maximize className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                  )}
+                </button>
+              )}
+
+              <button
+                onClick={() => setShortcutsOpen(true)}
+                className="hidden sm:inline-flex p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                title="快捷键帮助 (?)"
+              >
+                <Keyboard className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </button>
 
               <a
@@ -2099,21 +2286,65 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           }}
           onTouchStart={(e) => {
             if (e.touches.length === 1) {
+              const t = e.touches[0];
               touchStartRef.current = {
-                x: e.touches[0].clientX,
-                y: e.touches[0].clientY,
+                x: t.clientX,
+                y: t.clientY,
                 t: Date.now(),
               };
+              const rect = e.currentTarget.getBoundingClientRect();
+              const startRatio = (t.clientX - rect.left) / Math.max(1, rect.width);
+              edgeDragRef.current = {
+                eligible:
+                  Boolean(settingsRef.current.mobileGestures?.edgeBrightnessDrag) &&
+                  startRatio <= 0.14,
+                active: false,
+                startX: t.clientX,
+                startY: t.clientY,
+                startBrightness: settingsRef.current.brightness ?? 100,
+              };
             } else {
-              // Cancel swipe tracking on multi-touch pinch gestures
+              // Cancel swipe & edge-drag tracking on multi-touch pinch gestures
               touchStartRef.current = null;
+              edgeDragRef.current.eligible = false;
+              edgeDragRef.current.active = false;
             }
+          }}
+          onTouchCancel={() => {
+            touchStartRef.current = null;
+            if (edgeDragRef.current.active) {
+              lastEdgeDragAtRef.current = Date.now();
+              if (brightnessHudTimerRef.current) {
+                clearTimeout(brightnessHudTimerRef.current);
+              }
+              brightnessHudTimerRef.current = setTimeout(() => {
+                setDragBrightnessHud(null);
+              }, 500);
+            }
+            edgeDragRef.current.eligible = false;
+            edgeDragRef.current.active = false;
           }}
           onTouchEnd={(e) => {
             const start = touchStartRef.current;
             touchStartRef.current = null;
+            if (edgeDragRef.current.active) {
+              edgeDragRef.current.active = false;
+              edgeDragRef.current.eligible = false;
+              lastEdgeDragAtRef.current = Date.now();
+              if (brightnessHudTimerRef.current) {
+                clearTimeout(brightnessHudTimerRef.current);
+              }
+              brightnessHudTimerRef.current = setTimeout(() => {
+                setDragBrightnessHud(null);
+              }, 500);
+              return;
+            }
+            edgeDragRef.current.eligible = false;
+            const gestureCfg = settingsRef.current.mobileGestures;
+            const swipeEnabled = gestureCfg?.swipeTurnPage ?? true;
             if (
               !start ||
+              !swipeEnabled ||
               viewMode !== "single" ||
               e.touches.length > 0 ||
               e.changedTouches.length !== 1
@@ -2133,12 +2364,18 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 return;
               }
             }
-            if (dt < 500 && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+            const swipeThreshold = getSwipeThresholdPx(gestureCfg?.swipeSensitivity);
+            if (
+              dt < 500 &&
+              Math.abs(dx) > swipeThreshold &&
+              Math.abs(dx) > Math.abs(dy) * 1.4
+            ) {
               if (dx < 0) goToPage(currentPageRef.current + 1);
               else goToPage(currentPageRef.current - 1);
             }
           }}
           onClick={(e) => {
+            if (Date.now() - lastEdgeDragAtRef.current < 400) return;
             const target = e.target as HTMLElement | null;
             if (target?.closest("button, a, input, textarea")) return;
             const selText = window.getSelection()?.toString().trim() || "";
@@ -2151,11 +2388,15 @@ export function PdfReader({ bookId }: PdfReaderProps) {
             if (viewMode === "single" && !target?.closest(".pdf-text-layer span")) {
               const rect = e.currentTarget.getBoundingClientRect();
               const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
-              if (ratio < 0.22) {
+              const action = resolveTapZoneAction(
+                ratio,
+                settingsRef.current.mobileGestures?.tapZones
+              );
+              if (action === "prev") {
                 goToPage(currentPageRef.current - 1);
                 return;
               }
-              if (ratio > 0.78) {
+              if (action === "next") {
                 goToPage(currentPageRef.current + 1);
                 return;
               }
@@ -2579,6 +2820,92 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         data={quoteCardData}
         onClose={() => setQuoteCardData(null)}
       />
+
+      {displayPanelOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-start sm:justify-end sm:pt-14 sm:pr-4 bg-black/25 sm:bg-transparent"
+          onClick={() => setDisplayPanelOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="PDF 护眼、显示与手势设置"
+            className="w-full sm:w-[340px] max-h-[82vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl p-4 space-y-4 safe-bottom"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-sm font-semibold">
+                <Sun className="w-4 h-4" />
+                <span>护眼与手势</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDisplayPanelOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
+                aria-label="关闭设置面板"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <DisplayComfortControls
+              settings={settings}
+              onChange={handleUpdateDisplaySettings}
+              fullscreen={{
+                supported: fullscreenSupported,
+                active: isFullscreen,
+                onToggle: () => {
+                  void toggleFullscreen();
+                },
+              }}
+              wakeLock={{
+                supported: wakeLockSupported,
+                active: wakeLockActive,
+              }}
+              compact
+            />
+
+            <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDisplayPanelOpen(false);
+                  openSettingsAt("reading");
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-ink)] transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                页眉页脚与全局阅读设置
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDisplayPanelOpen(false);
+                  setShortcutsOpen(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-ink)] transition-colors cursor-pointer"
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+                查看全部键盘快捷键 (?)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        mode="pdf"
+        onClose={() => setShortcutsOpen(false)}
+      />
+
+      <ReaderDisplayOverlay
+        brightness={settings.brightness ?? 100}
+        warmth={settings.warmth ?? 0}
+        theme={settings.theme}
+      />
+
+      <BrightnessDragHud brightness={dragBrightnessHud} />
     </div>
   );
 }

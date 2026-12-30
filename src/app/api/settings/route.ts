@@ -78,10 +78,39 @@ const VALID_FOOTER_MODES = new Set([
   "time",
   "hidden",
 ]);
+const VALID_TAP_ZONES = new Set([
+  "standard",
+  "both-next",
+  "inverted",
+  "menu-only",
+]);
+const VALID_SWIPE_SENSITIVITIES = new Set(["sensitive", "normal", "firm"]);
 
 function clampNum(v: unknown, min: number, max: number): number | undefined {
   if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
   return Math.max(min, Math.min(max, v));
+}
+
+function sanitizeMobileGesturesPatch(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof obj.tapZones === "string" && VALID_TAP_ZONES.has(obj.tapZones)) {
+    out.tapZones = obj.tapZones;
+  }
+  if (typeof obj.swipeTurnPage === "boolean") {
+    out.swipeTurnPage = obj.swipeTurnPage;
+  }
+  if (
+    typeof obj.swipeSensitivity === "string" &&
+    VALID_SWIPE_SENSITIVITIES.has(obj.swipeSensitivity)
+  ) {
+    out.swipeSensitivity = obj.swipeSensitivity;
+  }
+  if (typeof obj.edgeBrightnessDrag === "boolean") {
+    out.edgeBrightnessDrag = obj.edgeBrightnessDrag;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function sanitizeLayoutPatch(raw: unknown) {
@@ -152,6 +181,16 @@ function sanitizeReaderPatch(raw: Record<string, unknown>) {
   ) {
     out.footerProgressMode = raw.footerProgressMode;
   }
+
+  const brightness = clampNum(raw.brightness, 40, 100);
+  if (brightness !== undefined) out.brightness = Math.round(brightness);
+  const warmth = clampNum(raw.warmth, 0, 60);
+  if (warmth !== undefined) out.warmth = Math.round(warmth);
+  if (typeof raw.keepScreenAwake === "boolean") {
+    out.keepScreenAwake = raw.keepScreenAwake;
+  }
+  const mobileGestures = sanitizeMobileGesturesPatch(raw.mobileGestures);
+  if (mobileGestures) out.mobileGestures = mobileGestures;
 
   const topLayout = sanitizeLayoutPatch(raw);
   if (topLayout) Object.assign(out, topLayout);
