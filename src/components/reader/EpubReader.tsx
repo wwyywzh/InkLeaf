@@ -321,13 +321,57 @@ function extractFootnoteText(el: Element): string {
   return (clone.textContent || "").replace(/\s+/g, " ").trim();
 }
 
-function mapToc(items: NavItem[] | undefined): TocEntry[] {
+function resolveTocHref(
+  href: string,
+  navPath: string | undefined,
+  spineGet?: (target: string) => unknown
+): string {
+  if (
+    !href ||
+    href.startsWith("#") ||
+    /^[a-z][a-z0-9+.-]*:/i.test(href)
+  ) {
+    return href;
+  }
+  const [pathPart, ...rest] = href.split("#");
+  const suffix = rest.length > 0 ? `#${rest.join("#")}` : "";
+  if (!pathPart) return href;
+
+  const baseDir = navPath
+    ? navPath.split("?")[0].split("#")[0].split("/").slice(0, -1).join("/")
+    : "";
+  const candidates: string[] = [];
+  if (baseDir) {
+    const parts: string[] = [];
+    for (const seg of `${baseDir}/${pathPart}`.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") parts.pop();
+      else parts.push(seg);
+    }
+    candidates.push(parts.join("/"));
+  }
+  candidates.push(pathPart);
+
+  for (const candidate of candidates) {
+    try {
+      if (spineGet?.(candidate)) return `${candidate}${suffix}`;
+    } catch {
+      // try next candidate
+    }
+  }
+  return `${candidates[0]}${suffix}`;
+}
+
+function mapToc(
+  items: NavItem[] | undefined,
+  resolveHref?: (href: string) => string
+): TocEntry[] {
   if (!items) return [];
   return items.map((item) => ({
     id: item.id,
-    href: item.href,
+    href: resolveHref ? resolveHref(item.href) : item.href,
     label: item.label,
-    subitems: item.subitems ? mapToc(item.subitems) : [],
+    subitems: item.subitems ? mapToc(item.subitems, resolveHref) : [],
   }));
 }
 
@@ -2064,7 +2108,18 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         });
 
         const nav = await book.loaded.navigation;
-        const mappedToc = mapToc(nav?.toc);
+        const packaging = (
+          book as unknown as {
+            packaging?: { navPath?: string; ncxPath?: string };
+          }
+        ).packaging;
+        const navPath = packaging?.navPath || packaging?.ncxPath;
+        const spine = book.spine as unknown as {
+          get?: (target: string) => unknown;
+        };
+        const resolveTocHrefForSpine = (href: string) =>
+          resolveTocHref(href, navPath, spine?.get ? (t) => spine.get?.(t) : undefined);
+        const mappedToc = mapToc(nav?.toc, resolveTocHrefForSpine);
         tocRef.current = mappedToc;
         setToc(mappedToc);
 
