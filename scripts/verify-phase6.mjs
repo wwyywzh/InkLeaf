@@ -160,11 +160,19 @@ async function main() {
     console.log("  PASS 4/5: Partial mobileGestures deep-merge & invalid enum guard verified");
 
     // 5. Pages render HTTP 200 cleanly
-    for (const route of ["/", "/settings", "/notes"]) {
+    for (const route of [
+      "/",
+      "/settings",
+      "/settings?tab=fonts",
+      "/settings?tab=interaction",
+      "/settings?tab=sync",
+      "/settings?tab=security",
+      "/notes",
+    ]) {
       const pageRes = await fetch(`${baseUrl}${route}`);
       assert.equal(pageRes.status, 200, `${route} should render HTTP 200`);
     }
-    console.log("  PASS 5/5: Core pages (/, /settings, /notes) render HTTP 200");
+    console.log("  PASS 5/5: Core pages and settings tabs render HTTP 200");
 
     console.log("\nAll 5 Phase 6 verification checks passed!");
   } finally {

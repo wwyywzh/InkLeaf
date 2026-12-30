@@ -11,8 +11,10 @@ import {
 const VALID_SECTIONS = new Set<SettingsSectionId>([
   "reading",
   "fonts",
+  "interaction",
   "tts",
   "ai",
+  "sync",
   "security",
 ]);
 

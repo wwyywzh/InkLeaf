@@ -13,8 +13,10 @@ import {
   CheckCircle2,
   Columns2,
   Copy,
+  Hand,
   Headphones,
   KeyRound,
+  Keyboard,
   Loader2,
   Plus,
   RefreshCw,
@@ -62,8 +64,10 @@ import { DisplayComfortControls } from "./reader/DisplayComfortControls";
 export type SettingsSectionId =
   | "reading"
   | "fonts"
+  | "interaction"
   | "tts"
   | "ai"
+  | "sync"
   | "security";
 
 interface SettingsWorkspaceProps {
@@ -81,15 +85,21 @@ const SECTIONS: Array<{
 }> = [
   {
     id: "reading",
-    label: "阅读与排版",
-    desc: "主题、翻页模式、字号、行距与边距",
+    label: "排版与外观",
+    desc: "主题、翻页/滚动、分栏、分设备版式与段落",
     icon: SlidersHorizontal,
   },
   {
     id: "fonts",
-    label: "字体管理",
-    desc: "内置 15 款中英文字体与本地自定义字体",
+    label: "字体",
+    desc: "正文风格、字重、15 款内置字体与本地上传",
     icon: Type,
+  },
+  {
+    id: "interaction",
+    label: "护眼与交互",
+    desc: "亮度与暖色滤镜、屏幕常亮、触屏手势与快捷键",
+    icon: Hand,
   },
   {
     id: "tts",
@@ -100,13 +110,19 @@ const SECTIONS: Array<{
   {
     id: "ai",
     label: "AI 伴读",
-    desc: "OpenAI 兼容接口、模型与人设提示词",
+    desc: "多模型配置、接口参数、提示词与 Token 统计",
     icon: Sparkles,
   },
   {
+    id: "sync",
+    label: "同步与书源",
+    desc: "KOReader 进度互通与 OPDS 远程书库",
+    icon: RefreshCw,
+  },
+  {
     id: "security",
-    label: "安全与系统",
-    desc: "访问密码保护、OPDS 与快捷键说明",
+    label: "访问安全",
+    desc: "单用户访问密码保护",
     icon: KeyRound,
   },
 ];
@@ -146,34 +162,68 @@ const THEMES: Array<{
 ];
 
 const WEIGHTS = [
-  { value: 300, label: "细 (300)" },
-  { value: 400, label: "常规 (400)" },
-  { value: 500, label: "中等 (500)" },
-  { value: 600, label: "半粗 (600)" },
+  { value: 300, label: "细 300" },
+  { value: 400, label: "常规 400" },
+  { value: 500, label: "中等 500" },
+  { value: 600, label: "半粗 600" },
 ];
 
-function FontChoiceGrid({
+const KEYBOARD_SHORTCUTS: Array<[string, string]> = [
+  ["← / → / Space", "上一页 / 下一页"],
+  ["[ / ]", "上一章 / 下一章"],
+  ["T", "目录与笔记侧边栏"],
+  ["/", "全书搜索"],
+  ["B", "添加或取消书签"],
+  ["Backspace", "返回跳转前位置"],
+  ["Shift + F", "进入 / 退出全屏"],
+  ["?", "打开快捷键帮助面板"],
+];
+
+function FontChoiceGroup({
   title,
-  subtitle,
+  activeGroupBadge,
   options,
   selectedId,
   onSelect,
   includeSystem = true,
 }: {
   title: string;
-  subtitle: string;
+  activeGroupBadge?: string;
   options: readonly BuiltinFontOption[];
   selectedId: string;
   onSelect: (id: string) => void;
   includeSystem?: boolean;
 }) {
+  const isSystem = selectedId === "system";
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-baseline justify-between gap-2">
-        <h4 className="text-xs font-semibold text-[var(--text-ink)]">{title}</h4>
-        <span className="text-[11px] text-[var(--text-muted)]">{subtitle}</span>
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 overflow-hidden flex flex-col">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/85">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <h4 className="text-xs font-semibold text-[var(--text-ink)] truncate">
+            {title}
+          </h4>
+          {activeGroupBadge && (
+            <span className="shrink-0 px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--text-ink)] text-[10px] font-medium leading-none">
+              {activeGroupBadge}
+            </span>
+          )}
+        </div>
+        {includeSystem && (
+          <button
+            type="button"
+            onClick={() => onSelect("system")}
+            className={`shrink-0 px-2 py-0.5 rounded text-[11px] border transition-colors cursor-pointer ${
+              isSystem
+                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:border-[var(--border-strong)]"
+            }`}
+          >
+            系统默认
+          </button>
+        )}
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+
+      <div className="divide-y divide-[var(--border-subtle)] bg-[var(--bg-card)]">
         {options.map((opt) => {
           const active = selectedId === opt.id;
           return (
@@ -181,67 +231,44 @@ function FontChoiceGrid({
               key={opt.id}
               type="button"
               onClick={() => onSelect(opt.id)}
-              className={`text-left rounded-lg border px-3 py-2.5 transition-colors cursor-pointer ${
+              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 text-left transition-colors cursor-pointer ${
                 active
-                  ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+                  ? "bg-[var(--accent)] text-[var(--accent-contrast)]"
+                  : "text-[var(--text-ink)] hover:bg-[var(--bg-hover)]"
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium truncate">{opt.label}</span>
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <span
-                  className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] ${
+                  className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
                     active
-                      ? "bg-white/20 text-[var(--accent-contrast)]"
-                      : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
+                      ? "border-current bg-white/15"
+                      : "border-[var(--border-strong)]"
                   }`}
                 >
-                  {opt.badge}
+                  {active && <Check className="w-2.5 h-2.5" />}
+                </span>
+                <span className="text-xs font-medium shrink-0">{opt.label}</span>
+                <span
+                  style={{ fontFamily: opt.cssFamily }}
+                  className={`text-xs truncate ${
+                    active ? "opacity-85" : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  {opt.sample}
                 </span>
               </div>
-              <div
-                style={{ fontFamily: opt.cssFamily }}
-                className={`mt-1.5 text-[13px] truncate ${
-                  active ? "opacity-90" : "text-[var(--text-soft)]"
-                }`}
-              >
-                {opt.sample}
-              </div>
-            </button>
-          );
-        })}
-
-        {includeSystem && (
-          <button
-            type="button"
-            onClick={() => onSelect("system")}
-            className={`text-left rounded-lg border px-3 py-2.5 transition-colors cursor-pointer ${
-              selectedId === "system"
-                ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-ink)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium">跟随系统默认</span>
               <span
-                className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] ${
-                  selectedId === "system"
+                className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] leading-none ${
+                  active
                     ? "bg-white/20 text-[var(--accent-contrast)]"
                     : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
                 }`}
               >
-                系统
+                {opt.badge}
               </span>
-            </div>
-            <div
-              className={`mt-1.5 text-[13px] truncate ${
-                selectedId === "system" ? "opacity-90" : "text-[var(--text-soft)]"
-              }`}
-            >
-              使用设备自带系统字体
-            </div>
-          </button>
-        )}
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -339,6 +366,8 @@ export function SettingsWorkspace({
   const [koAllowReg, setKoAllowReg] = useState(true);
   const [koServerUrl, setKoServerUrl] = useState("");
   const [koCopiedUrl, setKoCopiedUrl] = useState(false);
+  const [opdsServerUrl, setOpdsServerUrl] = useState("");
+  const [opdsCopiedUrl, setOpdsCopiedUrl] = useState(false);
   const [koRecords, setKoRecords] = useState<KoreaderSyncRecord[]>([]);
 
   const [statusMsg, setStatusMsg] = useState<{
@@ -353,11 +382,28 @@ export function SettingsWorkspace({
   useEffect(() => {
     if (typeof window !== "undefined") {
       setKoServerUrl(`${window.location.origin}/api/koreader`);
+      setOpdsServerUrl(`${window.location.origin}/api/opds`);
       if (window.innerWidth < 640) {
         setLayoutDeviceTab("mobile");
       }
     }
   }, []);
+
+  function copyToClipboard(val: string, onDone: () => void) {
+    if (navigator.clipboard?.writeText && window.isSecureContext) {
+      navigator.clipboard.writeText(val).then(onDone).catch(() => {});
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      onDone();
+    }
+  }
 
   function hydrateAiProfilesFromPublic(ai: AiSettingsPublic) {
     const mapped: DraftAiProfile[] =
@@ -865,18 +911,31 @@ export function SettingsWorkspace({
   const segIdle =
     "border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]";
 
+  const activeCjkLabel =
+    CJK_BUILTIN_FONTS.find((f) => f.id === (reader.cjkFont || "LXGW WenKai GB Screen"))
+      ?.label || (reader.cjkFont === "system" ? "系统默认" : reader.cjkFont || "霞鹜文楷");
+  const activeSerifLabel =
+    LATIN_SERIF_BUILTIN_FONTS.find((f) => f.id === (reader.serifFont || "Bitter"))
+      ?.label || (reader.serifFont === "system" ? "系统默认" : reader.serifFont || "Bitter");
+  const activeSansLabel =
+    LATIN_SANS_BUILTIN_FONTS.find((f) => f.id === (reader.sansFont || "Roboto"))
+      ?.label || (reader.sansFont === "system" ? "系统默认" : reader.sansFont || "Roboto");
+  const activeMonoLabel =
+    MONO_BUILTIN_FONTS.find((f) => f.id === (reader.monoFont || "Fira Code"))
+      ?.label || (reader.monoFont === "system" ? "系统默认" : reader.monoFont || "Fira Code");
+
   return (
     <div
       className={
         mode === "modal"
-          ? "flex h-[min(760px,92vh)] w-[min(960px,96vw)] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl sm:flex-row"
+          ? "flex h-[min(820px,92vh)] w-[min(1120px,96vw)] flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-ink)] shadow-2xl sm:flex-row"
           : "min-h-screen flex flex-col bg-[var(--bg-paper)] text-[var(--text-ink)] safe-top safe-bottom"
       }
     >
       {/* Page-mode top bar */}
       {mode === "page" && (
         <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/92 backdrop-blur-md">
-          <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-13 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <Link
                 href="/"
@@ -885,13 +944,13 @@ export function SettingsWorkspace({
               >
                 <ArrowLeft className="w-5 h-5" />
               </Link>
-              <div className="truncate">
+              <div className="flex items-baseline gap-2.5 truncate">
                 <h1 className="text-sm sm:text-base font-semibold tracking-tight">
                   墨笺设置
                 </h1>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  按功能分区管理阅读排版、字体、听书与系统配置
-                </p>
+                <span className="hidden sm:inline text-xs text-[var(--text-muted)] truncate">
+                  排版、字体、护眼交互、听书、AI、同步与安全
+                </span>
               </div>
             </div>
           </div>
@@ -902,19 +961,19 @@ export function SettingsWorkspace({
         className={
           mode === "modal"
             ? "flex flex-1 min-h-0 flex-col sm:flex-row"
-            : "flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row gap-5"
+            : "flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row gap-4"
         }
       >
         {/* Left Navigation Sidebar (horizontal pill bar on mobile) */}
         <aside
           className={
             mode === "modal"
-              ? "w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)] p-2.5 sm:w-52 sm:border-b-0 sm:border-r sm:p-3.5"
-              : "w-full shrink-0 sm:w-52"
+              ? "w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)] p-2 sm:w-48 sm:border-b-0 sm:border-r sm:p-3"
+              : "w-full shrink-0 sm:w-48"
           }
         >
           {mode === "modal" && (
-            <div className="hidden sm:block mb-3 px-2.5 text-sm font-semibold tracking-tight">
+            <div className="hidden sm:block mb-2.5 px-2.5 text-sm font-semibold tracking-tight">
               设置
             </div>
           )}
@@ -958,12 +1017,12 @@ export function SettingsWorkspace({
           }
         >
           {/* Section Header */}
-          <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--border-subtle)]">
-            <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-semibold tracking-tight">
+          <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-[var(--border-subtle)]">
+            <div className="min-w-0 flex items-baseline gap-2.5">
+              <h2 className="text-sm sm:text-base font-semibold tracking-tight shrink-0">
                 {activeMeta.label}
               </h2>
-              <p className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
+              <p className="text-xs text-[var(--text-muted)] truncate hidden sm:block">
                 {activeMeta.desc}
               </p>
             </div>
@@ -986,144 +1045,316 @@ export function SettingsWorkspace({
             </div>
           ) : (
             <form onSubmit={handleSave} className="flex flex-1 min-h-0 flex-col">
-              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
-                {/* ─── Section 1: Reading & Typography ─── */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+                {/* ─── Section 1: Reading & Appearance ─── */}
                 {section === "reading" && (
-                  <div className="max-w-2xl space-y-6">
-                    {/* Theme */}
-                    <div className="space-y-2">
-                      <div className="text-xs font-medium text-[var(--text-muted)]">
-                        阅读主题
-                      </div>
-                      <div className="grid grid-cols-3 gap-2.5">
-                        {THEMES.map((t) => (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() =>
-                              setReader((prev) => ({ ...prev, theme: t.id }))
-                            }
-                            style={{ backgroundColor: t.bg, color: t.fg }}
-                            className={`py-2.5 rounded-lg text-xs font-medium border transition-all cursor-pointer ${
-                              reader.theme === t.id
-                                ? "ring-2 ring-[var(--accent)] border-transparent"
-                                : "border-[var(--border-strong)]"
-                            }`}
-                          >
-                            {t.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                  <div className="space-y-4">
+                    {/* Top row: Appearance/Mode + Paragraph/Footer */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {/* Left card: Theme & Flow */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                        <div className="text-xs font-semibold">主题与阅读模式</div>
 
-                    {/* Reading flow & spread */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <div className="text-xs font-medium text-[var(--text-muted)]">
-                          阅读模式
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                            阅读主题
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            {THEMES.map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({ ...prev, theme: t.id }))
+                                }
+                                style={{ backgroundColor: t.bg, color: t.fg }}
+                                className={`py-2 rounded-lg text-xs font-medium border transition-all cursor-pointer ${
+                                  reader.theme === t.id
+                                    ? "ring-2 ring-[var(--accent)] border-transparent"
+                                    : "border-[var(--border-strong)]"
+                                }`}
+                              >
+                                {t.label}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          {(
-                            [
-                              { id: "paginated", label: "左右翻页", icon: BookOpen },
-                              { id: "scrolled", label: "上下滚动", icon: ScrollText },
-                            ] as Array<{
-                              id: ReaderFlow;
-                              label: string;
-                              icon: typeof BookOpen;
-                            }>
-                          ).map((item) => {
-                            const Icon = item.icon;
-                            return (
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                              翻页方式
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {(
+                                [
+                                  { id: "paginated", label: "左右翻页", icon: BookOpen },
+                                  { id: "scrolled", label: "上下滚动", icon: ScrollText },
+                                ] as Array<{
+                                  id: ReaderFlow;
+                                  label: string;
+                                  icon: typeof BookOpen;
+                                }>
+                              ).map((item) => {
+                                const Icon = item.icon;
+                                return (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setReader((prev) => ({ ...prev, flow: item.id }))
+                                    }
+                                    className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                      reader.flow === item.id ? segActive : segIdle
+                                    }`}
+                                  >
+                                    <Icon className="w-3.5 h-3.5" />
+                                    {item.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                              电脑端宽屏栏数
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                disabled={reader.flow !== "paginated"}
+                                onClick={() =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    spread: "none",
+                                    desktopLayout: {
+                                      ...(prev.desktopLayout || {}),
+                                      spread: "none",
+                                    },
+                                  }))
+                                }
+                                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer disabled:opacity-45 bg-[var(--bg-card)] ${
+                                  (reader.desktopLayout?.spread ?? reader.spread) ===
+                                  "none"
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                <Square className="w-3.5 h-3.5" />
+                                单栏居中
+                              </button>
+                              <button
+                                type="button"
+                                disabled={reader.flow !== "paginated"}
+                                onClick={() =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    spread: "auto",
+                                    desktopLayout: {
+                                      ...(prev.desktopLayout || {}),
+                                      spread: "auto",
+                                    },
+                                  }))
+                                }
+                                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer disabled:opacity-45 bg-[var(--bg-card)] ${
+                                  (reader.desktopLayout?.spread ?? reader.spread) ===
+                                  "auto"
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                <Columns2 className="w-3.5 h-3.5" />
+                                双栏对开
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <label className="flex items-center justify-between gap-3 pt-2.5 border-t border-[var(--border-subtle)] cursor-pointer select-none">
+                          <div>
+                            <div className="text-xs font-medium">覆盖原书内置排版</div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              关闭后尽量保留出版社原始字体、行高与首行缩进
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={reader.overrideBookStyles ?? true}
+                            onChange={(e) =>
+                              setReader((prev) => ({
+                                ...prev,
+                                overrideBookStyles: e.target.checked,
+                              }))
+                            }
+                            className="w-4 h-4 accent-[var(--accent)] cursor-pointer shrink-0"
+                          />
+                        </label>
+                      </div>
+
+                      {/* Right card: Paragraph & Footer Progress */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                        <div className="text-xs font-semibold">段落样式与页脚进度</div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                              纸书页脚进度显示
+                            </span>
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              阅读时点击页脚右侧可循环切换
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                            {(
+                              [
+                                { id: "chapter", label: "本章页数" },
+                                { id: "percentage", label: "全书比例" },
+                                { id: "pages", label: "全书页码" },
+                                { id: "time", label: "预计用时" },
+                                { id: "hidden", label: "隐藏" },
+                              ] as Array<{ id: FooterProgressMode; label: string }>
+                            ).map((item) => (
                               <button
                                 key={item.id}
                                 type="button"
                                 onClick={() =>
-                                  setReader((prev) => ({ ...prev, flow: item.id }))
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    footerProgressMode: item.id,
+                                  }))
                                 }
-                                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
-                                  reader.flow === item.id ? segActive : segIdle
+                                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                  (reader.footerProgressMode || "chapter") === item.id
+                                    ? segActive
+                                    : segIdle
                                 }`}
                               >
-                                <Icon className="w-3.5 h-3.5" />
                                 {item.label}
                               </button>
-                            );
-                          })}
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between text-xs">
+                            <span className="text-[var(--text-muted)]">段间距</span>
+                            <span className="font-medium tabular-nums">
+                              {(reader.paragraphSpacing ?? 0.75).toFixed(2)}em
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.3}
+                            max={1.5}
+                            step={0.05}
+                            value={reader.paragraphSpacing ?? 0.75}
+                            onChange={(e) =>
+                              setReader((prev) => ({
+                                ...prev,
+                                paragraphSpacing: Number(e.target.value),
+                              }))
+                            }
+                            className="w-full accent-[var(--accent)]"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3 pt-0.5">
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                              对齐方式
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    textAlign: "left",
+                                  }))
+                                }
+                                className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs border cursor-pointer bg-[var(--bg-card)] ${
+                                  (reader.textAlign || "left") === "left"
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                                title="左对齐"
+                              >
+                                <AlignLeft className="w-3.5 h-3.5" />
+                                左对齐
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    textAlign: "justify",
+                                  }))
+                                }
+                                className={`flex items-center justify-center gap-1 py-1.5 rounded-lg text-xs border cursor-pointer bg-[var(--bg-card)] ${
+                                  reader.textAlign === "justify"
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                                title="两端对齐"
+                              >
+                                <AlignJustify className="w-3.5 h-3.5" />
+                                两端
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                              段首缩进
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({ ...prev, textIndent: 0 }))
+                                }
+                                className={`py-1.5 rounded-lg text-xs border cursor-pointer bg-[var(--bg-card)] ${
+                                  (reader.textIndent ?? 0) === 0
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                无缩进
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({ ...prev, textIndent: 2 }))
+                                }
+                                className={`py-1.5 rounded-lg text-xs border cursor-pointer bg-[var(--bg-card)] ${
+                                  reader.textIndent === 2 ? segActive : segIdle
+                                }`}
+                              >
+                                空两格
+                              </button>
+                            </div>
+                          </div>
                         </div>
                       </div>
-
-                      {reader.flow === "paginated" && (
-                        <div className="space-y-2">
-                          <div className="text-xs font-medium text-[var(--text-muted)]">
-                            电脑端宽屏栏数
-                          </div>
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReader((prev) => ({
-                                  ...prev,
-                                  spread: "none",
-                                  desktopLayout: {
-                                    ...(prev.desktopLayout || {}),
-                                    spread: "none",
-                                  },
-                                }))
-                              }
-                              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
-                                (reader.desktopLayout?.spread ?? reader.spread) ===
-                                "none"
-                                  ? segActive
-                                  : segIdle
-                              }`}
-                            >
-                              <Square className="w-3.5 h-3.5" />
-                              单栏居中
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReader((prev) => ({
-                                  ...prev,
-                                  spread: "auto",
-                                  desktopLayout: {
-                                    ...(prev.desktopLayout || {}),
-                                    spread: "auto",
-                                  },
-                                }))
-                              }
-                              className={`flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
-                                (reader.desktopLayout?.spread ?? reader.spread) ===
-                                "auto"
-                                  ? segActive
-                                  : segIdle
-                              }`}
-                            >
-                              <Columns2 className="w-3.5 h-3.5" />
-                              双栏对开
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </div>
 
                     {/* Per-device layout controls */}
-                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 p-4 space-y-4">
+                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
                       <div className="flex items-center justify-between gap-2">
                         <div>
                           <div className="text-xs font-semibold">
                             分设备版式参数
                           </div>
                           <p className="text-[11px] text-[var(--text-muted)]">
-                            手机端与电脑端独立记忆字号、行距与页边距
+                            电脑端与手机端独立记忆字号、行距与页边距
                           </p>
                         </div>
                         <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-0.5">
                           <button
                             type="button"
                             onClick={() => setLayoutDeviceTab("desktop")}
-                            className={`px-2.5 py-1 rounded-md text-xs cursor-pointer transition-colors ${
+                            className={`px-3 py-1 rounded-md text-xs cursor-pointer transition-colors ${
                               layoutDeviceTab === "desktop"
                                 ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
                                 : "text-[var(--text-muted)] hover:text-[var(--text-ink)]"
@@ -1134,7 +1365,7 @@ export function SettingsWorkspace({
                           <button
                             type="button"
                             onClick={() => setLayoutDeviceTab("mobile")}
-                            className={`px-2.5 py-1 rounded-md text-xs cursor-pointer transition-colors ${
+                            className={`px-3 py-1 rounded-md text-xs cursor-pointer transition-colors ${
                               layoutDeviceTab === "mobile"
                                 ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
                                 : "text-[var(--text-muted)] hover:text-[var(--text-ink)]"
@@ -1145,7 +1376,7 @@ export function SettingsWorkspace({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
                         <div>
                           <div className="flex justify-between text-xs mb-1.5">
                             <span className="text-[var(--text-muted)]">字号</span>
@@ -1236,7 +1467,7 @@ export function SettingsWorkspace({
                                     marginHorizontal: preset.value,
                                   })
                                 }
-                                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer bg-[var(--bg-card)] ${
                                   activeLayout.marginHorizontal === preset.value
                                     ? segActive
                                     : segIdle
@@ -1248,8 +1479,8 @@ export function SettingsWorkspace({
                           </div>
                         </div>
 
-                        <div>
-                          <div className="flex justify-between text-xs mb-1.5">
+                        <div className="space-y-2">
+                          <div className="flex justify-between text-xs">
                             <span className="text-[var(--text-muted)]">页眉页脚宽度</span>
                             <span className="font-medium tabular-nums">
                               {activeLayout.marginVertical}px
@@ -1269,363 +1500,238 @@ export function SettingsWorkspace({
                             }
                             className="w-full accent-[var(--accent)]"
                           />
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Paper-book Footer Progress Display */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs font-medium text-[var(--text-muted)]">
-                          纸书页脚进度显示
-                        </div>
-                        <span className="text-[11px] text-[var(--text-muted)]">
-                          阅读时点击页脚右侧也可循环切换
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                        {(
-                          [
-                            { id: "chapter", label: "本章页数" },
-                            { id: "percentage", label: "全书百分比" },
-                            { id: "pages", label: "全书页码" },
-                            { id: "time", label: "预计用时" },
-                            { id: "hidden", label: "隐藏" },
-                          ] as Array<{ id: FooterProgressMode; label: string }>
-                        ).map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() =>
-                              setReader((prev) => ({
-                                ...prev,
-                                footerProgressMode: item.id,
-                              }))
-                            }
-                            className={`py-2 rounded-lg text-xs border transition-colors cursor-pointer ${
-                              (reader.footerProgressMode || "chapter") === item.id
-                                ? segActive
-                                : segIdle
-                            }`}
-                          >
-                            {item.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Weight, paragraph spacing, alignment, indent */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <div className="text-xs font-medium text-[var(--text-muted)]">
-                          字重
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {WEIGHTS.map((w) => (
-                            <button
-                              key={w.value}
-                              type="button"
-                              onClick={() =>
-                                setReader((prev) => ({
-                                  ...prev,
-                                  fontWeight: w.value,
-                                }))
-                              }
-                              className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
-                                (reader.fontWeight || 400) === w.value
-                                  ? segActive
-                                  : segIdle
-                              }`}
-                            >
-                              {w.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="space-y-2">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-medium text-[var(--text-muted)]">
-                            段间距
-                          </span>
-                          <span className="font-medium tabular-nums">
-                            {(reader.paragraphSpacing ?? 0.75).toFixed(2)}em
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.3}
-                          max={1.5}
-                          step={0.05}
-                          value={reader.paragraphSpacing ?? 0.75}
-                          onChange={(e) =>
-                            setReader((prev) => ({
-                              ...prev,
-                              paragraphSpacing: Number(e.target.value),
-                            }))
-                          }
-                          className="w-full accent-[var(--accent)]"
-                        />
-                        <div className="grid grid-cols-2 gap-2 pt-2">
-                          <div className="grid grid-cols-2 gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReader((prev) => ({
-                                  ...prev,
-                                  textAlign: "left",
-                                }))
-                              }
-                              className={`flex items-center justify-center py-1.5 rounded-lg text-xs border cursor-pointer ${
-                                (reader.textAlign || "left") === "left"
-                                  ? segActive
-                                  : segIdle
-                              }`}
-                              title="左对齐"
-                            >
-                              <AlignLeft className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReader((prev) => ({
-                                  ...prev,
-                                  textAlign: "justify",
-                                }))
-                              }
-                              className={`flex items-center justify-center py-1.5 rounded-lg text-xs border cursor-pointer ${
-                                reader.textAlign === "justify"
-                                  ? segActive
-                                  : segIdle
-                              }`}
-                              title="两端对齐"
-                            >
-                              <AlignJustify className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReader((prev) => ({ ...prev, textIndent: 0 }))
-                              }
-                              className={`py-1.5 rounded-lg text-xs border cursor-pointer ${
-                                (reader.textIndent ?? 0) === 0
-                                  ? segActive
-                                  : segIdle
-                              }`}
-                            >
-                              无缩进
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setReader((prev) => ({ ...prev, textIndent: 2 }))
-                              }
-                              className={`py-1.5 rounded-lg text-xs border cursor-pointer ${
-                                reader.textIndent === 2 ? segActive : segIdle
-                              }`}
-                            >
-                              空两格
-                            </button>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[
+                              { label: "极简", value: 12 },
+                              { label: "紧凑", value: 28 },
+                              { label: "标准", value: 44 },
+                              { label: "宽松", value: 72 },
+                            ].map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() =>
+                                  updateActiveLayout({
+                                    marginVertical: preset.value,
+                                  })
+                                }
+                                className={`py-1 rounded-md text-[11px] border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                  activeLayout.marginVertical === preset.value
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
                           </div>
                         </div>
                       </div>
-                    </div>
-
-                    <label className="flex items-center justify-between gap-3 pt-4 border-t border-[var(--border-subtle)] cursor-pointer select-none">
-                      <div>
-                        <div className="text-xs font-medium">覆盖原书内置排版</div>
-                        <div className="text-[11px] text-[var(--text-muted)]">
-                          关闭后尽量保留出版社原始字体、行高与首行缩进
-                        </div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={reader.overrideBookStyles ?? true}
-                        onChange={(e) =>
-                          setReader((prev) => ({
-                            ...prev,
-                            overrideBookStyles: e.target.checked,
-                          }))
-                        }
-                        className="w-4 h-4 accent-[var(--accent)] cursor-pointer"
-                      />
-                    </label>
-
-                    <div className="pt-4 border-t border-[var(--border-subtle)]">
-                      <DisplayComfortControls
-                        settings={reader}
-                        onChange={(patch) =>
-                          setReader((prev) => ({
-                            ...prev,
-                            ...patch,
-                            mobileGestures: {
-                              ...DEFAULT_READER_SETTINGS.mobileGestures,
-                              ...(prev.mobileGestures || {}),
-                              ...(patch.mobileGestures || {}),
-                            },
-                          }))
-                        }
-                      />
                     </div>
                   </div>
                 )}
 
-                {/* ─── Section 2: Categorized Bundled Fonts & Local Custom Fonts ─── */}
+                {/* ─── Section 2: Fonts (Scheme B: Compact 2x2 Single-Row Matrix) ─── */}
                 {section === "fonts" && (
-                  <div className="max-w-2xl space-y-6">
-                    {/* Default body style */}
-                    <div className="space-y-2">
-                      <div className="text-xs font-semibold">
-                        默认正文字体风格
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {(
-                          [
-                            { id: "serif", label: "衬线（书籍感）" },
-                            { id: "sans", label: "无衬线（现代感）" },
-                            { id: "system", label: "系统默认" },
-                            ...(customFonts.length > 0
-                              ? [{ id: "custom" as ReaderFont, label: "自定义字体" }]
-                              : []),
-                          ] as Array<{ id: ReaderFont; label: string }>
-                        ).map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() =>
-                              setReader((prev) => ({
-                                ...prev,
-                                fontFamily: item.id,
-                                customFont:
-                                  item.id === "custom"
-                                    ? prev.customFont ||
-                                      customFonts[0]?.file ||
-                                      ""
-                                    : "",
-                              }))
-                            }
-                            className={`py-2 px-2.5 rounded-lg text-xs border transition-colors cursor-pointer ${
-                              reader.fontFamily === item.id ? segActive : segIdle
+                  <div className="space-y-3.5">
+                    {/* Top row: Style/Weight controls + Live Mixed Preview */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                      <div className="lg:col-span-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-3.5 space-y-3">
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                            默认正文风格
+                          </div>
+                          <div
+                            className={`grid gap-1.5 ${
+                              customFonts.length > 0 ? "grid-cols-4" : "grid-cols-3"
                             }`}
                           >
-                            {item.label}
-                          </button>
-                        ))}
+                            {(
+                              [
+                                { id: "serif", label: "衬线" },
+                                { id: "sans", label: "无衬线" },
+                                { id: "system", label: "系统默认" },
+                                ...(customFonts.length > 0
+                                  ? [{ id: "custom" as ReaderFont, label: "自定义" }]
+                                  : []),
+                              ] as Array<{ id: ReaderFont; label: string }>
+                            ).map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    fontFamily: item.id,
+                                    customFont:
+                                      item.id === "custom"
+                                        ? prev.customFont ||
+                                          customFonts[0]?.file ||
+                                          ""
+                                        : "",
+                                  }))
+                                }
+                                className={`py-1.5 px-2 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                  reader.fontFamily === item.id ? segActive : segIdle
+                                }`}
+                              >
+                                {item.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                            正文字重
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {WEIGHTS.map((w) => (
+                              <button
+                                key={w.value}
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    fontWeight: w.value,
+                                  }))
+                                }
+                                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                  (reader.fontWeight || 400) === w.value
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                {w.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="lg:col-span-7 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)] p-3.5 flex flex-col justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--text-muted)]">
+                          <span className="font-medium text-[var(--text-soft)]">
+                            实时混排预览（15 款内置字体完全离线自托管）
+                          </span>
+                          <span className="truncate">
+                            {reader.fontFamily === "custom"
+                              ? `自定义 · ${
+                                  customFonts.find((f) => f.file === reader.customFont)
+                                    ?.name || reader.customFont
+                                }`
+                              : reader.fontFamily === "system"
+                              ? "系统默认字体"
+                              : `${activeCjkLabel} + ${
+                                  reader.fontFamily === "sans"
+                                    ? activeSansLabel
+                                    : activeSerifLabel
+                                } · ${activeMonoLabel}`}
+                          </span>
+                        </div>
+                        <p
+                          style={{
+                            fontFamily: previewStacks.body,
+                            fontWeight: reader.fontWeight || 400,
+                          }}
+                          className="text-[15px] leading-relaxed text-[var(--text-ink)]"
+                        >
+                          纸墨之间见天地，静读之时闻远声。Quiet typography keeps your
+                          eyes focused on the story without visual noise.
+                        </p>
+                        <code
+                          style={{ fontFamily: previewStacks.mono }}
+                          className="block text-xs text-[var(--text-soft)] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-md px-2.5 py-1 truncate"
+                        >
+                          {`const book = await open("InkLeaf.epub"); // ${activeMonoLabel}`}
+                        </code>
                       </div>
                     </div>
 
-                    {/* Live Mixed Preview */}
-                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)] p-4 space-y-2">
-                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                        <span>实时混排预览（内置字体完全离线自托管）</span>
-                        <span>
-                          {reader.fontFamily === "serif"
-                            ? "当前：英文衬线 + 中文字体"
-                            : reader.fontFamily === "sans"
-                            ? "当前：英文无衬线 + 中文字体"
-                            : reader.fontFamily === "custom"
-                            ? "当前：本地自定义字体"
-                            : "当前：系统默认"}
-                        </span>
-                      </div>
-                      <p
-                        style={{
-                          fontFamily: previewStacks.body,
-                          fontWeight: reader.fontWeight || 400,
-                        }}
-                        className="text-base leading-relaxed text-[var(--text-ink)]"
-                      >
-                        纸墨之间见天地，静读之时闻远声。Quiet typography keeps your
-                        eyes focused on the story without visual noise.
-                      </p>
-                      <code
-                        style={{ fontFamily: previewStacks.mono }}
-                        className="block text-xs text-[var(--text-soft)] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-md px-2.5 py-1.5"
-                      >
-                        {`const book = await open("InkLeaf.epub"); // 等宽字体预览`}
-                      </code>
+                    {/* 2x2 Compact Single-Row Font Matrix */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <FontChoiceGroup
+                        title="中文字体（CJK）"
+                        activeGroupBadge={
+                          reader.fontFamily === "serif" || reader.fontFamily === "sans"
+                            ? "生效中"
+                            : undefined
+                        }
+                        options={CJK_BUILTIN_FONTS}
+                        selectedId={reader.cjkFont || "LXGW WenKai GB Screen"}
+                        onSelect={(id) =>
+                          setReader((prev) => ({
+                            ...prev,
+                            cjkFont: id,
+                            ...(prev.fontFamily === "system" ||
+                            prev.fontFamily === "custom"
+                              ? { fontFamily: "serif", customFont: "" }
+                              : {}),
+                          }))
+                        }
+                      />
+
+                      <FontChoiceGroup
+                        title="英文衬线（Serif）"
+                        activeGroupBadge={
+                          reader.fontFamily === "serif" ? "当前正文" : undefined
+                        }
+                        options={LATIN_SERIF_BUILTIN_FONTS}
+                        selectedId={reader.serifFont || "Bitter"}
+                        onSelect={(id) =>
+                          setReader((prev) => ({
+                            ...prev,
+                            fontFamily: "serif",
+                            customFont: "",
+                            serifFont: id,
+                          }))
+                        }
+                      />
+
+                      <FontChoiceGroup
+                        title="英文无衬线（Sans-Serif）"
+                        activeGroupBadge={
+                          reader.fontFamily === "sans" ? "当前正文" : undefined
+                        }
+                        options={LATIN_SANS_BUILTIN_FONTS}
+                        selectedId={reader.sansFont || "Roboto"}
+                        onSelect={(id) =>
+                          setReader((prev) => ({
+                            ...prev,
+                            fontFamily: "sans",
+                            customFont: "",
+                            sansFont: id,
+                          }))
+                        }
+                      />
+
+                      <FontChoiceGroup
+                        title="等宽代码（Monospace）"
+                        activeGroupBadge="代码块"
+                        options={MONO_BUILTIN_FONTS}
+                        selectedId={reader.monoFont || "Fira Code"}
+                        onSelect={(id) =>
+                          setReader((prev) => ({ ...prev, monoFont: id }))
+                        }
+                      />
                     </div>
 
-                    {/* CJK Fonts (grouped with 楷体 / 衬线 / 无衬线 badges) */}
-                    <FontChoiceGrid
-                      title="中文字体（CJK · 楷体 / 衬线 / 无衬线）"
-                      subtitle="与中文正文混排生效"
-                      options={CJK_BUILTIN_FONTS}
-                      selectedId={reader.cjkFont || "LXGW WenKai GB Screen"}
-                      onSelect={(id) =>
-                        setReader((prev) => ({
-                          ...prev,
-                          cjkFont: id,
-                          ...(prev.fontFamily === "system" ||
-                          prev.fontFamily === "custom"
-                            ? { fontFamily: "serif", customFont: "" }
-                            : {}),
-                        }))
-                      }
-                    />
-
-                    {/* English Serif Fonts */}
-                    <FontChoiceGrid
-                      title="英文衬线字体（Serif）"
-                      subtitle="「衬线」模式下用于西文与数字"
-                      options={LATIN_SERIF_BUILTIN_FONTS}
-                      selectedId={reader.serifFont || "Bitter"}
-                      onSelect={(id) =>
-                        setReader((prev) => ({
-                          ...prev,
-                          fontFamily: "serif",
-                          customFont: "",
-                          serifFont: id,
-                        }))
-                      }
-                    />
-
-                    {/* English Sans-Serif Fonts */}
-                    <FontChoiceGrid
-                      title="英文无衬线字体（Sans-Serif）"
-                      subtitle="「无衬线」模式下用于西文与数字"
-                      options={LATIN_SANS_BUILTIN_FONTS}
-                      selectedId={reader.sansFont || "Roboto"}
-                      onSelect={(id) =>
-                        setReader((prev) => ({
-                          ...prev,
-                          fontFamily: "sans",
-                          customFont: "",
-                          sansFont: id,
-                        }))
-                      }
-                    />
-
-                    {/* Monospace Fonts */}
-                    <FontChoiceGrid
-                      title="等宽字体（Monospace）"
-                      subtitle="用于书中代码块与技术摘录"
-                      options={MONO_BUILTIN_FONTS}
-                      selectedId={reader.monoFont || "Fira Code"}
-                      onSelect={(id) =>
-                        setReader((prev) => ({ ...prev, monoFont: id }))
-                      }
-                    />
-
-                    {/* Local Custom Font Uploads */}
-                    <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <h4 className="text-xs font-semibold">
+                    {/* Compact Local Custom Font Bar */}
+                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 px-3.5 py-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-baseline gap-2 min-w-0">
+                          <h4 className="text-xs font-semibold shrink-0">
                             本地自定义字体
                           </h4>
-                          <p className="text-[11px] text-[var(--text-muted)]">
-                            额外上传 .woff2 / .woff / .ttf / .otf 字体到本机服务器
-                          </p>
+                          <span className="text-[11px] text-[var(--text-muted)] truncate">
+                            支持上传 .woff2 / .woff / .ttf / .otf 到本机服务器
+                          </span>
                         </div>
                         <button
                           type="button"
                           disabled={uploadingFont}
                           onClick={() => fontInputRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 shrink-0"
                         >
                           {uploadingFont ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1646,12 +1752,8 @@ export function SettingsWorkspace({
                         />
                       </div>
 
-                      {customFonts.length === 0 ? (
-                        <p className="text-xs text-[var(--text-muted)] py-2">
-                          尚未上传自定义字体。上方 15 款内置字体已打包在程序内，可直接使用。
-                        </p>
-                      ) : (
-                        <div className="space-y-1.5">
+                      {customFonts.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
                           {customFonts.map((font) => {
                             const active =
                               reader.fontFamily === "custom" &&
@@ -1659,7 +1761,7 @@ export function SettingsWorkspace({
                             return (
                               <div
                                 key={font.file}
-                                className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition-colors bg-[var(--bg-card)] ${
                                   active ? segActive : segIdle
                                 }`}
                               >
@@ -1672,17 +1774,17 @@ export function SettingsWorkspace({
                                       customFont: font.file,
                                     }))
                                   }
-                                  className="flex-1 text-left truncate cursor-pointer"
+                                  className="max-w-[180px] truncate cursor-pointer"
                                 >
                                   {font.name}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteFont(font.file)}
-                                  className="p-1 opacity-65 hover:opacity-100 cursor-pointer"
+                                  className="p-0.5 opacity-65 hover:opacity-100 cursor-pointer"
                                   title="删除字体"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="w-3 h-3" />
                                 </button>
                               </div>
                             );
@@ -1697,226 +1799,276 @@ export function SettingsWorkspace({
                   </div>
                 )}
 
-                {/* ─── Section 3: TTS Audiobook ─── */}
-                {section === "tts" && (
-                  <div className="max-w-2xl space-y-5">
-                    <div className="space-y-2">
-                      <div className="text-xs font-medium text-[var(--text-muted)]">
-                        语音合成引擎
+                {/* ─── Section 3: Eye-Care & Interaction ─── */}
+                {section === "interaction" && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    <div className="lg:col-span-7 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4">
+                      <DisplayComfortControls
+                        settings={reader}
+                        onChange={(patch) =>
+                          setReader((prev) => ({
+                            ...prev,
+                            ...patch,
+                            mobileGestures: {
+                              ...DEFAULT_READER_SETTINGS.mobileGestures,
+                              ...(prev.mobileGestures || {}),
+                              ...(patch.mobileGestures || {}),
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+
+                    <div className="lg:col-span-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold">
+                          <Keyboard className="w-3.5 h-3.5" />
+                          <span>阅读器键盘快捷键</span>
+                        </div>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          电脑端阅读时生效
+                        </span>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {(
-                          [
-                            { id: "edge", label: "Edge 神经语音" },
-                            { id: "openai", label: "OpenAI 兼容" },
-                            { id: "deepgram", label: "Deepgram" },
-                            { id: "browser", label: "浏览器原生" },
-                          ] as Array<{ id: TtsProvider; label: string }>
-                        ).map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => setTtsProvider(item.id)}
-                            className={`py-2 px-2 rounded-lg text-xs border transition-colors cursor-pointer ${
-                              ttsProvider === item.id ? segActive : segIdle
-                            }`}
+
+                      <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] overflow-hidden">
+                        {KEYBOARD_SHORTCUTS.map(([key, label]) => (
+                          <div
+                            key={key}
+                            className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
                           >
-                            {item.label}
-                          </button>
+                            <span className="text-[var(--text-soft)]">{label}</span>
+                            <kbd className="shrink-0 px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-paper)] font-mono text-[11px] font-semibold text-[var(--text-ink)]">
+                              {key}
+                            </kbd>
+                          </div>
                         ))}
                       </div>
                     </div>
+                  </div>
+                )}
 
-                    {ttsProvider === "edge" && (
-                      <div>
-                        <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                          Edge 神经音色（免费免配置）
-                        </label>
-                        <select
-                          value={edgeVoice}
-                          onChange={(e) => setEdgeVoice(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                        >
-                          {EDGE_TTS_VOICES.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.label}
-                            </option>
+                {/* ─── Section 4: TTS Audiobook ─── */}
+                {section === "tts" && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    {/* Left: Engine & Credentials */}
+                    <div className="lg:col-span-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-4">
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold">语音合成引擎</div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {(
+                            [
+                              { id: "edge", label: "Edge 神经语音" },
+                              { id: "openai", label: "OpenAI 兼容" },
+                              { id: "deepgram", label: "Deepgram" },
+                              { id: "browser", label: "浏览器原生" },
+                            ] as Array<{ id: TtsProvider; label: string }>
+                          ).map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => setTtsProvider(item.id)}
+                              className={`py-2 px-2 rounded-lg text-xs border transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                                ttsProvider === item.id ? segActive : segIdle
+                              }`}
+                            >
+                              {item.label}
+                            </button>
                           ))}
-                        </select>
+                        </div>
                       </div>
-                    )}
 
-                    {ttsProvider === "openai" && (
-                      <div className="space-y-3">
+                      {ttsProvider === "edge" && (
                         <div>
                           <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                            TTS Base URL（留空则复用 AI Base URL）
+                            Edge 神经音色（免费免配置）
                           </label>
-                          <input
-                            type="url"
-                            value={ttsOpenaiBaseUrl}
-                            onChange={(e) => setTtsOpenaiBaseUrl(e.target.value)}
-                            placeholder="例如 http://127.0.0.1:8880/v1（Kokoro-FastAPI）"
-                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                          />
+                          <select
+                            value={edgeVoice}
+                            onChange={(e) => setEdgeVoice(e.target.value)}
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                          >
+                            {EDGE_TTS_VOICES.map((v) => (
+                              <option key={v.id} value={v.id}>
+                                {v.label}
+                              </option>
+                            ))}
+                          </select>
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div>
-                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              TTS API Key {hasTtsApiKey && `(${ttsApiKeyPreview})`}
-                            </label>
-                            <input
-                              type="password"
-                              value={ttsOpenaiApiKey}
-                              onChange={(e) => {
-                                setTtsOpenaiApiKey(e.target.value);
-                                setClearTtsApiKey(false);
-                              }}
-                              placeholder="留空复用 AI Key"
-                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                            />
-                            {hasTtsApiKey && (
-                              <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={clearTtsApiKey}
-                                  onChange={(e) =>
-                                    setClearTtsApiKey(e.target.checked)
-                                  }
-                                  className="rounded accent-[var(--accent)]"
-                                />
-                                清除 TTS Key
-                              </label>
-                            )}
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              TTS 模型
-                            </label>
-                            <input
-                              type="text"
-                              value={ttsOpenaiModel}
-                              onChange={(e) => setTtsOpenaiModel(e.target.value)}
-                              placeholder="tts-1 / kokoro"
-                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              音色 (Voice)
-                            </label>
-                            <input
-                              type="text"
-                              value={ttsOpenaiVoice}
-                              onChange={(e) => setTtsOpenaiVoice(e.target.value)}
-                              placeholder="alloy / zf_xiaoxiao"
-                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                      )}
 
-                    {ttsProvider === "deepgram" && (
-                      <div className="space-y-3">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {ttsProvider === "openai" && (
+                        <div className="space-y-3">
                           <div>
                             <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              Deepgram API Key{" "}
-                              {hasDeepgramApiKey && `(${deepgramApiKeyPreview})`}
-                            </label>
-                            <input
-                              type="password"
-                              value={deepgramApiKey}
-                              onChange={(e) => {
-                                setDeepgramApiKey(e.target.value);
-                                setClearDeepgramApiKey(false);
-                              }}
-                              placeholder={
-                                hasDeepgramApiKey
-                                  ? "留空保持原 Key 不变"
-                                  : "输入 Deepgram API Key"
-                              }
-                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                            />
-                            {hasDeepgramApiKey && (
-                              <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={clearDeepgramApiKey}
-                                  onChange={(e) =>
-                                    setClearDeepgramApiKey(e.target.checked)
-                                  }
-                                  className="rounded accent-[var(--accent)]"
-                                />
-                                清除 Deepgram Key
-                              </label>
-                            )}
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              API Base URL
+                              TTS Base URL（留空则复用 AI Base URL）
                             </label>
                             <input
                               type="url"
-                              value={deepgramBaseUrl}
-                              onChange={(e) => setDeepgramBaseUrl(e.target.value)}
-                              placeholder="https://api.deepgram.com"
-                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              value={ttsOpenaiBaseUrl}
+                              onChange={(e) => setTtsOpenaiBaseUrl(e.target.value)}
+                              placeholder="例如 http://127.0.0.1:8880/v1（Kokoro-FastAPI）"
+                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                             />
                           </div>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                            Deepgram 音色（Aura-2 / Flux 中文）
-                          </label>
-                          <select
-                            value={deepgramVoice}
-                            onChange={(e) => setDeepgramVoice(e.target.value)}
-                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                          >
-                            {!DEEPGRAM_TTS_VOICES.some(
-                              (v) => v.id === deepgramVoice
-                            ) &&
-                              deepgramVoice && (
-                                <option value={deepgramVoice}>
-                                  自定义：{deepgramVoice}
-                                </option>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                TTS API Key {hasTtsApiKey && `(${ttsApiKeyPreview})`}
+                              </label>
+                              <input
+                                type="password"
+                                value={ttsOpenaiApiKey}
+                                onChange={(e) => {
+                                  setTtsOpenaiApiKey(e.target.value);
+                                  setClearTtsApiKey(false);
+                                }}
+                                placeholder="留空复用 AI Key"
+                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              />
+                              {hasTtsApiKey && (
+                                <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={clearTtsApiKey}
+                                    onChange={(e) =>
+                                      setClearTtsApiKey(e.target.checked)
+                                    }
+                                    className="rounded accent-[var(--accent)]"
+                                  />
+                                  清除 TTS Key
+                                </label>
                               )}
-                            <optgroup label="Aura-2 (/v1/speak)">
-                              {DEEPGRAM_TTS_VOICES.filter(
-                                (v) => v.group === "Aura-2"
-                              ).map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {v.label}
-                                </option>
-                              ))}
-                            </optgroup>
-                            <optgroup label="Flux TTS (/v2/speak · 中文)">
-                              {DEEPGRAM_TTS_VOICES.filter(
-                                (v) => v.group === "Flux"
-                              ).map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {v.label}
-                                </option>
-                              ))}
-                            </optgroup>
-                          </select>
+                            </div>
+                            <div>
+                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                TTS 模型
+                              </label>
+                              <input
+                                type="text"
+                                value={ttsOpenaiModel}
+                                onChange={(e) => setTtsOpenaiModel(e.target.value)}
+                                placeholder="tts-1 / kokoro"
+                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                音色 (Voice)
+                              </label>
+                              <input
+                                type="text"
+                                value={ttsOpenaiVoice}
+                                onChange={(e) => setTtsOpenaiVoice(e.target.value)}
+                                placeholder="alloy / zf_xiaoxiao"
+                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              />
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    {ttsProvider === "browser" && (
-                      <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-paper)] border border-[var(--border-subtle)] rounded-lg p-3">
-                        使用当前设备浏览器内置的 Web Speech API 离线朗读，无需网络或 API Key。
-                      </p>
-                    )}
+                      {ttsProvider === "deepgram" && (
+                        <div className="space-y-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                Deepgram API Key{" "}
+                                {hasDeepgramApiKey && `(${deepgramApiKeyPreview})`}
+                              </label>
+                              <input
+                                type="password"
+                                value={deepgramApiKey}
+                                onChange={(e) => {
+                                  setDeepgramApiKey(e.target.value);
+                                  setClearDeepgramApiKey(false);
+                                }}
+                                placeholder={
+                                  hasDeepgramApiKey
+                                    ? "留空保持原 Key 不变"
+                                    : "输入 Deepgram API Key"
+                                }
+                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              />
+                              {hasDeepgramApiKey && (
+                                <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={clearDeepgramApiKey}
+                                    onChange={(e) =>
+                                      setClearDeepgramApiKey(e.target.checked)
+                                    }
+                                    className="rounded accent-[var(--accent)]"
+                                  />
+                                  清除 Deepgram Key
+                                </label>
+                              )}
+                            </div>
+                            <div>
+                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                API Base URL
+                              </label>
+                              <input
+                                type="url"
+                                value={deepgramBaseUrl}
+                                onChange={(e) => setDeepgramBaseUrl(e.target.value)}
+                                placeholder="https://api.deepgram.com"
+                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              />
+                            </div>
+                          </div>
 
-                    <div className="pt-2">
-                      <div className="flex items-center justify-between text-xs mb-1.5">
-                        <span className="text-[var(--text-muted)]">默认朗读语速</span>
-                        <span className="font-medium tabular-nums">
+                          <div>
+                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                              Deepgram 音色（Aura-2 / Flux 中文）
+                            </label>
+                            <select
+                              value={deepgramVoice}
+                              onChange={(e) => setDeepgramVoice(e.target.value)}
+                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            >
+                              {!DEEPGRAM_TTS_VOICES.some(
+                                (v) => v.id === deepgramVoice
+                              ) &&
+                                deepgramVoice && (
+                                  <option value={deepgramVoice}>
+                                    自定义：{deepgramVoice}
+                                  </option>
+                                )}
+                              <optgroup label="Aura-2 (/v1/speak)">
+                                {DEEPGRAM_TTS_VOICES.filter(
+                                  (v) => v.group === "Aura-2"
+                                ).map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                              <optgroup label="Flux TTS (/v2/speak · 中文)">
+                                {DEEPGRAM_TTS_VOICES.filter(
+                                  (v) => v.group === "Flux"
+                                ).map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+
+                      {ttsProvider === "browser" && (
+                        <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg p-3">
+                          使用当前设备浏览器内置的 Web Speech API 离线朗读，无需网络或 API Key。
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Right: Speaking Rate & Presets */}
+                    <div className="lg:col-span-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold">默认朗读语速</span>
+                        <span className="font-semibold tabular-nums">
                           {ttsRate.toFixed(2)}x
                         </span>
                       </div>
@@ -1929,114 +2081,131 @@ export function SettingsWorkspace({
                         onChange={(e) => setTtsRate(Number(e.target.value))}
                         className="w-full accent-[var(--accent)]"
                       />
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[0.8, 1.0, 1.25, 1.5, 1.75, 2.0].map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={() => setTtsRate(v)}
+                            className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer bg-[var(--bg-card)] ${
+                              Math.abs(ttsRate - v) < 0.01 ? segActive : segIdle
+                            }`}
+                          >
+                            {v.toFixed(v % 1 === 0 ? 1 : 2)}x
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)] leading-relaxed pt-1 border-t border-[var(--border-subtle)]">
+                        支持从当前阅读可见位置起读、后台按句预加载无缝连播、睡眠定时及手机锁屏线控。
+                      </p>
                     </div>
                   </div>
                 )}
 
-                {/* ─── Section 4: AI Assistant ─── */}
+                {/* ─── Section 5: AI Assistant ─── */}
                 {section === "ai" && editingAiProfile && (
-                  <div className="max-w-2xl space-y-5">
-                    {/* Multi-model Profile Bar */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-xs font-semibold">
-                            多模型配置（阅读时可一键切换）
-                          </h3>
-                          <p className="text-[11px] text-[var(--text-muted)]">
-                            可同时保存 OpenAI、DeepSeek、OpenRouter、本地 Ollama 等多个配置。
-                          </p>
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    {/* Left: Profiles + Selected Profile Editor */}
+                    <div className="lg:col-span-7 space-y-3.5">
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="text-xs font-semibold">
+                              多模型配置（阅读时可一键切换）
+                            </h3>
+                            <p className="text-[11px] text-[var(--text-muted)] truncate">
+                              可同时保存 OpenAI、DeepSeek、OpenRouter、本地 Ollama 等方案
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleAddAiProfile}
+                            disabled={aiProfiles.length >= 20}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium disabled:opacity-40 cursor-pointer shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            新增模型
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={handleAddAiProfile}
-                          disabled={aiProfiles.length >= 20}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-xs font-medium disabled:opacity-40 cursor-pointer shrink-0"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          新增模型
-                        </button>
-                      </div>
 
-                      <div className="flex flex-wrap gap-1.5">
-                        {aiProfiles.map((profile) => {
-                          const isSelected = profile.id === editingAiProfile.id;
-                          const isDefault = profile.id === activeAiProfileId;
-                          return (
-                            <button
-                              key={profile.id}
-                              type="button"
-                              onClick={() => setEditingAiProfileId(profile.id)}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
-                                isSelected
-                                  ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
-                                  : "border-[var(--border-subtle)] bg-[var(--bg-paper)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)]"
-                              }`}
-                            >
-                              <span className="truncate max-w-[140px]">
-                                {profile.name || profile.model || "未命名"}
-                              </span>
-                              {isDefault && (
-                                <span
-                                  className={`px-1 py-0.5 rounded text-[9px] leading-none ${
-                                    isSelected
-                                      ? "bg-white/20 text-current"
-                                      : "bg-[var(--accent-soft)] text-[var(--text-ink)]"
-                                  }`}
-                                >
-                                  默认
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Selected Profile Editor Card */}
-                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 p-4 space-y-4">
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
-                        <div className="text-xs font-semibold">
-                          编辑配置：{editingAiProfile.name || "未命名"}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {editingAiProfile.id !== activeAiProfileId ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setActiveAiProfileId(editingAiProfile.id)
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-[11px] font-medium cursor-pointer"
-                            >
-                              <Check className="w-3 h-3" />
-                              设为默认模型
-                            </button>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[11px] font-medium">
-                              <Check className="w-3 h-3" />
-                              当前默认
-                            </span>
-                          )}
-                          {aiProfiles.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleDeleteAiProfile(editingAiProfile.id)
-                              }
-                              className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
-                              title="删除此模型配置"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                          快捷填充服务商预设
-                        </div>
                         <div className="flex flex-wrap gap-1.5">
+                          {aiProfiles.map((profile) => {
+                            const isSelected = profile.id === editingAiProfile.id;
+                            const isDefault = profile.id === activeAiProfileId;
+                            return (
+                              <button
+                                key={profile.id}
+                                type="button"
+                                onClick={() => setEditingAiProfileId(profile.id)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)]"
+                                }`}
+                              >
+                                <span className="truncate max-w-[140px]">
+                                  {profile.name || profile.model || "未命名"}
+                                </span>
+                                {isDefault && (
+                                  <span
+                                    className={`px-1 py-0.5 rounded text-[9px] leading-none ${
+                                      isSelected
+                                        ? "bg-white/20 text-current"
+                                        : "bg-[var(--accent-soft)] text-[var(--text-ink)]"
+                                    }`}
+                                  >
+                                    默认
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Selected Profile Editor Card */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+                          <div className="text-xs font-semibold">
+                            编辑配置：{editingAiProfile.name || "未命名"}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {editingAiProfile.id !== activeAiProfileId ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActiveAiProfileId(editingAiProfile.id)
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-[11px] font-medium cursor-pointer"
+                              >
+                                <Check className="w-3 h-3" />
+                                设为默认
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[11px] font-medium">
+                                <Check className="w-3 h-3" />
+                                当前默认
+                              </span>
+                            )}
+                            {aiProfiles.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleDeleteAiProfile(editingAiProfile.id)
+                                }
+                                className="p-1.5 rounded-md text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 cursor-pointer"
+                                title="删除此模型配置"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-[var(--text-muted)] mr-1">
+                            快捷预设：
+                          </span>
                           {AI_PRESETS.map((p) => (
                             <button
                               key={p.label}
@@ -2052,203 +2221,481 @@ export function SettingsWorkspace({
                                       : editingAiProfile.name,
                                 });
                               }}
-                              className="px-2.5 py-1 rounded-lg text-xs border border-[var(--border-subtle)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                              className="px-2 py-0.5 rounded-md text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                             >
                               {p.label}
                             </button>
                           ))}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                              配置名称
+                            </label>
+                            <input
+                              type="text"
+                              value={editingAiProfile.name}
+                              onChange={(e) =>
+                                updateEditingAiProfile({ name: e.target.value })
+                              }
+                              placeholder="例如 DeepSeek / GPT-4o / Ollama"
+                              className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                              模型名称 (Model)
+                            </label>
+                            <input
+                              type="text"
+                              value={editingAiProfile.model}
+                              onChange={(e) =>
+                                updateEditingAiProfile({ model: e.target.value })
+                              }
+                              placeholder="gpt-4o-mini / deepseek-chat"
+                              className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                              Base URL
+                            </label>
+                            <input
+                              type="url"
+                              value={editingAiProfile.baseUrl}
+                              onChange={(e) =>
+                                updateEditingAiProfile({ baseUrl: e.target.value })
+                              }
+                              placeholder="https://api.openai.com/v1"
+                              className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                              API Key{" "}
+                              {editingAiProfile.hasApiKey &&
+                                `(${editingAiProfile.apiKeyPreview})`}
+                            </label>
+                            <input
+                              type="password"
+                              value={editingAiProfile.apiKey}
+                              onChange={(e) =>
+                                updateEditingAiProfile({
+                                  apiKey: e.target.value,
+                                  clearApiKey: false,
+                                })
+                              }
+                              placeholder={
+                                editingAiProfile.hasApiKey
+                                  ? "留空保持原 Key 不变"
+                                  : "本地 Ollama 可留空"
+                              }
+                              className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                            {editingAiProfile.hasApiKey && (
+                              <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editingAiProfile.clearApiKey}
+                                  onChange={(e) =>
+                                    updateEditingAiProfile({
+                                      clearApiKey: e.target.checked,
+                                    })
+                                  }
+                                  className="rounded accent-[var(--accent)]"
+                                />
+                                清除已保存的 API Key
+                              </label>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={handleTestAi}
+                            disabled={testing}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs font-medium hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                          >
+                            {testing && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            )}
+                            测试当前配置连接
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: System Prompt + Global Token Usage */}
+                    <div className="lg:col-span-5 space-y-3.5">
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-2">
+                        <label className="block text-xs font-semibold">
+                          伴读人设提示词（System Prompt）
+                        </label>
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          全部模型配置共享，用于约束 AI 伴读的回答风格与语气。
+                        </p>
+                        <textarea
+                          rows={5}
+                          value={systemPrompt}
+                          onChange={(e) => setSystemPrompt(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs sm:text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)] resize-y"
+                        />
+                      </div>
+
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-2.5">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold">
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          <span>全库 AI Token 用量统计</span>
+                        </div>
+                        {globalAiUsage && globalAiUsage.message_count > 0 ? (
+                          <>
+                            <div className="grid grid-cols-3 gap-2 text-center">
+                              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-2">
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                  总计 Tokens
+                                </div>
+                                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                                  {globalAiUsage.total_tokens.toLocaleString()}
+                                </div>
+                              </div>
+                              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-2">
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                  输入 / 输出
+                                </div>
+                                <div className="text-[11px] font-medium tabular-nums mt-1">
+                                  {globalAiUsage.prompt_tokens.toLocaleString()} /{" "}
+                                  {globalAiUsage.completion_tokens.toLocaleString()}
+                                </div>
+                              </div>
+                              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-2">
+                                <div className="text-[11px] text-[var(--text-muted)]">
+                                  AI 回复数
+                                </div>
+                                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                                  {globalAiUsage.message_count}
+                                </div>
+                              </div>
+                            </div>
+                            {globalAiUsage.by_model.length > 0 && (
+                              <div className="space-y-1 pt-1">
+                                {globalAiUsage.by_model.slice(0, 6).map((row) => (
+                                  <div
+                                    key={row.model}
+                                    className="flex items-center justify-between text-[11px] text-[var(--text-soft)] px-1"
+                                  >
+                                    <span className="font-mono truncate max-w-[60%]">
+                                      {row.model}
+                                    </span>
+                                    <span className="tabular-nums text-[var(--text-muted)]">
+                                      {row.total_tokens.toLocaleString()} tokens ·{" "}
+                                      {row.messages} 次
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <p className="text-xs text-[var(--text-muted)]">
+                            暂无 AI 对话记录。在阅读器中打开 AI 伴读提问后，此处将自动统计各模型 Token 消耗。
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* ─── Section 6: Sync & Catalog Sources (KOReader + OPDS) ─── */}
+                {section === "sync" && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    {/* Left: KOReader kosync server config */}
+                    <div className="lg:col-span-7 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold">
+                            KOReader 进度同步（Kindle / Kobo / 墨水屏）
+                          </h3>
+                          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                            完整兼容官方 kosync 协议，让 KOReader 与 Web 端双向共享 EPUB / PDF 阅读进度。
+                          </p>
+                        </div>
+                        <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={koEnabled}
+                            onChange={(e) => setKoEnabled(e.target.checked)}
+                            className="rounded accent-[var(--accent)]"
+                          />
+                          启用
+                        </label>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                          自定义同步服务器地址（Custom Sync Server）
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] font-mono text-xs break-all">
+                            {koServerUrl || "/api/koreader"}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyToClipboard(
+                                koServerUrl || `${window.location.origin}/api/koreader`,
+                                () => {
+                                  setKoCopiedUrl(true);
+                                  setTimeout(() => setKoCopiedUrl(false), 1800);
+                                }
+                              )
+                            }
+                            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs cursor-pointer"
+                          >
+                            {koCopiedUrl ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            {koCopiedUrl ? "已复制" : "复制"}
+                          </button>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                            配置名称（用于阅读器快速切换）
+                            同步用户名
                           </label>
                           <input
                             type="text"
-                            value={editingAiProfile.name}
-                            onChange={(e) =>
-                              updateEditingAiProfile({ name: e.target.value })
-                            }
-                            placeholder="例如 DeepSeek / GPT-4o / 本地 Ollama"
-                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            value={koUsername}
+                            onChange={(e) => setKoUsername(e.target.value)}
+                            placeholder="inkleaf"
+                            className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                           />
                         </div>
                         <div>
                           <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                            模型名称 (Model)
+                            同步密码 {koHasPassword && "（已设置）"}
                           </label>
                           <input
-                            type="text"
-                            value={editingAiProfile.model}
-                            onChange={(e) =>
-                              updateEditingAiProfile({ model: e.target.value })
+                            type="password"
+                            value={koPassword}
+                            onChange={(e) => {
+                              setKoPassword(e.target.value);
+                              setKoClearPassword(false);
+                            }}
+                            placeholder={
+                              koHasPassword
+                                ? "留空保持当前同步密码"
+                                : "设置供 KOReader 登录的密码"
                             }
-                            placeholder="gpt-4o-mini / deepseek-chat"
-                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                           />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                          Base URL
-                        </label>
-                        <input
-                          type="url"
-                          value={editingAiProfile.baseUrl}
-                          onChange={(e) =>
-                            updateEditingAiProfile({ baseUrl: e.target.value })
-                          }
-                          placeholder="https://api.openai.com/v1"
-                          className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                          API Key{" "}
-                          {editingAiProfile.hasApiKey &&
-                            `（已保存: ${editingAiProfile.apiKeyPreview}）`}
-                        </label>
-                        <input
-                          type="password"
-                          value={editingAiProfile.apiKey}
-                          onChange={(e) =>
-                            updateEditingAiProfile({
-                              apiKey: e.target.value,
-                              clearApiKey: false,
-                            })
-                          }
-                          placeholder={
-                            editingAiProfile.hasApiKey
-                              ? "留空保持原 Key 不变"
-                              : "本地 Ollama 可留空"
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                        />
-                        {editingAiProfile.hasApiKey && (
-                          <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={editingAiProfile.clearApiKey}
-                              onChange={(e) =>
-                                updateEditingAiProfile({
-                                  clearApiKey: e.target.checked,
-                                })
-                              }
-                              className="rounded accent-[var(--accent)]"
-                            />
-                            清除此配置已保存的 API Key
-                          </label>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={handleTestAi}
-                          disabled={testing}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] text-xs font-medium hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                        >
-                          {testing && (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          {koHasPassword && (
+                            <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={koClearPassword}
+                                onChange={(e) =>
+                                  setKoClearPassword(e.target.checked)
+                                }
+                                className="rounded accent-[var(--accent)]"
+                              />
+                              清除已保存的同步密码
+                            </label>
                           )}
-                          测试当前配置连接
-                        </button>
+                        </div>
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-soft)] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={koAllowReg}
+                          onChange={(e) => setKoAllowReg(e.target.checked)}
+                          className="rounded accent-[var(--accent)]"
+                        />
+                        允许在 KOReader 设备端首次点击「注册」自动创建/绑定同步账号
+                      </label>
+
+                      <div className="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3 text-[11px] text-[var(--text-muted)] space-y-1 leading-relaxed">
+                        <div className="font-medium text-[var(--text-soft)]">
+                          KOReader 配置步骤：
+                        </div>
+                        <div>
+                          1. 打开书籍 → 顶部菜单「工具（扳手）」→「进度同步」→「自定义同步服务器」，填入上方地址。
+                        </div>
+                        <div>
+                          2. 使用上方用户名与密码点击「登录」（若未设密码且勾选允许注册，也可直接点「注册」）。
+                        </div>
+                        <div>
+                          3. 保持默认「二进制（Binary）」文档匹配方式，通过 OPDS 或下载同一电子书即可自动双向同步。
+                        </div>
                       </div>
                     </div>
 
-                    {/* System Prompt */}
-                    <div>
-                      <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                        伴读人设提示词 (System Prompt · 全部模型共享)
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={systemPrompt}
-                        onChange={(e) => setSystemPrompt(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)] resize-none"
-                      />
-                    </div>
+                    {/* Right: OPDS Catalogs + Recent KOReader Sync Activity */}
+                    <div className="lg:col-span-5 space-y-4">
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-xs font-semibold">OPDS 远程书库</h3>
+                            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                              浏览远程 OPDS 1.2 / 2.0 书源导入书籍，或对外发布本地书库订阅。
+                            </p>
+                          </div>
+                          <Link
+                            href="/opds"
+                            onClick={() => onClose?.()}
+                            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium"
+                          >
+                            <Rss className="w-3.5 h-3.5" />
+                            前往 OPDS
+                          </Link>
+                        </div>
 
-                    {/* Global Token Usage Stats */}
-                    {globalAiUsage && globalAiUsage.message_count > 0 && (
-                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/60 p-4 space-y-2.5">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold">
-                          <BarChart3 className="w-3.5 h-3.5" />
-                          <span>全库 AI Token 用量统计</span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-2 text-center">
-                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
-                            <div className="text-[11px] text-[var(--text-muted)]">
-                              总计 Tokens
-                            </div>
-                            <div className="text-sm font-semibold tabular-nums mt-0.5">
-                              {globalAiUsage.total_tokens.toLocaleString()}
-                            </div>
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                            本地书库 OPDS 订阅地址（供 KOReader / 静读天下订阅）
                           </div>
-                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
-                            <div className="text-[11px] text-[var(--text-muted)]">
-                              输入 / 输出
-                            </div>
-                            <div className="text-xs font-medium tabular-nums mt-1">
-                              {globalAiUsage.prompt_tokens.toLocaleString()} /{" "}
-                              {globalAiUsage.completion_tokens.toLocaleString()}
-                            </div>
-                          </div>
-                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-2">
-                            <div className="text-[11px] text-[var(--text-muted)]">
-                              AI 回复数
-                            </div>
-                            <div className="text-sm font-semibold tabular-nums mt-0.5">
-                              {globalAiUsage.message_count}
-                            </div>
+                          <div className="flex items-center gap-2">
+                            <code className="flex-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] font-mono text-xs break-all">
+                              {opdsServerUrl || "/api/opds"}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                copyToClipboard(
+                                  opdsServerUrl || `${window.location.origin}/api/opds`,
+                                  () => {
+                                    setOpdsCopiedUrl(true);
+                                    setTimeout(() => setOpdsCopiedUrl(false), 1800);
+                                  }
+                                )
+                              }
+                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs cursor-pointer"
+                            >
+                              {opdsCopiedUrl ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              {opdsCopiedUrl ? "已复制" : "复制"}
+                            </button>
                           </div>
                         </div>
-                        {globalAiUsage.by_model.length > 0 && (
-                          <div className="space-y-1 pt-1">
-                            {globalAiUsage.by_model.slice(0, 6).map((row) => (
+                      </div>
+
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold">
+                            最近 KOReader 同步记录（{koRecords.length}）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const r = await fetch("/api/koreader/status", {
+                                cache: "no-store",
+                              }).catch(() => null);
+                              if (r?.ok) {
+                                const d = await r.json();
+                                if (Array.isArray(d.records)) setKoRecords(d.records);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            刷新
+                          </button>
+                        </div>
+
+                        {koRecords.length === 0 ? (
+                          <p className="text-xs text-[var(--text-muted)]">
+                            暂无来自 KOReader 设备的同步记录。
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                            {koRecords.slice(0, 12).map((rec) => (
                               <div
-                                key={row.model}
-                                className="flex items-center justify-between text-[11px] text-[var(--text-soft)] px-1"
+                                key={rec.document}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-xs"
                               >
-                                <span className="font-mono truncate max-w-[60%]">
-                                  {row.model}
-                                </span>
-                                <span className="tabular-nums text-[var(--text-muted)]">
-                                  {row.total_tokens.toLocaleString()} tokens ·{" "}
-                                  {row.messages} 次
-                                </span>
+                                <div className="min-w-0">
+                                  <div className="font-medium truncate">
+                                    {rec.book_title ||
+                                      `未入库文档 (${rec.document.slice(0, 10)}…)`}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                    {rec.device || "KOReader"} ·{" "}
+                                    {Math.round((rec.percentage || 0) * 100)}% ·{" "}
+                                    {new Date(rec.updated_at).toLocaleString()}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const r = await fetch(
+                                      `/api/koreader/status?document=${encodeURIComponent(
+                                        rec.document
+                                      )}`,
+                                      { method: "DELETE" }
+                                    );
+                                    if (r.ok) {
+                                      const d = await r.json();
+                                      if (Array.isArray(d.records))
+                                        setKoRecords(d.records);
+                                    }
+                                  }}
+                                  className="p-1 rounded text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
+                                  title="删除此同步记录"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                               </div>
                             ))}
                           </div>
                         )}
                       </div>
-                    )}
+                    </div>
                   </div>
                 )}
 
-                {/* ─── Section 5: Security & System ─── */}
+                {/* ─── Section 7: Access Security ─── */}
                 {section === "security" && (
-                  <div className="max-w-2xl space-y-6">
-                    <div className="space-y-3">
-                      <div>
-                        <h3 className="text-xs font-semibold">单用户访问密码</h3>
-                        <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                          在局域网或公网部署时保护你的书库与阅读进度。
-                        </p>
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    <div className="lg:col-span-7 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold">单用户访问密码</h3>
+                          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                            在局域网或公网部署时保护你的书库、笔记、AI 配置与阅读进度。
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-medium ${
+                            hasPassword || envPasswordLocked
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                              : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {hasPassword || envPasswordLocked ? "已启用保护" : "免密访问"}
+                        </span>
                       </div>
 
                       {envPasswordLocked ? (
-                        <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-paper)] border border-[var(--border-subtle)] rounded-lg p-3">
+                        <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg p-3 leading-relaxed">
                           当前访问密码由服务器环境变量{" "}
                           <code className="font-mono">ACCESS_PASSWORD</code>{" "}
                           锁定管理，如需修改请更新环境变量并重启服务。
                         </p>
                       ) : (
-                        <div className="space-y-2">
+                        <div className="space-y-2.5">
                           <input
                             type="password"
                             value={newPassword}
@@ -2261,7 +2708,7 @@ export function SettingsWorkspace({
                                 ? "已启用密码保护（输入新密码可修改）"
                                 : "留空则免密访问；输入密码即可启用保护"
                             }
-                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                           />
                           {hasPassword && (
                             <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] cursor-pointer">
@@ -2280,297 +2727,60 @@ export function SettingsWorkspace({
                       )}
                     </div>
 
-                    <div className="pt-4 border-t border-[var(--border-subtle)] space-y-2.5">
-                      <h3 className="text-xs font-semibold">OPDS 远程书库</h3>
-                      <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)] px-3.5 py-3">
-                        <div className="text-xs text-[var(--text-soft)]">
-                          连接远程 OPDS 1.2 / 2.0 书源导入书籍，或对外发布本地书架订阅。
-                        </div>
-                        <Link
-                          href="/opds"
-                          onClick={() => onClose?.()}
-                          className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-xs font-medium"
-                        >
-                          <Rss className="w-3.5 h-3.5" />
-                          前往 OPDS
-                        </Link>
+                    <div className="lg:col-span-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-2 text-xs text-[var(--text-muted)] leading-relaxed">
+                      <div className="font-semibold text-[var(--text-ink)]">
+                        保护范围说明
                       </div>
+                      <p>
+                        · 开启后，所有网页入口、API 接口与本地 OPDS 订阅（Basic Auth）均会校验此访问密码。
+                      </p>
+                      <p>
+                        · KOReader 进度同步使用「同步与书源」中独立设置的用户名与密码，互不影响。
+                      </p>
                     </div>
-
-                    {/* KOReader Progress Sync (kosync) */}
-                    <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-xs font-semibold">
-                            KOReader 进度同步（Kindle / Kobo / 墨水屏）
-                          </h3>
-                          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                            完整兼容官方 kosync 协议，让 Kindle / KOReader 与 Web 端双向共享 EPUB / PDF 阅读进度。
-                          </p>
-                        </div>
-                        <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer shrink-0">
-                          <input
-                            type="checkbox"
-                            checked={koEnabled}
-                            onChange={(e) => setKoEnabled(e.target.checked)}
-                            className="rounded accent-[var(--accent)]"
-                          />
-                          启用
-                        </label>
-                      </div>
-
-                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/70 p-3.5 space-y-3">
-                        <div className="space-y-1">
-                          <div className="text-[11px] font-medium text-[var(--text-muted)]">
-                            自定义同步服务器地址（Custom Sync Server）
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <code className="flex-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] font-mono text-xs break-all">
-                              {koServerUrl || "/api/koreader"}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const val = koServerUrl || `${window.location.origin}/api/koreader`;
-                                const done = () => {
-                                  setKoCopiedUrl(true);
-                                  setTimeout(() => setKoCopiedUrl(false), 1800);
-                                };
-                                if (navigator.clipboard?.writeText && window.isSecureContext) {
-                                  navigator.clipboard.writeText(val).then(done).catch(() => {});
-                                } else {
-                                  const ta = document.createElement("textarea");
-                                  ta.value = val;
-                                  ta.style.position = "fixed";
-                                  ta.style.left = "-9999px";
-                                  document.body.appendChild(ta);
-                                  ta.select();
-                                  document.execCommand("copy");
-                                  document.body.removeChild(ta);
-                                  done();
-                                }
-                              }}
-                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs cursor-pointer"
-                            >
-                              {koCopiedUrl ? (
-                                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5" />
-                              )}
-                              {koCopiedUrl ? "已复制" : "复制"}
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              同步用户名
-                            </label>
-                            <input
-                              type="text"
-                              value={koUsername}
-                              onChange={(e) => setKoUsername(e.target.value)}
-                              placeholder="inkleaf"
-                              className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              同步密码 {koHasPassword && "（已设置）"}
-                            </label>
-                            <input
-                              type="password"
-                              value={koPassword}
-                              onChange={(e) => {
-                                setKoPassword(e.target.value);
-                                setKoClearPassword(false);
-                              }}
-                              placeholder={
-                                koHasPassword
-                                  ? "留空保持当前同步密码"
-                                  : "设置供 KOReader 登录的密码"
-                              }
-                              className="w-full px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                            />
-                            {koHasPassword && (
-                              <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={koClearPassword}
-                                  onChange={(e) =>
-                                    setKoClearPassword(e.target.checked)
-                                  }
-                                  className="rounded accent-[var(--accent)]"
-                                />
-                                清除已保存的同步密码
-                              </label>
-                            )}
-                          </div>
-                        </div>
-
-                        <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-soft)] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={koAllowReg}
-                            onChange={(e) => setKoAllowReg(e.target.checked)}
-                            className="rounded accent-[var(--accent)]"
-                          />
-                          允许在 KOReader 设备端首次点击「注册」自动创建/绑定同步账号
-                        </label>
-
-                        <div className="rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] p-2.5 text-[11px] text-[var(--text-muted)] space-y-1 leading-relaxed">
-                          <div className="font-medium text-[var(--text-soft)]">
-                            KOReader 配置步骤：
-                          </div>
-                          <div>
-                            1. 打开书籍 → 顶部菜单「工具（扳手图标）」→「进度同步」→「自定义同步服务器」，填入上方地址。
-                          </div>
-                          <div>
-                            2. 使用上方用户名与密码点击「登录」（若此处未设密码且已勾选允许注册，也可直接在 KOReader 点击「注册」）。
-                          </div>
-                          <div>
-                            3. 建议将「文档匹配方式」保持默认的「二进制（Binary）」，通过 OPDS 或下载同一电子书即可自动双向同步。
-                          </div>
-                        </div>
-
-                        {/* Recent KOReader sync activity */}
-                        <div className="space-y-1.5 pt-1">
-                          <div className="flex items-center justify-between text-[11px]">
-                            <span className="font-medium text-[var(--text-soft)]">
-                              最近 KOReader 同步记录（{koRecords.length}）
-                            </span>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const r = await fetch("/api/koreader/status", {
-                                  cache: "no-store",
-                                }).catch(() => null);
-                                if (r?.ok) {
-                                  const d = await r.json();
-                                  if (Array.isArray(d.records)) setKoRecords(d.records);
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-ink)] cursor-pointer"
-                            >
-                              <RefreshCw className="w-3 h-3" />
-                              刷新
-                            </button>
-                          </div>
-                          {koRecords.length === 0 ? (
-                            <p className="text-[11px] text-[var(--text-muted)]">
-                              暂无来自 KOReader 设备的同步记录。
-                            </p>
-                          ) : (
-                            <div className="space-y-1 max-h-40 overflow-y-auto">
-                              {koRecords.slice(0, 10).map((rec) => (
-                                <div
-                                  key={rec.document}
-                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[11px]"
-                                >
-                                  <div className="min-w-0">
-                                    <div className="font-medium truncate">
-                                      {rec.book_title || `未入库文档 (${rec.document.slice(0, 10)}…)`}
-                                    </div>
-                                    <div className="text-[10px] text-[var(--text-muted)] truncate">
-                                      {rec.device || "KOReader"} ·{" "}
-                                      {Math.round((rec.percentage || 0) * 100)}% ·{" "}
-                                      {new Date(rec.updated_at).toLocaleString()}
-                                    </div>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      const r = await fetch(
-                                        `/api/koreader/status?document=${encodeURIComponent(
-                                          rec.document
-                                        )}`,
-                                        { method: "DELETE" }
-                                      );
-                                      if (r.ok) {
-                                        const d = await r.json();
-                                        if (Array.isArray(d.records))
-                                          setKoRecords(d.records);
-                                      }
-                                    }}
-                                    className="p-1 rounded text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
-                                    title="删除此同步记录"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-4 border-t border-[var(--border-subtle)] space-y-2.5">
-                      <h3 className="text-xs font-semibold">阅读器键盘快捷键</h3>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-                        {[
-                          ["← / → / Space", "上一页 / 下一页"],
-                          ["[ / ]", "上一章 / 下一章"],
-                          ["T", "目录与笔记侧边栏"],
-                          ["/", "全书搜索"],
-                          ["B", "添加或取消书签"],
-                          ["Backspace", "返回跳转前位置"],
-                        ].map(([key, label]) => (
-                          <div
-                            key={key}
-                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)] px-2.5 py-2 flex flex-col gap-1"
-                          >
-                            <kbd className="font-mono text-[11px] font-semibold text-[var(--text-ink)]">
-                              {key}
-                            </kbd>
-                            <span className="text-[11px] text-[var(--text-muted)]">
-                              {label}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {statusMsg && (
-                  <div
-                    className={`max-w-2xl flex items-center gap-2 px-3.5 py-2.5 rounded-lg text-xs ${
-                      statusMsg.type === "ok"
-                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                        : "bg-red-500/10 text-red-600 dark:text-red-400"
-                    }`}
-                  >
-                    {statusMsg.type === "ok" ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                    )}
-                    <span>{statusMsg.text}</span>
                   </div>
                 )}
               </div>
 
-              {/* Sticky Footer */}
-              <div className="flex items-center justify-end gap-2.5 px-5 py-3.5 border-t border-[var(--border-subtle)] bg-[var(--bg-card)]">
-                {mode === "modal" && onClose && (
+              {/* Sticky Footer with inline status feedback */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-card)]">
+                <div className="min-w-0 flex-1">
+                  {statusMsg && (
+                    <div
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs ${
+                        statusMsg.type === "ok"
+                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                          : "bg-red-500/10 text-red-600 dark:text-red-400"
+                      }`}
+                    >
+                      {statusMsg.type === "ok" ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">{statusMsg.text}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {mode === "modal" && onClose && (
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-4 py-1.5 rounded-lg text-xs sm:text-sm text-[var(--text-muted)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                    >
+                      关闭
+                    </button>
+                  )}
                   <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-4 py-2 rounded-lg text-xs sm:text-sm text-[var(--text-muted)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 px-5 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] text-xs sm:text-sm font-medium transition-colors cursor-pointer"
                   >
-                    关闭
+                    {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                    保存设置
                   </button>
-                )}
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] text-xs sm:text-sm font-medium transition-colors cursor-pointer"
-                >
-                  {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                  保存设置
-                </button>
+                </div>
               </div>
             </form>
           )}

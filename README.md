@@ -84,7 +84,7 @@ docker compose up -d --build
 
 ### KOReader 进度同步配置
 
-1. 在网页「设置 → KOReader 同步」中开启同步服务并设置用户名与密码。
+1. 在网页「设置 → 同步与书源」中开启 KOReader 同步服务并设置用户名与密码。
 2. 在 KOReader 中进入 `进度同步（Progress sync） → 自定义同步服务器（Custom sync server）`，填入：
    ```text
    http://<你的服务器IP>:3000/api/koreader
