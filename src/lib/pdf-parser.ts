@@ -37,8 +37,11 @@ function assertPdfMagic(buffer: Buffer) {
 async function openPdfDocument(buffer: Buffer) {
   assertPdfMagic(buffer);
   const pdfjsLib = await loadPdfjs();
+  // Copy into a standalone ArrayBuffer so pdf.js worker transfer/detachment
+  // can never zero out the caller's Buffer (or Node's shared Buffer pool slab).
+  const isolatedCopy = Uint8Array.from(buffer);
   const loadingTask = pdfjsLib.getDocument({
-    data: new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength),
+    data: isolatedCopy,
     cMapUrl: CMAP_URL,
     cMapPacked: true,
     standardFontDataUrl: STANDARD_FONT_DATA_URL,
@@ -59,7 +62,7 @@ async function openPdfDocument(buffer: Buffer) {
     ) {
       throw new Error("该 PDF 已加密设置密码，暂不支持导入，请先解除密码后再上传");
     }
-    throw new Error(`解析 PDF 失败：${msg}`);
+    throw new Error("无效或损坏的 PDF 文件");
   }
 }
 

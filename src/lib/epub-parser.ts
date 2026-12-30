@@ -112,25 +112,46 @@ export interface ParsedEpubMeta {
   coverExt: string | null;
 }
 
+async function loadEpubZip(buffer: Buffer): Promise<JSZip> {
+  try {
+    return await JSZip.loadAsync(buffer);
+  } catch {
+    throw new Error("无效或损坏的 EPUB 文件");
+  }
+}
+
 async function loadOpf(zip: JSZip) {
   const containerFile = getZipFile(zip, "META-INF/container.xml");
   if (!containerFile) {
-    throw new Error("无效的 EPUB 文件：缺少 META-INF/container.xml");
+    throw new Error("无效或损坏的 EPUB 文件（缺少 META-INF/container.xml）");
   }
-  const containerXml = await containerFile.async("string");
-  const container = xmlParser.parse(containerXml);
-  const rootfiles = toArray(container?.container?.rootfiles?.rootfile);
+  let container: Record<string, unknown>;
+  try {
+    const containerXml = await containerFile.async("string");
+    container = xmlParser.parse(containerXml);
+  } catch {
+    throw new Error("无效或损坏的 EPUB 文件（container.xml 解析失败）");
+  }
+  const rootfiles = toArray(
+    (container?.container as { rootfiles?: { rootfile?: unknown } } | undefined)
+      ?.rootfiles?.rootfile
+  ) as Array<Record<string, string>>;
   const opfPath = rootfiles[0]?.["@_full-path"];
   if (!opfPath) {
-    throw new Error("无效的 EPUB 文件：无法定位 OPF 清单");
+    throw new Error("无效或损坏的 EPUB 文件（无法定位 OPF 清单）");
   }
 
   const opfFile = getZipFile(zip, opfPath);
   if (!opfFile) {
-    throw new Error(`无效的 EPUB 文件：缺少 ${opfPath}`);
+    throw new Error(`无效或损坏的 EPUB 文件（缺少 ${opfPath}）`);
   }
-  const opfXml = await opfFile.async("string");
-  const opf = xmlParser.parse(opfXml);
+  let opf: Record<string, unknown>;
+  try {
+    const opfXml = await opfFile.async("string");
+    opf = xmlParser.parse(opfXml);
+  } catch {
+    throw new Error("无效或损坏的 EPUB 文件（OPF 清单解析失败）");
+  }
   const opfDir = path.posix.dirname(opfPath);
   return { opf, opfDir };
 }
@@ -139,10 +160,11 @@ export async function parseEpubMetadata(
   buffer: Buffer,
   fallbackTitle: string
 ): Promise<ParsedEpubMeta> {
-  const zip = await JSZip.loadAsync(buffer);
+  const zip = await loadEpubZip(buffer);
   const { opf, opfDir } = await loadOpf(zip);
 
-  const pkg = opf?.package ?? {};
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const pkg = (opf as any)?.package ?? {};
   const metadata = pkg.metadata ?? {};
   const manifestItems = toArray(pkg.manifest?.item);
 
@@ -274,10 +296,11 @@ export async function extractEpubChapters(
   filePath: string
 ): Promise<EpubChapter[]> {
   const buf = fs.readFileSync(filePath);
-  const zip = await JSZip.loadAsync(buf);
+  const zip = await loadEpubZip(buf);
   const { opf, opfDir } = await loadOpf(zip);
 
-  const pkg = opf?.package ?? {};
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const pkg = (opf as any)?.package ?? {};
   const manifestItems = toArray(pkg.manifest?.item) as Array<
     Record<string, string>
   >;

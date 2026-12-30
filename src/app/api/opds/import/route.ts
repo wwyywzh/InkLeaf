@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
 import { getOpdsSourceById } from "@/lib/db";
-import { ingestBookBuffer, MAX_BOOK_BYTES } from "@/lib/book-ingest";
+import {
+  classifyIngestError,
+  ingestBookBuffer,
+  MAX_BOOK_BYTES,
+} from "@/lib/book-ingest";
 import { assertHttpUrl, buildScopedOpdsHeaders } from "@/lib/opds";
 
 export const runtime = "nodejs";
@@ -159,16 +163,8 @@ export async function POST(req: NextRequest) {
       { status: result.duplicate ? 200 : 201 }
     );
   } catch (err) {
-    const message = err instanceof Error ? err.message : "从 OPDS 导入失败";
-    const isClientErr =
-      message.includes("仅支持") ||
-      message.includes("无效的") ||
-      message.includes("DRM") ||
-      message.includes("加密") ||
-      message.includes("超过上限");
-    return NextResponse.json(
-      { error: message },
-      { status: isClientErr ? 400 : 500 }
-    );
+    console.error("Failed to import OPDS book:", err);
+    const { status, message } = classifyIngestError(err, "从 OPDS 导入失败");
+    return NextResponse.json({ error: message }, { status });
   }
 }

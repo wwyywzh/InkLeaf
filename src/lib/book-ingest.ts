@@ -65,6 +65,40 @@ export function detectBookInputFormat(params: {
   return null;
 }
 
+export class BookIngestError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "BookIngestError";
+    this.status = status;
+  }
+}
+
+export function classifyIngestError(
+  err: unknown,
+  fallbackMessage = "上传解析电子书失败"
+): { status: number; message: string } {
+  if (err instanceof BookIngestError) {
+    return { status: err.status, message: err.message };
+  }
+  const raw = err instanceof Error ? err.message : "";
+  const isClientErr =
+    raw.includes("仅支持") ||
+    raw.includes("不支持") ||
+    raw.includes("无效") ||
+    raw.includes("损坏") ||
+    raw.includes("DRM") ||
+    raw.includes("加密") ||
+    raw.includes("为空") ||
+    raw.includes("超过上限") ||
+    raw.includes("未能从") ||
+    raw.includes("不包含可读取");
+  if (isClientErr) {
+    return { status: 400, message: raw };
+  }
+  return { status: 500, message: fallbackMessage };
+}
+
 export interface IngestBookResult {
   book: Book;
   duplicate: boolean;
@@ -86,12 +120,15 @@ export async function ingestBookBuffer(input: {
 }): Promise<IngestBookResult> {
   const { buffer, filename, contentType } = input;
   if (buffer.length === 0) {
-    throw new Error("上传的文件为空");
+    throw new BookIngestError("上传的文件为空", 400);
   }
 
   const detected = detectBookInputFormat({ filename, contentType, buffer });
   if (!detected) {
-    throw new Error("仅支持 .epub、.pdf、.mobi、.azw3 格式的电子书文件");
+    throw new BookIngestError(
+      "仅支持 .epub、.pdf、.mobi、.azw3 格式的电子书文件",
+      400
+    );
   }
 
   const inputHash = computeBufferSha256(buffer);
@@ -185,11 +222,20 @@ export async function ingestBookBuffer(input: {
       coverExt = meta.coverExt;
     }
 
+    if (finalBuffer.length === 0) {
+      throw new BookIngestError("电子书内容异常，已中止写入，请重试", 500);
+    }
+
     const id = crypto.randomUUID();
     const storedFilename = `${id}${finalExt}`;
     fs.mkdirSync(BOOKS_DIR, { recursive: true });
     writtenBookPath = path.join(BOOKS_DIR, storedFilename);
     fs.writeFileSync(writtenBookPath, finalBuffer);
+
+    const writtenSize = fs.statSync(writtenBookPath).size;
+    if (writtenSize === 0 || writtenSize !== finalBuffer.length) {
+      throw new BookIngestError("电子书写入磁盘校验失败，请重试", 500);
+    }
 
     let coverFilename: string | null = null;
     if (coverBuffer && coverExt) {
@@ -209,7 +255,7 @@ export async function ingestBookBuffer(input: {
       content_hash: inputHash,
       file_path: storedFilename,
       cover_path: coverFilename,
-      file_size: finalBuffer.length,
+      file_size: writtenSize,
     });
 
     if (duplicate) {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
 import { listBooks } from "@/lib/db";
 import {
+  classifyIngestError,
   ingestBookBuffer,
   MAX_BOOK_BYTES,
   SUPPORTED_UPLOAD_EXTENSIONS,
@@ -72,16 +73,7 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     console.error("Failed to upload book:", err);
-    const message = err instanceof Error ? err.message : "上传解析电子书失败";
-    const isClientErr =
-      message.includes("仅支持") ||
-      message.includes("无效的") ||
-      message.includes("DRM") ||
-      message.includes("加密") ||
-      message.includes("为空");
-    return NextResponse.json(
-      { error: message },
-      { status: isClientErr ? 400 : 500 }
-    );
+    const { status, message } = classifyIngestError(err, "上传解析电子书失败");
+    return NextResponse.json({ error: message }, { status });
   }
 }
