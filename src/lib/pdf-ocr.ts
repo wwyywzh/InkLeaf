@@ -126,7 +126,13 @@ export async function ocrPngBufferWithTesseract(params: {
     const { stdout } = await execFileAsync(
       "tesseract",
       [imgPath, "stdout", "-l", safeLang, "--psm", "6"],
-      { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }
+      {
+        timeout: 60_000,
+        maxBuffer: 8 * 1024 * 1024,
+        // Tesseract's OpenMP worker pool can spin/hang badly on shared or
+        // low-core hosts; single-threaded OCR is faster and predictable.
+        env: { ...process.env, OMP_THREAD_LIMIT: "1" },
+      }
     );
     return normalizeOcrOutput(stdout);
   } finally {
@@ -179,7 +185,13 @@ export async function ocrPdfPageWithTesseract(params: {
     const { stdout } = await execFileAsync(
       "tesseract",
       [imgPath, "stdout", "-l", safeLang, "--psm", "6"],
-      { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }
+      {
+        timeout: 60_000,
+        maxBuffer: 8 * 1024 * 1024,
+        // Tesseract's OpenMP worker pool can spin/hang badly on shared or
+        // low-core hosts; single-threaded OCR is faster and predictable.
+        env: { ...process.env, OMP_THREAD_LIMIT: "1" },
+      }
     );
     return normalizeOcrOutput(stdout);
   } finally {
