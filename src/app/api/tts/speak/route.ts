@@ -53,6 +53,29 @@ function formatEdgeRate(rate: number): string {
   return `${pct}%`;
 }
 
+function detectAudioMime(buffer: Buffer): string {
+  if (buffer.length >= 12) {
+    const riff = buffer.subarray(0, 4).toString("ascii");
+    const wave = buffer.subarray(8, 12).toString("ascii");
+    if (riff === "RIFF" && wave === "WAVE") return "audio/wav";
+    if (buffer.subarray(0, 4).toString("ascii") === "OggS") return "audio/ogg";
+    if (buffer.subarray(0, 4).toString("ascii") === "fLaC") return "audio/flac";
+  }
+  if (
+    buffer.length >= 3 &&
+    buffer.subarray(0, 3).toString("ascii") === "ID3"
+  ) {
+    return "audio/mpeg";
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0) {
+    return "audio/mpeg";
+  }
+  if (buffer.length >= 8 && buffer.subarray(4, 8).toString("ascii") === "ftyp") {
+    return "audio/mp4";
+  }
+  return "audio/mpeg";
+}
+
 async function synthesizeEdgeTts(
   text: string,
   voice: string,
@@ -191,7 +214,7 @@ export async function POST(req: NextRequest) {
     return new NextResponse(new Uint8Array(cached.buffer), {
       status: 200,
       headers: {
-        "Content-Type": "audio/mpeg",
+        "Content-Type": detectAudioMime(Buffer.from(cached.buffer)),
         "Content-Length": String(cached.buffer.length),
         "X-TTS-Cache": "HIT",
         "X-TTS-Audio-Rate": String(cached.appliedRate),
@@ -246,7 +269,7 @@ export async function POST(req: NextRequest) {
     return new NextResponse(new Uint8Array(audioBuffer), {
       status: 200,
       headers: {
-        "Content-Type": "audio/mpeg",
+        "Content-Type": detectAudioMime(audioBuffer),
         "Content-Length": String(audioBuffer.length),
         "X-TTS-Cache": "MISS",
         "X-TTS-Audio-Rate": String(appliedRate),
