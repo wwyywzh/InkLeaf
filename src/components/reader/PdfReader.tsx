@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  AlignLeft,
   ArrowLeft,
   Bookmark as BookmarkIcon,
   BookmarkCheck,
@@ -11,7 +12,9 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
+  Columns2,
   Copy,
+  Crop,
   Download,
   FileText,
   Headphones,
@@ -42,17 +45,36 @@ import type {
 import {
   Book,
   Bookmark,
+  DEFAULT_PDF_BOOK_PREFERENCES,
+  DEFAULT_PDF_CROP_BOX,
   DEFAULT_READER_SETTINGS,
   DeviceLayoutSettings,
   FooterProgressMode,
   Highlight,
   HighlightColor,
+  PdfBookPreferences,
+  PdfCropBox,
   PdfOcrCapabilities,
+  PdfReflowMode,
   ReaderSettings,
   ReaderTheme,
   ReadingAnchor,
   ReadingProgress,
 } from "@/lib/types";
+import {
+  applySmartPdfCanvasTheme,
+  buildReflowParagraphsFromPdfItems,
+  detectContentBoundsFromRgba,
+  getNextSpreadPage,
+  getPrevSpreadPage,
+  getSpreadPages,
+  PdfRawTextItem,
+  ReflowBlock,
+  ResolvedPdfPageTheme,
+  resolvePdfPageTheme,
+  sanitizePdfBookPreferences,
+  unionCropBoxes,
+} from "@/lib/pdf-enhancements";
 import {
   cacheEpub,
   getCachedEpub,
@@ -67,7 +89,9 @@ import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AiDrawer, PendingAiAction } from "./AiDrawer";
 import { DisplayComfortControls } from "./DisplayComfortControls";
 import { NavigationDrawer, NavTab, TocEntry } from "./NavigationDrawer";
+import { PdfEnhancePanel } from "./PdfEnhancePanel";
 import { PdfOcrPanel } from "./PdfOcrPanel";
+import { PdfReflowPane } from "./PdfReflowPane";
 import { PdfThumbnailGrid } from "./PdfThumbnailGrid";
 import {
   BrightnessDragHud,
@@ -149,17 +173,27 @@ function formatPdfFooterProgress(
   currentPage: number,
   numPages: number,
   percentage: number,
-  outlinePages: Array<{ page: number; label: string }>
+  outlinePages: Array<{ page: number; label: string }>,
+  spreadPages?: number[]
 ): string {
   if (mode === "hidden" || numPages <= 0) return "";
+  const lastVisiblePage =
+    spreadPages && spreadPages.length > 0
+      ? spreadPages[spreadPages.length - 1]
+      : currentPage;
+  const pageLabel =
+    spreadPages && spreadPages.length === 2
+      ? `${spreadPages[0]}–${spreadPages[1]}`
+      : `${currentPage}`;
   if (mode === "percentage") {
-    return `${percentage.toFixed(1)}%`;
+    const effectivePct = lastVisiblePage >= numPages ? 100 : percentage;
+    return `${effectivePct.toFixed(1)}%`;
   }
   if (mode === "pages") {
-    return `${currentPage} / ${numPages} 页`;
+    return `${pageLabel} / ${numPages} 页`;
   }
   if (mode === "time") {
-    const remPages = Math.max(1, numPages - currentPage + 1);
+    const remPages = Math.max(1, numPages - lastVisiblePage + 1);
     const mins = Math.max(1, Math.round(remPages * 1.2));
     if (mins >= 60) {
       const h = Math.floor(mins / 60);
@@ -172,21 +206,21 @@ function formatPdfFooterProgress(
   if (outlinePages.length > 0) {
     let nextSectionPage: number | null = null;
     for (const item of outlinePages) {
-      if (item.page > currentPage) {
+      if (item.page > lastVisiblePage) {
         nextSectionPage = item.page;
         break;
       }
     }
     if (nextSectionPage !== null) {
-      const rem = nextSectionPage - currentPage - 1;
+      const rem = nextSectionPage - lastVisiblePage - 1;
       if (rem <= 0) return "本章末页";
       return `本章剩 ${rem} 页`;
     }
-    const remToEnd = numPages - currentPage;
+    const remToEnd = numPages - lastVisiblePage;
     if (remToEnd <= 0) return "本章末页";
     return `本章剩 ${remToEnd} 页`;
   }
-  return `${currentPage} / ${numPages} 页`;
+  return `${pageLabel} / ${numPages} 页`;
 }
 
 type PdfZoomMode = "fit-width" | "fit-page" | "custom";
@@ -372,6 +406,8 @@ interface PdfPageCanvasProps {
   pageNum: number;
   scale: number;
   defaultSize: { w: number; h: number };
+  cropBox: PdfCropBox;
+  pageTheme: ResolvedPdfPageTheme;
   highlights: Highlight[];
   isVisible: boolean;
   onTextSelected: (
@@ -387,6 +423,8 @@ function PdfPageCanvas({
   pageNum,
   scale,
   defaultSize,
+  cropBox,
+  pageTheme,
   highlights,
   isVisible,
   onTextSelected,
@@ -502,8 +540,18 @@ function PdfPageCanvas({
         canvas.style.width = `${cssW}px`;
         canvas.style.height = `${cssH}px`;
 
-        const ctx = canvas.getContext("2d");
+        const needsPixelTheme =
+          pageTheme === "sepia" ||
+          pageTheme === "green" ||
+          pageTheme === "dark-smart";
+        const ctx = canvas.getContext("2d", {
+          willReadFrequently: true,
+        });
         if (!ctx) return;
+
+        // Ensure clean white paper base before rendering transparent PDF pages
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         const transform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
         const task = pageProxy.render({
@@ -515,6 +563,23 @@ function PdfPageCanvas({
         await task.promise;
         if (activeRenderTaskRef.current === task) {
           activeRenderTaskRef.current = null;
+        }
+        if (cancelled) return;
+
+        // Apply color-illustration-preserving theme transform directly on canvas pixels
+        if (needsPixelTheme && canvas.width > 0 && canvas.height > 0) {
+          try {
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            applySmartPdfCanvasTheme(
+              imgData.data,
+              canvas.width,
+              canvas.height,
+              pageTheme
+            );
+            ctx.putImageData(imgData, 0, 0);
+          } catch {
+            // ignore if canvas readback fails
+          }
         }
         if (cancelled) return;
         setRendered(true);
@@ -573,7 +638,7 @@ function PdfPageCanvas({
         // ignore
       }
     };
-  }, [pdfDoc, pageNum, scale, isVisible]);
+  }, [pdfDoc, pageNum, scale, pageTheme, isVisible]);
 
   // Cleanup PageProxy & GPU canvas backing store on unmount
   useEffect(() => {
@@ -612,23 +677,52 @@ function PdfPageCanvas({
     }
   }
 
+  const visFracW = Math.max(0.35, 1 - cropBox.left - cropBox.right);
+  const visFracH = Math.max(0.35, 1 - cropBox.top - cropBox.bottom);
+  const cropW = Math.max(1, Math.floor(dimensions.w * visFracW));
+  const cropH = Math.max(1, Math.floor(dimensions.h * visFracH));
+  const cropOffsetX = Math.round(dimensions.w * cropBox.left);
+  const cropOffsetY = Math.round(dimensions.h * cropBox.top);
+  const isCropped =
+    cropBox.top > 0 || cropBox.right > 0 || cropBox.bottom > 0 || cropBox.left > 0;
+  const isDarkSurface = pageTheme === "dark-smart" || pageTheme === "dark-invert";
+
   return (
     <div
       data-pdf-page={pageNum}
-      style={{ width: dimensions.w, height: dimensions.h }}
-      className="relative mx-auto bg-white shadow-md border border-[var(--border-subtle)] select-text shrink-0 overflow-hidden"
+      data-pdf-page-theme={pageTheme}
+      data-pdf-rendered={rendered ? "1" : "0"}
+      style={{ width: cropW, height: cropH }}
+      className="relative shadow-md border border-[var(--border-subtle)] select-text shrink-0 overflow-hidden"
       onMouseUp={handleSelectionEnd}
       onTouchEnd={() => {
         setTimeout(handleSelectionEnd, 120);
       }}
     >
-      <canvas
-        ref={canvasRef}
-        className="pdf-canvas-surface block w-full h-full"
-      />
-      <div ref={textLayerRef} className="pdf-text-layer" />
+      <div
+        style={{
+          width: dimensions.w,
+          height: dimensions.h,
+          transform: isCropped
+            ? `translate3d(${-cropOffsetX}px, ${-cropOffsetY}px, 0)`
+            : undefined,
+        }}
+        className="relative"
+      >
+        <canvas
+          ref={canvasRef}
+          className="pdf-canvas-surface block w-full h-full"
+        />
+        <div ref={textLayerRef} className="pdf-text-layer" />
+      </div>
       {!rendered && isVisible && (
-        <div className="absolute inset-0 flex items-center justify-center bg-white/70 text-zinc-500">
+        <div
+          className={`absolute inset-0 flex items-center justify-center ${
+            isDarkSurface
+              ? "bg-zinc-900/75 text-zinc-400"
+              : "bg-white/70 text-zinc-500"
+          }`}
+        >
           <Loader2 className="w-4 h-4 animate-spin" />
         </div>
       )}
@@ -685,12 +779,24 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const [aiOpen, setAiOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
   const [displayPanelOpen, setDisplayPanelOpen] = useState(false);
+  const [enhancePanelOpen, setEnhancePanelOpen] = useState(false);
+  const [pdfPrefs, setPdfPrefs] = useState<PdfBookPreferences>(
+    DEFAULT_PDF_BOOK_PREFERENCES
+  );
+  const [autoCropBox, setAutoCropBox] = useState<PdfCropBox>(DEFAULT_PDF_CROP_BOX);
+  const [autoCropScanning, setAutoCropScanning] = useState(false);
+  const [autoCropTrigger, setAutoCropTrigger] = useState(0);
+  const [reflowBlocksByPage, setReflowBlocksByPage] = useState<
+    Record<number, ReflowBlock[]>
+  >({});
+  const [reflowLoading, setReflowLoading] = useState(false);
   const [ocrPanelOpen, setOcrPanelOpen] = useState(false);
   const [ocrCapabilities, setOcrCapabilities] = useState<PdfOcrCapabilities | null>(
     null
   );
   const [ocrPages, setOcrPages] = useState<number[]>([]);
   const [ocrTextsByPage, setOcrTextsByPage] = useState<Record<number, string>>({});
+  const [ocrLoading, setOcrLoading] = useState(false);
   const [scannedPages, setScannedPages] = useState<Record<number, boolean>>({});
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [dragBrightnessHud, setDragBrightnessHud] = useState<number | null>(null);
@@ -743,6 +849,10 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const outlinePagesRef = useRef(outlinePages);
   const rawSettingsRef = useRef<ReaderSettings>(DEFAULT_READER_SETTINGS);
   const settingsRef = useRef<ReaderSettings>(DEFAULT_READER_SETTINGS);
+  const pdfPrefsRef = useRef<PdfBookPreferences>(DEFAULT_PDF_BOOK_PREFERENCES);
+  const prefsHydratedRef = useRef(false);
+  const reflowCacheOrderRef = useRef<number[]>([]);
+  const effectiveDoubleSpreadRef = useRef(false);
   const deviceProfileRef = useRef<"mobile" | "desktop">(detectDeviceProfile());
   const effectiveScaleRef = useRef(1);
   const lastLocalProgressAtRef = useRef(0);
@@ -751,8 +861,11 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pdfPrefsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pdfPrefsSaveAbortRef = useRef<AbortController | null>(null);
   const brightnessHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSettingsPatchRef = useRef<Partial<ReaderSettings>>({});
+  const pendingPdfPrefsRef = useRef<PdfBookPreferences | null>(null);
   const hasUnsyncedProgressRef = useRef(false);
   const latestProgressRef = useRef<{
     cfi: string;
@@ -785,6 +898,285 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   numPagesRef.current = numPages;
   outlinePagesRef.current = outlinePages;
   settingsRef.current = settings;
+  pdfPrefsRef.current = pdfPrefs;
+
+  // Derived Phase 11 state: active crop box, color-preserving theme & 2-page spread
+  const activeCropBox = useMemo<PdfCropBox>(() => {
+    if (pdfPrefs.cropMode === "auto") return autoCropBox;
+    if (pdfPrefs.cropMode === "manual") return pdfPrefs.manualCrop;
+    return DEFAULT_PDF_CROP_BOX;
+  }, [pdfPrefs.cropMode, pdfPrefs.manualCrop, autoCropBox]);
+
+  const resolvedPageTheme = useMemo(
+    () => resolvePdfPageTheme(pdfPrefs.pageTheme, settings.theme),
+    [pdfPrefs.pageTheme, settings.theme]
+  );
+
+  const effectiveDoubleSpread = useMemo(
+    () =>
+      viewMode === "single" &&
+      pdfPrefs.reflowMode === "off" &&
+      numPages > 1 &&
+      (pdfPrefs.spreadMode === "double" ||
+        (pdfPrefs.spreadMode === "auto" && viewportBox.w >= 960)),
+    [viewMode, pdfPrefs.reflowMode, pdfPrefs.spreadMode, numPages, viewportBox.w]
+  );
+  effectiveDoubleSpreadRef.current = effectiveDoubleSpread;
+
+  const spreadPages = useMemo(
+    () =>
+      getSpreadPages(
+        currentPage,
+        numPages,
+        effectiveDoubleSpread,
+        pdfPrefs.coverStandalone
+      ),
+    [currentPage, numPages, effectiveDoubleSpread, pdfPrefs.coverStandalone]
+  );
+
+  const canGoPrev = (spreadPages[0] ?? currentPage) > 1;
+  const canGoNext = (spreadPages[spreadPages.length - 1] ?? currentPage) < numPages;
+
+  const hasActivePdfEnhancements =
+    pdfPrefs.cropMode !== "off" ||
+    pdfPrefs.pageTheme !== "follow" ||
+    pdfPrefs.spreadMode !== "single" ||
+    pdfPrefs.reflowMode !== "off";
+
+  const handleUpdatePdfPrefs = useCallback(
+    (patch: Partial<PdfBookPreferences>) => {
+      if (!prefsHydratedRef.current) return;
+      const next = sanitizePdfBookPreferences(patch, pdfPrefsRef.current);
+      pdfPrefsRef.current = next;
+      setPdfPrefs(next);
+      pendingPdfPrefsRef.current = next;
+      if (pdfPrefsSaveTimerRef.current) clearTimeout(pdfPrefsSaveTimerRef.current);
+      pdfPrefsSaveTimerRef.current = setTimeout(() => {
+        const payload = pendingPdfPrefsRef.current;
+        pendingPdfPrefsRef.current = null;
+        if (!payload || !prefsHydratedRef.current) return;
+        if (pdfPrefsSaveAbortRef.current) {
+          try {
+            pdfPrefsSaveAbortRef.current.abort();
+          } catch {
+            // ignore
+          }
+        }
+        const ctrl = new AbortController();
+        pdfPrefsSaveAbortRef.current = ctrl;
+        fetch(`/api/books/${bookId}/pdf-prefs`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prefs: payload }),
+          signal: ctrl.signal,
+        })
+          .catch(() => {})
+          .finally(() => {
+            if (pdfPrefsSaveAbortRef.current === ctrl) {
+              pdfPrefsSaveAbortRef.current = null;
+            }
+          });
+      }, 300);
+    },
+    [bookId]
+  );
+
+  // Flush pending per-book PDF preferences on pagehide / unmount
+  useEffect(() => {
+    const flushPrefs = () => {
+      const payload = pendingPdfPrefsRef.current;
+      if (!payload || !prefsHydratedRef.current) return;
+      pendingPdfPrefsRef.current = null;
+      try {
+        fetch(`/api/books/${bookId}/pdf-prefs`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prefs: payload }),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("pagehide", flushPrefs);
+    return () => {
+      window.removeEventListener("pagehide", flushPrefs);
+      if (pdfPrefsSaveTimerRef.current) {
+        clearTimeout(pdfPrefsSaveTimerRef.current);
+        pdfPrefsSaveTimerRef.current = null;
+      }
+      if (pdfPrefsSaveAbortRef.current) {
+        try {
+          pdfPrefsSaveAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+        pdfPrefsSaveAbortRef.current = null;
+      }
+      flushPrefs();
+    };
+  }, [bookId]);
+
+  // Auto white-margin detection: sample representative pages at low res on offscreen canvas
+  useEffect(() => {
+    if (pdfPrefs.cropMode !== "auto" || loading || !pdfDoc || numPages <= 0) {
+      setAutoCropScanning(false);
+      return;
+    }
+    let cancelled = false;
+    let activeRenderTask: { cancel: () => void } | null = null;
+    setAutoCropScanning(true);
+
+    async function scanMargins() {
+      const cur = Math.min(numPages, Math.max(1, currentPageRef.current));
+      const candidates: number[] = [];
+      const pushUnique = (p: number) => {
+        if (p >= 1 && p <= numPages && !candidates.includes(p)) candidates.push(p);
+      };
+      // Prefer body pages over a full-bleed cover on page 1 when sampling whole-book margins
+      if (cur === 1 && numPages >= 3) {
+        pushUnique(2);
+        pushUnique(3);
+        pushUnique(1);
+      } else {
+        pushUnique(cur);
+        pushUnique(cur + 1);
+        pushUnique(cur - 1);
+      }
+
+      const offscreen = document.createElement("canvas");
+      const boxes: PdfCropBox[] = [];
+      try {
+        for (const p of candidates.slice(0, 3)) {
+          if (cancelled || !pdfDoc) break;
+          const pageProxy = await pdfDoc.getPage(p);
+          try {
+            if (cancelled) break;
+            const vp1 = pageProxy.getViewport({ scale: 1 });
+            const sampleScale = Math.min(0.45, 280 / Math.max(1, vp1.width));
+            const vp = pageProxy.getViewport({ scale: sampleScale });
+            const w = Math.max(16, Math.floor(vp.width));
+            const h = Math.max(16, Math.floor(vp.height));
+            offscreen.width = w;
+            offscreen.height = h;
+            const ctx = offscreen.getContext("2d", { willReadFrequently: true });
+            if (!ctx) continue;
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, w, h);
+            const task = pageProxy.render({ canvasContext: ctx, viewport: vp });
+            activeRenderTask = task;
+            await task.promise;
+            if (activeRenderTask === task) activeRenderTask = null;
+            if (cancelled) break;
+            const img = ctx.getImageData(0, 0, w, h);
+            boxes.push(
+              detectContentBoundsFromRgba(
+                img.data,
+                w,
+                h,
+                pdfPrefs.autoCropPadding
+              )
+            );
+          } finally {
+            pageProxy.cleanup();
+          }
+        }
+        if (!cancelled) {
+          setAutoCropBox(unionCropBoxes(boxes));
+        }
+      } catch (err) {
+        const name = (err as { name?: string })?.name;
+        if (!cancelled && name !== "RenderingCancelledException") {
+          console.warn("PDF auto-crop scan warning:", err);
+        }
+      } finally {
+        activeRenderTask = null;
+        offscreen.width = 0;
+        offscreen.height = 0;
+        if (!cancelled) setAutoCropScanning(false);
+      }
+    }
+
+    void scanMargins();
+    return () => {
+      cancelled = true;
+      if (activeRenderTask) {
+        try {
+          activeRenderTask.cancel();
+        } catch {
+          // ignore
+        }
+        activeRenderTask = null;
+      }
+    };
+  }, [pdfPrefs.cropMode, pdfPrefs.autoCropPadding, loading, pdfDoc, numPages, autoCropTrigger]);
+
+  // Extract structured native text paragraphs for single-page reflow / compare view (with viewport rotation & LRU cache)
+  useEffect(() => {
+    if (
+      pdfPrefs.reflowMode === "off" ||
+      loading ||
+      !pdfDoc ||
+      currentPage < 1 ||
+      currentPage > numPages
+    ) {
+      setReflowLoading(false);
+      return;
+    }
+    if (reflowBlocksByPage[currentPage] !== undefined) {
+      // Touch LRU recency
+      reflowCacheOrderRef.current = [
+        ...reflowCacheOrderRef.current.filter((p) => p !== currentPage),
+        currentPage,
+      ];
+      setReflowLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setReflowLoading(true);
+    pdfDoc
+      .getPage(currentPage)
+      .then(async (pageProxy) => {
+        try {
+          if (cancelled) return;
+          const vp1 = pageProxy.getViewport({ scale: 1 });
+          const tc = await pageProxy.getTextContent();
+          if (cancelled) return;
+          const blocks = buildReflowParagraphsFromPdfItems(
+            tc.items as PdfRawTextItem[],
+            vp1.transform
+          );
+          setReflowBlocksByPage((prev) => {
+            const nextOrder = [
+              ...reflowCacheOrderRef.current.filter((p) => p !== currentPage),
+              currentPage,
+            ];
+            const keptOrder = nextOrder.slice(-20);
+            reflowCacheOrderRef.current = keptOrder;
+            const keptSet = new Set(keptOrder);
+            const next: Record<number, ReflowBlock[]> = {};
+            for (const p of keptOrder) {
+              if (p === currentPage) next[p] = blocks;
+              else if (prev[p] !== undefined && keptSet.has(p)) next[p] = prev[p];
+            }
+            return next;
+          });
+        } finally {
+          pageProxy.cleanup();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setReflowBlocksByPage((prev) => ({ ...prev, [currentPage]: [] }));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setReflowLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfPrefs.reflowMode, loading, pdfDoc, currentPage, numPages, reflowBlocksByPage]);
 
   // Track mobile/desktop device profile for per-device marginVertical
   useEffect(() => {
@@ -828,7 +1220,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     return () => ro.disconnect();
   }, [navPinned, navOpen]);
 
-  // Compute effective render scale
+  // Compute effective render scale (incorporates active crop box, 2-page spread & compare split)
   const effectiveScale = useMemo(() => {
     const sidePad = Math.min(
       settings.marginHorizontal ?? 40,
@@ -836,16 +1228,27 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     );
     const padX = sidePad * 2;
     const padY = Math.max(8, (settings.marginVertical ?? 36) * 2 + 8);
-    const availW = Math.max(240, viewportBox.w - padX);
+    const rawAvailW = Math.max(240, viewportBox.w - padX);
+    const isCompareDesktop = pdfPrefs.reflowMode === "compare" && viewportBox.w >= 1024;
+    const availW = isCompareDesktop
+      ? Math.max(240, Math.floor((rawAvailW - 16) * 0.5))
+      : spreadPages.length === 2
+        ? Math.max(200, Math.floor((rawAvailW - 12) / 2))
+        : rawAvailW;
     const availH = Math.max(260, viewportBox.h - padY);
 
+    const visFracW = Math.max(0.35, 1 - activeCropBox.left - activeCropBox.right);
+    const visFracH = Math.max(0.35, 1 - activeCropBox.top - activeCropBox.bottom);
+    const croppedBaseW = Math.max(1, basePageSize.w * visFracW);
+    const croppedBaseH = Math.max(1, basePageSize.h * visFracH);
+
     if (zoomMode === "fit-width") {
-      const fitW = availW / Math.max(1, basePageSize.w);
+      const fitW = availW / croppedBaseW;
       return Math.max(0.45, Math.min(3.5, Math.round(fitW * 100) / 100));
     }
     if (zoomMode === "fit-page") {
-      const fitW = availW / Math.max(1, basePageSize.w);
-      const fitH = availH / Math.max(1, basePageSize.h);
+      const fitW = availW / croppedBaseW;
+      const fitH = availH / croppedBaseH;
       return Math.max(0.45, Math.min(3.5, Math.round(Math.min(fitW, fitH) * 100) / 100));
     }
     return Math.max(0.5, Math.min(3.5, customScale));
@@ -856,6 +1259,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     basePageSize,
     settings.marginHorizontal,
     settings.marginVertical,
+    activeCropBox,
+    spreadPages.length,
+    pdfPrefs.reflowMode,
   ]);
   effectiveScaleRef.current = effectiveScale;
 
@@ -1030,7 +1436,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       setSelectionNoteOpen(false);
       setPageSyncVersion((v) => v + 1);
 
-      if (viewMode === "scroll") {
+      if (viewMode === "scroll" && pdfPrefsRef.current.reflowMode === "off") {
         const radius = getAdaptiveScrollRadius(total, deviceProfileRef.current);
         setVisibleScrollPages(buildWindowSet(clamped, total, radius));
         scrollPageIntoView(clamped, Boolean(opts?.smooth));
@@ -1044,6 +1450,34 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     },
     [viewMode, scheduleProgressSync, scrollPageIntoView]
   );
+
+  const goNextPage = useCallback(() => {
+    const total = numPagesRef.current;
+    if (total <= 0) return;
+    const next = getNextSpreadPage(
+      currentPageRef.current,
+      total,
+      effectiveDoubleSpreadRef.current,
+      pdfPrefsRef.current.coverStandalone
+    );
+    if (next !== currentPageRef.current) {
+      goToPage(next);
+    }
+  }, [goToPage]);
+
+  const goPrevPage = useCallback(() => {
+    const total = numPagesRef.current;
+    if (total <= 0) return;
+    const prev = getPrevSpreadPage(
+      currentPageRef.current,
+      total,
+      effectiveDoubleSpreadRef.current,
+      pdfPrefsRef.current.coverStandalone
+    );
+    if (prev !== currentPageRef.current) {
+      goToPage(prev);
+    }
+  }, [goToPage]);
 
   // Fetch local Tesseract OCR capabilities & indexed pages (non-blocking)
   const fetchOcrStatus = useCallback(
@@ -1070,19 +1504,27 @@ export function PdfReader({ bookId }: PdfReaderProps) {
 
   // Lazily fetch saved OCR text for the currently viewed page when available
   useEffect(() => {
-    if (!ocrPageSet.has(currentPage)) return;
-    if (ocrTextsByPage[currentPage] !== undefined) return;
+    if (!ocrPageSet.has(currentPage) || ocrTextsByPage[currentPage] !== undefined) {
+      setOcrLoading(false);
+      return;
+    }
     let cancelled = false;
+    setOcrLoading(true);
     fetch(`/api/books/${bookId}/ocr?page=${currentPage}`, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (cancelled || !data?.pageOcr) return;
-        setOcrTextsByPage((prev) => ({
-          ...prev,
-          [currentPage]: data.pageOcr.text || "",
-        }));
+        if (cancelled) return;
+        if (data?.pageOcr) {
+          setOcrTextsByPage((prev) => ({
+            ...prev,
+            [currentPage]: data.pageOcr.text || "",
+          }));
+        }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setOcrLoading(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -1102,8 +1544,36 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     let activeLoadingTask: { destroy: () => Promise<void> } | null = null;
 
     async function init() {
+      prefsHydratedRef.current = false;
+      if (pdfPrefsSaveTimerRef.current) {
+        clearTimeout(pdfPrefsSaveTimerRef.current);
+        pdfPrefsSaveTimerRef.current = null;
+      }
+      pendingPdfPrefsRef.current = null;
+      if (pdfPrefsSaveAbortRef.current) {
+        try {
+          pdfPrefsSaveAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+        pdfPrefsSaveAbortRef.current = null;
+      }
+
       setLoading(true);
       setError("");
+      setPdfDoc(null);
+      setNumPages(0);
+      numPagesRef.current = 0;
+      setPdfPrefs(DEFAULT_PDF_BOOK_PREFERENCES);
+      pdfPrefsRef.current = DEFAULT_PDF_BOOK_PREFERENCES;
+      setReflowBlocksByPage({});
+      reflowCacheOrderRef.current = [];
+      setAutoCropBox(DEFAULT_PDF_CROP_BOX);
+      setOcrPages([]);
+      setOcrTextsByPage({});
+      setOcrLoading(false);
+      setScannedPages({});
+
       try {
         const [metaRes, settingsRes] = await Promise.all([
           fetch(`/api/books/${bookId}`, { cache: "no-store" }),
@@ -1125,6 +1595,13 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         setBookMeta(metaData.book);
         setBookmarks(metaData.bookmarks || []);
         setHighlights(metaData.highlights || []);
+        const hydratedPrefs = sanitizePdfBookPreferences(
+          metaData.pdfPrefs,
+          DEFAULT_PDF_BOOK_PREFERENCES
+        );
+        pdfPrefsRef.current = hydratedPrefs;
+        setPdfPrefs(hydratedPrefs);
+        prefsHydratedRef.current = true;
         const storedPdfPassword =
           typeof metaData.pdfPassword === "string" ? metaData.pdfPassword : "";
 
@@ -1510,10 +1987,18 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     };
   }, [bookId]);
 
-  // When entering continuous scroll mode (on initial load or single -> scroll switch),
+  // When entering continuous scroll mode (on initial load, exiting reflow/compare, or changing crop),
   // jump directly to currentPage BEFORE letting the active-page observer sync progress.
   useEffect(() => {
-    if (viewMode !== "scroll" || loading || !pdfDoc || numPages <= 0) return;
+    if (
+      viewMode !== "scroll" ||
+      pdfPrefs.reflowMode !== "off" ||
+      loading ||
+      !pdfDoc ||
+      numPages <= 0
+    ) {
+      return;
+    }
     const target = currentPageRef.current;
     const radius = getAdaptiveScrollRadius(numPages, deviceProfileRef.current);
     setVisibleScrollPages(buildWindowSet(target, numPages, radius));
@@ -1522,12 +2007,19 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       scrollPageIntoView(target, false);
     });
     return () => cancelAnimationFrame(rafId);
-  }, [viewMode, loading, pdfDoc, numPages, scrollPageIntoView]);
+  }, [viewMode, pdfPrefs.reflowMode, activeCropBox, loading, pdfDoc, numPages, scrollPageIntoView]);
 
   // Continuous scroll mode: separate active-page tracking (0px margin + persistent ratio map)
   // and bounded sliding-window rendering so memory stays constant on 150+ page PDFs.
   useEffect(() => {
-    if (viewMode !== "scroll" || loading || !pdfDoc || numPages <= 0 || !scrollContainerRef.current) {
+    if (
+      viewMode !== "scroll" ||
+      pdfPrefs.reflowMode !== "off" ||
+      loading ||
+      !pdfDoc ||
+      numPages <= 0 ||
+      !scrollContainerRef.current
+    ) {
       return;
     }
     const root = scrollContainerRef.current;
@@ -1590,7 +2082,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       root.removeEventListener("pointerdown", onUserScrollIntent);
       activeObserver.disconnect();
     };
-  }, [viewMode, loading, pdfDoc, numPages, scheduleProgressSync]);
+  }, [viewMode, pdfPrefs.reflowMode, loading, pdfDoc, numPages, scheduleProgressSync]);
 
   // Cross-device remote progress check on tab focus / visibilitychange
   useEffect(() => {
@@ -1634,13 +2126,14 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     };
   }, [bookId]);
 
-  // Bookmark toggle for current page
+  // Bookmark toggle for current page (checks any visible page in 2-page spread)
   const existingBookmark = useMemo(
     () =>
-      bookmarks.find(
-        (b) => parsePageFromLocator(b.cfi, b.anchor, b.percentage, numPages) === currentPage
-      ) || null,
-    [bookmarks, currentPage, numPages]
+      bookmarks.find((b) => {
+        const p = parsePageFromLocator(b.cfi, b.anchor, b.percentage, numPages);
+        return p !== null && (p === currentPage || spreadPages.includes(p));
+      }) || null,
+    [bookmarks, currentPage, numPages, spreadPages]
   );
 
   const handleToggleBookmark = useCallback(async () => {
@@ -1969,6 +2462,10 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       }
 
       if (e.key === "Escape") {
+        if (enhancePanelOpen) {
+          setEnhancePanelOpen(false);
+          return;
+        }
         if (ocrPanelOpen) {
           setOcrPanelOpen(false);
           return;
@@ -1987,9 +2484,11 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       }
 
       if (
+        loading ||
         settingsOpen ||
         shortcutsOpen ||
         displayPanelOpen ||
+        enhancePanelOpen ||
         ocrPanelOpen ||
         Boolean(quoteCardData)
       ) {
@@ -2005,20 +2504,41 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       } else if (
         e.key === "ArrowRight" ||
         e.key === "PageDown" ||
-        (e.key === " " && !e.shiftKey && viewMode === "single")
+        (e.key === " " && !e.shiftKey && viewMode === "single" && pdfPrefsRef.current.reflowMode === "off")
       ) {
         e.preventDefault();
-        goToPage(currentPageRef.current + 1);
+        goNextPage();
       } else if (
         e.key === "ArrowLeft" ||
         e.key === "PageUp" ||
-        (e.key === " " && e.shiftKey && viewMode === "single")
+        (e.key === " " && e.shiftKey && viewMode === "single" && pdfPrefsRef.current.reflowMode === "off")
       ) {
         e.preventDefault();
-        goToPage(currentPageRef.current - 1);
+        goPrevPage();
       } else if (e.key === "b" || e.key === "B") {
         e.preventDefault();
         handleToggleBookmark();
+      } else if (e.key === "c" || e.key === "C") {
+        e.preventDefault();
+        setEnhancePanelOpen((v) => !v);
+      } else if (e.key === "d" || e.key === "D") {
+        e.preventDefault();
+        const cur = pdfPrefsRef.current.spreadMode;
+        if (cur === "single" || pdfPrefsRef.current.reflowMode !== "off" || viewMode === "scroll") {
+          if (viewMode === "scroll") setViewMode("single");
+          handleUpdatePdfPrefs({
+            reflowMode: "off",
+            spreadMode: "auto",
+          });
+        } else {
+          handleUpdatePdfPrefs({ spreadMode: "single" });
+        }
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        const order: PdfReflowMode[] = ["off", "compare", "reflow"];
+        const nextMode =
+          order[(order.indexOf(pdfPrefsRef.current.reflowMode) + 1) % order.length];
+        handleUpdatePdfPrefs({ reflowMode: nextMode });
       } else if (e.key === "t" || e.key === "T") {
         e.preventDefault();
         setNavTab("toc");
@@ -2042,10 +2562,14 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     displayPanelOpen,
-    goToPage,
+    enhancePanelOpen,
+    goNextPage,
+    goPrevPage,
     handleToggleBookmark,
+    handleUpdatePdfPrefs,
     handleZoomIn,
     handleZoomOut,
+    loading,
     ocrPanelOpen,
     quoteCardData,
     settingsOpen,
@@ -2109,7 +2633,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     currentPage,
     numPages,
     percentage,
-    outlinePages
+    outlinePages,
+    spreadPages
   );
 
   return (
@@ -2251,6 +2776,66 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 )}
               </button>
 
+              {/* Wide-screen 2-page spread quick toggle */}
+              <button
+                onClick={() => {
+                  if (viewMode === "scroll") setViewMode("single");
+                  if (pdfPrefs.reflowMode !== "off") {
+                    handleUpdatePdfPrefs({ reflowMode: "off", spreadMode: "auto" });
+                    return;
+                  }
+                  handleUpdatePdfPrefs({
+                    spreadMode: pdfPrefs.spreadMode === "single" ? "auto" : "single",
+                  });
+                }}
+                className={`hidden md:inline-flex p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  effectiveDoubleSpread ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title={
+                  effectiveDoubleSpread
+                    ? "当前宽屏双页对开，点击切回单页 (D)"
+                    : "切换宽屏双页对开 (D)"
+                }
+              >
+                <Columns2 className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              {/* Single-page text / OCR reflow & compare quick cycle */}
+              <button
+                onClick={() => {
+                  const order: PdfReflowMode[] = ["off", "compare", "reflow"];
+                  const nextMode =
+                    order[(order.indexOf(pdfPrefs.reflowMode) + 1) % order.length];
+                  handleUpdatePdfPrefs({ reflowMode: nextMode });
+                }}
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  pdfPrefs.reflowMode !== "off" ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title={`文字重排对照（当前：${
+                  pdfPrefs.reflowMode === "compare"
+                    ? "对照视图"
+                    : pdfPrefs.reflowMode === "reflow"
+                      ? "纯文字重排"
+                      : "原始版面"
+                }，按 R 切换）`}
+              >
+                <AlignLeft className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              {/* Per-book PDF deep layout panel (Crop, Color-Preserving Theme, Spread, Reflow) */}
+              <button
+                onClick={() => setEnhancePanelOpen((v) => !v)}
+                className={`relative p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  enhancePanelOpen ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="PDF 深度排版：去白边、独立底色保彩、双页与重排 (C)"
+              >
+                <Crop className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                {hasActivePdfEnhancements && (
+                  <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                )}
+              </button>
+
               {/* Theme quick toggle */}
               <button
                 onClick={() => {
@@ -2329,10 +2914,10 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 title="扫描版 PDF OCR 识别 (Tesseract)"
               >
                 <ScanText className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-                {(ocrPageSet.has(currentPage) || scannedPages[currentPage]) && (
+                {spreadPages.some((p) => ocrPageSet.has(p) || scannedPages[p]) && (
                   <span
                     className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-                      ocrPageSet.has(currentPage)
+                      spreadPages.some((p) => ocrPageSet.has(p))
                         ? "bg-emerald-500"
                         : "bg-amber-500"
                     }`}
@@ -2528,36 +3113,39 @@ export function PdfReader({ bookId }: PdfReaderProps) {
             </div>
           )}
 
-        {/* Desktop Single-page Prev/Next Buttons (reveal on edge hover so full-width pages stay unobstructed) */}
-        {viewMode === "single" && !loading && !error && numPages > 1 && (
-          <>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                goToPage(currentPage - 1);
-              }}
-              disabled={currentPage <= 1}
-              className="hidden sm:flex absolute left-1 top-1/2 -translate-y-1/2 z-20 w-8 h-24 items-center justify-center rounded-lg opacity-0 hover:opacity-85 focus-visible:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
-              aria-label="上一页"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                goToPage(currentPage + 1);
-              }}
-              disabled={currentPage >= numPages}
-              className="hidden sm:flex absolute right-1 top-1/2 -translate-y-1/2 z-20 w-8 h-24 items-center justify-center rounded-lg opacity-0 hover:opacity-85 focus-visible:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
-              aria-label="下一页"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          </>
-        )}
+        {/* Desktop Single-page / Spread Prev/Next Buttons (reveal on edge hover so full-width pages stay unobstructed) */}
+        {(viewMode === "single" || pdfPrefs.reflowMode !== "off") &&
+          !loading &&
+          !error &&
+          numPages > 1 && (
+            <>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goPrevPage();
+                }}
+                disabled={!canGoPrev}
+                className="hidden sm:flex absolute left-1 top-1/2 -translate-y-1/2 z-20 w-8 h-24 items-center justify-center rounded-lg opacity-0 hover:opacity-85 focus-visible:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
+                aria-label="上一页"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  goNextPage();
+                }}
+                disabled={!canGoNext}
+                className="hidden sm:flex absolute right-1 top-1/2 -translate-y-1/2 z-20 w-8 h-24 items-center justify-center rounded-lg opacity-0 hover:opacity-85 focus-visible:opacity-85 hover:bg-[var(--bg-hover)] disabled:opacity-0 transition-all cursor-pointer"
+                aria-label="下一页"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </>
+          )}
 
         {/* Mobile Compact Zoom Pill (column-relative) */}
-        {!loading && !error && barsVisible && (
+        {!loading && !error && barsVisible && pdfPrefs.reflowMode !== "reflow" && (
           <div className="md:hidden absolute right-3 bottom-24 z-30 flex items-center gap-0.5 px-1 py-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)]/95 shadow-lg text-[var(--text-ink)]">
             <button
               onClick={(e) => {
@@ -2661,7 +3249,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
             if (
               !start ||
               !swipeEnabled ||
-              viewMode !== "single" ||
+              (viewMode !== "single" && pdfPrefsRef.current.reflowMode === "off") ||
               e.touches.length > 0 ||
               e.changedTouches.length !== 1
             ) {
@@ -2686,8 +3274,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
               Math.abs(dx) > swipeThreshold &&
               Math.abs(dx) > Math.abs(dy) * 1.4
             ) {
-              if (dx < 0) goToPage(currentPageRef.current + 1);
-              else goToPage(currentPageRef.current - 1);
+              if (dx < 0) goNextPage();
+              else goPrevPage();
             }
           }}
           onClick={(e) => {
@@ -2701,7 +3289,11 @@ export function PdfReader({ bookId }: PdfReaderProps) {
               setSelectionNoteOpen(false);
               return;
             }
-            if (viewMode === "single" && !target?.closest(".pdf-text-layer span")) {
+            if (
+              viewMode === "single" &&
+              pdfPrefsRef.current.reflowMode === "off" &&
+              !target?.closest(".pdf-text-layer span")
+            ) {
               const rect = e.currentTarget.getBoundingClientRect();
               const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
               const action = resolveTapZoneAction(
@@ -2709,11 +3301,11 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 settingsRef.current.mobileGestures?.tapZones
               );
               if (action === "prev") {
-                goToPage(currentPageRef.current - 1);
+                goPrevPage();
                 return;
               }
               if (action === "next") {
-                goToPage(currentPageRef.current + 1);
+                goNextPage();
                 return;
               }
             }
@@ -2739,7 +3331,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
             </div>
           )}
 
-          {/* Rendered PDF Pages */}
+          {/* Rendered PDF Pages (Reflow / Compare / 2-Page Spread / Single / Continuous Scroll) */}
           {!loading && !error && pdfDoc && numPages > 0 && (
             <div
               className="py-1 flex flex-col items-center gap-4 min-h-full"
@@ -2748,18 +3340,115 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 paddingRight: `min(${settings.marginHorizontal}px, 38vw)`,
               }}
             >
-              {viewMode === "single" ? (
-                <PdfPageCanvas
-                  key={`single-${currentPage}`}
-                  pdfDoc={pdfDoc}
+              {pdfPrefs.reflowMode === "reflow" ? (
+                <PdfReflowPane
+                  mode="reflow"
                   pageNum={currentPage}
-                  scale={effectiveScale}
-                  defaultSize={basePageSize}
-                  highlights={highlights}
-                  isVisible={true}
-                  onTextSelected={handleTextSelected}
-                  onPageTextChars={handlePageTextChars}
+                  numPages={numPages}
+                  nativeBlocks={reflowBlocksByPage[currentPage] || []}
+                  nativeLoading={reflowLoading}
+                  ocrText={ocrTextsByPage[currentPage] || ""}
+                  hasOcrRecord={ocrPageSet.has(currentPage)}
+                  ocrLoading={ocrLoading}
+                  fontSize={pdfPrefs.reflowFontSize}
+                  onFontSizeChange={(nextSize) =>
+                    handleUpdatePdfPrefs({ reflowFontSize: nextSize })
+                  }
+                  onTextSelected={(p, text) => handleTextSelected(p, text, null)}
+                  onSendToAi={(text) => {
+                    setPendingAiAction({
+                      mode: "explain",
+                      selectedText: text,
+                      ts: Date.now(),
+                    });
+                    setAiOpen(true);
+                  }}
+                  onOpenOcr={() => setOcrPanelOpen(true)}
+                  onPrevPage={goPrevPage}
+                  onNextPage={goNextPage}
+                  onClose={() => handleUpdatePdfPrefs({ reflowMode: "off" })}
                 />
+              ) : pdfPrefs.reflowMode === "compare" ? (
+                <div className="w-full max-w-[1640px] grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                  <div className="flex justify-center overflow-x-auto">
+                    <PdfPageCanvas
+                      key={`compare-${currentPage}`}
+                      pdfDoc={pdfDoc}
+                      pageNum={currentPage}
+                      scale={effectiveScale}
+                      defaultSize={basePageSize}
+                      cropBox={activeCropBox}
+                      pageTheme={resolvedPageTheme}
+                      highlights={highlights}
+                      isVisible={true}
+                      onTextSelected={handleTextSelected}
+                      onPageTextChars={handlePageTextChars}
+                    />
+                  </div>
+                  <div className="lg:sticky lg:top-2 lg:max-h-[calc(100vh-110px)] flex">
+                    <PdfReflowPane
+                      mode="compare"
+                      pageNum={currentPage}
+                      numPages={numPages}
+                      nativeBlocks={reflowBlocksByPage[currentPage] || []}
+                      nativeLoading={reflowLoading}
+                      ocrText={ocrTextsByPage[currentPage] || ""}
+                      hasOcrRecord={ocrPageSet.has(currentPage)}
+                      ocrLoading={ocrLoading}
+                      fontSize={pdfPrefs.reflowFontSize}
+                      onFontSizeChange={(nextSize) =>
+                        handleUpdatePdfPrefs({ reflowFontSize: nextSize })
+                      }
+                      onTextSelected={(p, text) => handleTextSelected(p, text, null)}
+                      onSendToAi={(text) => {
+                        setPendingAiAction({
+                          mode: "explain",
+                          selectedText: text,
+                          ts: Date.now(),
+                        });
+                        setAiOpen(true);
+                      }}
+                      onOpenOcr={() => setOcrPanelOpen(true)}
+                      onPrevPage={goPrevPage}
+                      onNextPage={goNextPage}
+                      onClose={() => handleUpdatePdfPrefs({ reflowMode: "off" })}
+                    />
+                  </div>
+                </div>
+              ) : viewMode === "single" ? (
+                spreadPages.length === 2 ? (
+                  <div className="flex items-start justify-center gap-3">
+                    {spreadPages.map((sp) => (
+                      <PdfPageCanvas
+                        key={`spread-${sp}`}
+                        pdfDoc={pdfDoc}
+                        pageNum={sp}
+                        scale={effectiveScale}
+                        defaultSize={basePageSize}
+                        cropBox={activeCropBox}
+                        pageTheme={resolvedPageTheme}
+                        highlights={highlights}
+                        isVisible={true}
+                        onTextSelected={handleTextSelected}
+                        onPageTextChars={handlePageTextChars}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <PdfPageCanvas
+                    key={`single-${currentPage}`}
+                    pdfDoc={pdfDoc}
+                    pageNum={currentPage}
+                    scale={effectiveScale}
+                    defaultSize={basePageSize}
+                    cropBox={activeCropBox}
+                    pageTheme={resolvedPageTheme}
+                    highlights={highlights}
+                    isVisible={true}
+                    onTextSelected={handleTextSelected}
+                    onPageTextChars={handlePageTextChars}
+                  />
+                )
               ) : (
                 Array.from({ length: numPages }, (_, i) => i + 1).map((p) => (
                   <div key={`scroll-${p}`} className="flex flex-col items-center gap-1.5">
@@ -2768,6 +3457,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                       pageNum={p}
                       scale={effectiveScale}
                       defaultSize={basePageSize}
+                      cropBox={activeCropBox}
+                      pageTheme={resolvedPageTheme}
                       highlights={highlights}
                       isVisible={visibleScrollPages.has(p)}
                       onTextSelected={handleTextSelected}
@@ -3033,8 +3724,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
 
             <div className="flex items-center gap-2">
               <button
-                onClick={() => goToPage(currentPage - 1)}
-                disabled={currentPage <= 1}
+                onClick={goPrevPage}
+                disabled={!canGoPrev}
                 className="p-1 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
                 title="上一页"
               >
@@ -3100,8 +3791,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
               </form>
 
               <button
-                onClick={() => goToPage(currentPage + 1)}
-                disabled={currentPage >= numPages}
+                onClick={goNextPage}
+                disabled={!canGoNext}
                 className="p-1 rounded-lg hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
                 title="下一页"
               >
@@ -3218,6 +3909,17 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         </div>
       )}
 
+      <PdfEnhancePanel
+        open={enhancePanelOpen}
+        prefs={pdfPrefs}
+        autoCropBox={autoCropBox}
+        autoCropScanning={autoCropScanning}
+        viewMode={viewMode}
+        onChange={handleUpdatePdfPrefs}
+        onRescanAutoCrop={() => setAutoCropTrigger((v) => v + 1)}
+        onClose={() => setEnhancePanelOpen(false)}
+      />
+
       <PdfOcrPanel
         open={ocrPanelOpen}
         bookId={bookId}
@@ -3227,15 +3929,49 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         capabilities={ocrCapabilities}
         ocrPages={ocrPages}
         currentPageOcrText={ocrTextsByPage[currentPage] || ""}
-        onCaptureCurrentPagePng={() => {
-          const canvas = scrollContainerRef.current?.querySelector(
-            `[data-pdf-page="${currentPage}"] canvas`
-          ) as HTMLCanvasElement | null;
-          if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+        onCaptureCurrentPagePng={async () => {
+          // Use visible canvas directly only when it holds unmodified original pixels
+          if (resolvedPageTheme === "original" || resolvedPageTheme === "dark-invert") {
+            const canvas = scrollContainerRef.current?.querySelector(
+              `[data-pdf-page="${currentPage}"][data-pdf-rendered="1"] canvas`
+            ) as HTMLCanvasElement | null;
+            if (canvas && canvas.width > 0 && canvas.height > 0) {
+              try {
+                return canvas.toDataURL("image/png");
+              } catch {
+                // fall through to clean offscreen render
+              }
+            }
+          }
+          // Render a clean black-on-white offscreen canvas so smart dark/tinted themes or pure reflow mode still OCR accurately
+          if (!pdfDoc) return null;
+          const offscreen = document.createElement("canvas");
           try {
-            return canvas.toDataURL("image/png");
+            const pageProxy = await pdfDoc.getPage(currentPage);
+            try {
+              const vp1 = pageProxy.getViewport({ scale: 1 });
+              const rawScale = 2.0;
+              const maxScale = Math.sqrt(
+                MAX_CANVAS_PIXELS / Math.max(1, vp1.width * vp1.height)
+              );
+              const ocrScale = Math.max(1, Math.min(rawScale, maxScale));
+              const vp = pageProxy.getViewport({ scale: ocrScale });
+              offscreen.width = Math.max(1, Math.floor(vp.width));
+              offscreen.height = Math.max(1, Math.floor(vp.height));
+              const ctx = offscreen.getContext("2d");
+              if (!ctx) return null;
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, offscreen.width, offscreen.height);
+              await pageProxy.render({ canvasContext: ctx, viewport: vp }).promise;
+              return offscreen.toDataURL("image/png");
+            } finally {
+              pageProxy.cleanup();
+            }
           } catch {
             return null;
+          } finally {
+            offscreen.width = 0;
+            offscreen.height = 0;
           }
         }}
         onOcrUpdated={(nextPages, pageTexts) => {

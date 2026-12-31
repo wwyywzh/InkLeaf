@@ -139,6 +139,64 @@ export interface PdfOcrPageRecord {
   updated_at: number;
 }
 
+export type PdfPageTheme =
+  | "follow"
+  | "original"
+  | "sepia"
+  | "green"
+  | "dark-smart"
+  | "dark-invert";
+
+export type PdfSpreadMode = "single" | "auto" | "double";
+export type PdfCropMode = "off" | "auto" | "manual";
+export type PdfReflowMode = "off" | "compare" | "reflow";
+
+export interface PdfCropBox {
+  /** Fractional inset from top edge (0..0.35) */
+  top: number;
+  /** Fractional inset from right edge (0..0.35) */
+  right: number;
+  /** Fractional inset from bottom edge (0..0.35) */
+  bottom: number;
+  /** Fractional inset from left edge (0..0.35) */
+  left: number;
+}
+
+export interface PdfBookPreferences {
+  cropMode: PdfCropMode;
+  manualCrop: PdfCropBox;
+  /** Safety breathing margin around detected auto-crop box (0.01..0.06) */
+  autoCropPadding: number;
+  /** Per-book PDF page theme (with color-illustration preservation modes) */
+  pageTheme: PdfPageTheme;
+  /** Wide-screen 2-page spread layout */
+  spreadMode: PdfSpreadMode;
+  /** Keep page 1 standalone as cover in double-page spread */
+  coverStandalone: boolean;
+  /** Single-page text / OCR reflow & side-by-side compare mode */
+  reflowMode: PdfReflowMode;
+  /** Reflow typography font size in px (14..26) */
+  reflowFontSize: number;
+}
+
+export const DEFAULT_PDF_CROP_BOX: PdfCropBox = {
+  top: 0,
+  right: 0,
+  bottom: 0,
+  left: 0,
+};
+
+export const DEFAULT_PDF_BOOK_PREFERENCES: PdfBookPreferences = {
+  cropMode: "off",
+  manualCrop: { ...DEFAULT_PDF_CROP_BOX },
+  autoCropPadding: 0.02,
+  pageTheme: "follow",
+  spreadMode: "single",
+  coverStandalone: true,
+  reflowMode: "off",
+  reflowFontSize: 17,
+};
+
 export interface ReadingProgress {
   book_id: string;
   cfi: string;

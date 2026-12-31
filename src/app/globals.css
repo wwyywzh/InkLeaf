@@ -165,10 +165,23 @@ body {
   border-radius: 2px;
 }
 
-[data-reader-theme="sepia"] .pdf-canvas-surface {
-  filter: sepia(0.28) brightness(0.96) contrast(0.96);
+/* Per-book PDF page theme surfaces (smart color-preserving themes process canvas pixels directly) */
+[data-pdf-page-theme="original"] {
+  background-color: #ffffff;
 }
-[data-reader-theme="dark"] .pdf-canvas-surface {
+[data-pdf-page-theme="sepia"] {
+  background-color: #f4ead2;
+}
+[data-pdf-page-theme="green"] {
+  background-color: #e3eedc;
+}
+[data-pdf-page-theme="dark-smart"] {
+  background-color: #18181b;
+}
+[data-pdf-page-theme="dark-invert"] {
+  background-color: #18181b;
+}
+[data-pdf-page-theme="dark-invert"] .pdf-canvas-surface {
   filter: invert(0.88) hue-rotate(180deg) contrast(0.92);
 }
 

@@ -4,6 +4,7 @@ import {
   deleteBook,
   getBookById,
   getBookPdfPassword,
+  getBookPdfPreferences,
   getProgress,
   listBookmarks,
   listHighlights,
@@ -40,6 +41,7 @@ export async function GET(
     freshBook.format === "pdf" ||
     freshBook.file_path.toLowerCase().endsWith(".pdf");
   const pdfPassword = isPdf ? getBookPdfPassword(id) : "";
+  const pdfPrefs = isPdf ? getBookPdfPreferences(id) : undefined;
 
   return NextResponse.json({
     book: freshBook,
@@ -47,6 +49,7 @@ export async function GET(
     bookmarks,
     highlights,
     ...(pdfPassword ? { pdfPassword } : {}),
+    ...(pdfPrefs ? { pdfPrefs } : {}),
   });
 }
 

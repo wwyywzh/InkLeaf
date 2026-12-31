@@ -22,7 +22,7 @@ interface PdfOcrPanelProps {
   capabilities: PdfOcrCapabilities | null;
   ocrPages: number[];
   currentPageOcrText: string;
-  onCaptureCurrentPagePng: () => string | null;
+  onCaptureCurrentPagePng: () => Promise<string | null> | string | null;
   onOcrUpdated: (nextOcrPages: number[], pageTexts?: Record<number, string>) => void;
   onRefreshCapabilities: () => Promise<void>;
   onSendToAi: (text: string) => void;
@@ -118,7 +118,7 @@ export function PdfOcrPanel({
         force,
       };
       if (useCanvasFallback) {
-        const pngDataUrl = onCaptureCurrentPagePng();
+        const pngDataUrl = await onCaptureCurrentPagePng();
         if (!pngDataUrl) {
           throw new Error("当前页面尚未渲染完成，请稍后再试");
         }

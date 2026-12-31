@@ -82,8 +82,11 @@ const PDF_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
-    title: "显示与全屏",
+    title: "显示与深度排版",
     items: [
+      { keys: ["C"], label: "打开 / 关闭去白边与独立主题面板" },
+      { keys: ["D"], label: "切换单页 / 宽屏双页对开" },
+      { keys: ["R"], label: "切换原始 / 对照 / 文字重排视图" },
       { keys: ["Shift + F"], label: "进入 / 退出全屏模式" },
       { keys: ["?"], label: "打开快捷键帮助面板" },
       { keys: ["Esc"], label: "关闭选区浮层或当前面板" },

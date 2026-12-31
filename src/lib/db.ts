@@ -15,6 +15,7 @@ import {
   Bookmark,
   DEFAULT_AI_SETTINGS,
   DEFAULT_KOREADER_SETTINGS,
+  DEFAULT_PDF_BOOK_PREFERENCES,
   DEFAULT_READER_SETTINGS,
   DEFAULT_TTS_SETTINGS,
   Highlight,
@@ -23,6 +24,7 @@ import {
   KoreaderSettings,
   KoreaderSyncRecord,
   OpdsSource,
+  PdfBookPreferences,
   PdfOcrPageRecord,
   ReaderSettings,
   ReadingAnchor,
@@ -39,6 +41,7 @@ import {
   md5Hex,
   parseKoreaderProgressToWeb,
 } from "./koreader";
+import { sanitizePdfBookPreferences } from "./pdf-enhancements";
 import { evictPdfCache } from "./pdf-parser";
 
 export const DATA_DIR = process.env.DATA_DIR
@@ -213,6 +216,12 @@ export function getDb(): Database.Database {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_koreader_sync_book ON koreader_sync_state(book_id);
+
+    CREATE TABLE IF NOT EXISTS book_pdf_preferences (
+      book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+      prefs_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
 
   const ensureColumn = (
@@ -2948,6 +2957,45 @@ export function linkExistingKoreaderSyncForBook(book: Book) {
       anchor: converted.anchor,
     });
   }
+}
+
+// ─── Phase 11: Per-Book PDF Reading Preferences ──────────────────────
+
+export function getBookPdfPreferences(bookId: string): PdfBookPreferences {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT prefs_json FROM book_pdf_preferences WHERE book_id = ? LIMIT 1`)
+    .get(bookId) as { prefs_json?: string } | undefined;
+  if (!row?.prefs_json) {
+    return sanitizePdfBookPreferences(null, DEFAULT_PDF_BOOK_PREFERENCES);
+  }
+  try {
+    return sanitizePdfBookPreferences(
+      JSON.parse(row.prefs_json),
+      DEFAULT_PDF_BOOK_PREFERENCES
+    );
+  } catch {
+    return sanitizePdfBookPreferences(null, DEFAULT_PDF_BOOK_PREFERENCES);
+  }
+}
+
+export function saveBookPdfPreferences(
+  bookId: string,
+  patch: unknown
+): PdfBookPreferences {
+  const current = getBookPdfPreferences(bookId);
+  const merged = sanitizePdfBookPreferences(patch, current);
+  const db = getDb();
+  db.prepare(
+    `
+    INSERT INTO book_pdf_preferences (book_id, prefs_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(book_id) DO UPDATE SET
+      prefs_json = excluded.prefs_json,
+      updated_at = excluded.updated_at
+  `
+  ).run(bookId, JSON.stringify(merged), Date.now());
+  return merged;
 }
 
 
