@@ -20,7 +20,11 @@ interface ChapterEntry {
 
 function escapeXml(str: string): string {
   return str
-    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, "")
+    .replace(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+      ""
+    )
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -48,15 +52,31 @@ function isSafeImageSrc(raw: string): boolean {
   if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
     return true;
   }
-  if (/^data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml);base64,/i.test(cleaned)) {
+  if (/^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(cleaned)) {
     return true;
   }
   return false;
 }
 
+function looksLikeUtf16WithoutBom(buf: Buffer): "utf-16le" | "utf-16be" | null {
+  const len = Math.min(buf.length - (buf.length % 2), 4096);
+  if (len < 16) return null;
+  let evenZero = 0;
+  let oddZero = 0;
+  for (let i = 0; i < len; i += 2) {
+    if (buf[i] === 0) evenZero++;
+    if (buf[i + 1] === 0) oddZero++;
+  }
+  const pairs = len / 2;
+  if (oddZero / pairs > 0.35 && evenZero / pairs < 0.05) return "utf-16le";
+  if (evenZero / pairs > 0.35 && oddZero / pairs < 0.05) return "utf-16be";
+  return null;
+}
+
 /**
  * Decodes a text buffer with BOM detection, strict UTF-8 validation, and GB18030 fallback
- * (common for Chinese .txt ebooks). Rejects binary payloads containing excess NUL bytes.
+ * (common for Chinese .txt ebooks). Rejects binary payloads containing excess NUL bytes
+ * anywhere in the file (not just the leading 8 KB).
  */
 export function decodeTextBuffer(buffer: Buffer): string {
   if (buffer.length === 0) {
@@ -74,7 +94,6 @@ export function decodeTextBuffer(buffer: Buffer): string {
   } else if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
     text = new TextDecoder("utf-16le", { fatal: false }).decode(buffer.subarray(2));
   } else if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
-    // Swap bytes for UTF-16BE
     const sliced = buffer.subarray(2);
     const swapped = Buffer.alloc(sliced.length - (sliced.length % 2));
     for (let i = 0; i < swapped.length; i += 2) {
@@ -83,25 +102,40 @@ export function decodeTextBuffer(buffer: Buffer): string {
     }
     text = new TextDecoder("utf-16le", { fatal: false }).decode(swapped);
   } else {
-    try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-    } catch {
+    const sniffedUtf16 = looksLikeUtf16WithoutBom(buffer);
+    if (sniffedUtf16 === "utf-16le") {
+      text = new TextDecoder("utf-16le", { fatal: false }).decode(buffer);
+    } else if (sniffedUtf16 === "utf-16be") {
+      const swapped = Buffer.alloc(buffer.length - (buffer.length % 2));
+      for (let i = 0; i < swapped.length; i += 2) {
+        swapped[i] = buffer[i + 1];
+        swapped[i + 1] = buffer[i];
+      }
+      text = new TextDecoder("utf-16le", { fatal: false }).decode(swapped);
+    } else {
       try {
-        text = new TextDecoder("gb18030", { fatal: false }).decode(buffer);
+        text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
       } catch {
-        text = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
+        try {
+          text = new TextDecoder("gb18030", { fatal: false }).decode(buffer);
+        } catch {
+          text = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
+        }
       }
     }
   }
 
-  // Guard against binary files disguised with .txt/.md extension
-  const sample = text.slice(0, 8192);
-  let nulCount = 0;
-  for (let i = 0; i < sample.length; i++) {
-    if (sample.charCodeAt(i) === 0) nulCount++;
-  }
-  if (sample.length > 0 && nulCount / sample.length > 0.01) {
-    throw new Error("无效的文本文件（疑似二进制内容）");
+  // Guard against binary files disguised with .txt/.md extension (scan entire text in 4 KB windows)
+  const windowSize = 4096;
+  for (let offset = 0; offset < text.length; offset += windowSize) {
+    const end = Math.min(text.length, offset + windowSize);
+    let nulCount = 0;
+    for (let i = offset; i < end; i++) {
+      if (text.charCodeAt(i) === 0) nulCount++;
+    }
+    if (nulCount >= 4 || (end - offset > 0 && nulCount / (end - offset) > 0.01)) {
+      throw new Error("无效的文本文件（疑似二进制内容）");
+    }
   }
 
   return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -327,64 +361,219 @@ function parseFrontmatter(text: string): {
   return { meta, body };
 }
 
+interface FenceState {
+  char: "`" | "~";
+  length: number;
+  lang: string;
+}
+
+function matchFenceOpen(line: string): FenceState | null {
+  const m = line.match(/^[ ]{0,3}(`{3,}|~{3,})([^\n]*)$/);
+  if (!m) return null;
+  const fence = m[1];
+  const info = m[2].trim();
+  const char = fence[0] as "`" | "~";
+  // Per CommonMark, backtick fence info strings cannot contain backticks
+  if (char === "`" && info.includes("`")) return null;
+  const langToken = info.split(/\s+/)[0] || "";
+  const lang = /^[a-zA-Z0-9_+#.-]+$/.test(langToken) ? langToken.toLowerCase() : "";
+  return { char, length: fence.length, lang };
+}
+
+function isFenceClose(line: string, fence: FenceState): boolean {
+  const re = new RegExp(`^[ ]{0,3}${fence.char}{${fence.length},}[ \\t]*$`);
+  return re.test(line);
+}
+
+const MD_HEADING_RE = /^[ ]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/;
+
+function stripMarkdownForTitle(raw: string): string {
+  return raw
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\[\^[a-zA-Z0-9_-]+\]/g, "")
+    .replace(/(\*\*|__|~~|\*)/g, "")
+    .trim();
+}
+
+function splitTableRow(row: string): string[] {
+  const trimmed = row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === "\\" && trimmed[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (trimmed[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += trimmed[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  return /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+}
+
+/**
+ * Stack-safe emphasis formatter that guarantees balanced, well-formed XHTML even on
+ * overlapping markers like `**a *b** c*`.
+ */
+function formatInlineEmphasis(escaped: string): string {
+  const tokens = escaped.split(/(\*\*|__|~~|\*)/g);
+  const stack: Array<{ marker: string; tag: string }> = [];
+  const out: string[] = [];
+  const tagMap: Record<string, string> = {
+    "**": "strong",
+    __: "strong",
+    "~~": "del",
+    "*": "em",
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const tag = tagMap[tok];
+    if (!tag) {
+      out.push(tok);
+      continue;
+    }
+
+    // Check if an identical marker is already open on the stack
+    const openIdx = stack.findLastIndex((s) => s.marker === tok);
+    if (openIdx >= 0) {
+      // Close inner tags cleanly before closing this marker, avoiding cross-nesting
+      const toReopen: Array<{ marker: string; tag: string }> = [];
+      for (let j = stack.length - 1; j > openIdx; j--) {
+        const inner = stack.pop()!;
+        out.push(`</${inner.tag}>`);
+        toReopen.push(inner);
+      }
+      const match = stack.pop()!;
+      out.push(`</${match.tag}>`);
+      // Reopen unclosed inner tags only if their closing marker appears later
+      for (const item of toReopen.reverse()) {
+        if (tokens.slice(i + 1).includes(item.marker)) {
+          stack.push(item);
+          out.push(`<${item.tag}>`);
+        }
+      }
+    } else if (tokens.slice(i + 1).includes(tok)) {
+      // Avoid opening single `*` inside identifier-like text such as a*b*c
+      if (tok === "*") {
+        const prevChar = i > 0 ? tokens[i - 1].slice(-1) : "";
+        if (/[a-zA-Z0-9_]/.test(prevChar)) {
+          out.push(tok);
+          continue;
+        }
+      }
+      stack.push({ marker: tok, tag });
+      out.push(`<${tag}>`);
+    } else {
+      out.push(tok);
+    }
+  }
+
+  while (stack.length > 0) {
+    out.push(`</${stack.pop()!.tag}>`);
+  }
+  return out.join("");
+}
+
 function renderMarkdownInline(
   raw: string,
   footnotesMap: Map<string, string>,
-  usedFootnotes: Set<string>
+  usedFootnotes: Map<string, number>,
+  allowFootnotes = true
 ): string {
-  // 1. Protect inline code spans first
-  const codePlaceholders: string[] = [];
-  let text = raw.replace(/`([^`]+)`/g, (_m, code: string) => {
-    const idx = codePlaceholders.length;
-    codePlaceholders.push(`<code>${escapeXml(code)}</code>`);
-    return `\u0000CODE${idx}\u0000`;
+  // Build an ASCII placeholder prefix guaranteed absent from input and safe under escapeXml
+  let prefix = "INKLEAFPH";
+  while (raw.includes(prefix)) {
+    prefix += "X";
+  }
+
+  const placeholders: string[] = [];
+  const stash = (html: string): string => {
+    const idx = placeholders.length;
+    placeholders.push(html);
+    return `${prefix}_${idx}_END`;
+  };
+
+  // 1. Protect inline code spans first (supports double-backtick spans containing single backticks)
+  let text = raw.replace(/(`+)([\s\S]*?)\1/g, (full, _ticks: string, code: string) => {
+    if (code.includes("\n")) return full;
+    const trimmedCode =
+      code.length >= 2 && code.startsWith(" ") && code.endsWith(" ")
+        ? code.slice(1, -1)
+        : code;
+    return stash(`<code>${escapeXml(trimmedCode)}</code>`);
   });
 
-  // 2. Escape remaining XML special chars
+  // 2. Escape remaining XML special chars (placeholder tokens use only [A-Z0-9_])
   text = escapeXml(text);
 
-  // 3. Images ![alt](url)
-  text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g, (_m, alt: string, src: string) => {
-    const decodedSrc = src.replace(/&amp;/g, "&");
-    if (!isSafeImageSrc(decodedSrc)) return alt;
-    return `<img src="${escapeXml(decodedSrc)}" alt="${alt}" />`;
-  });
+  // 3. Images ![alt](url) -> stash whole <img> so emphasis never mutates src/alt attributes
+  text = text.replace(
+    /!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g,
+    (_m, alt: string, src: string) => {
+      const decodedSrc = src.replace(/&amp;/g, "&");
+      if (!isSafeImageSrc(decodedSrc)) return alt;
+      return stash(`<img src="${escapeXml(decodedSrc)}" alt="${alt}" />`);
+    }
+  );
 
-  // 4. Footnote references [^id]
-  text = text.replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (full, fnId: string) => {
-    if (!footnotesMap.has(fnId)) return full;
-    usedFootnotes.add(fnId);
-    const safeId = escapeXml(fnId);
-    return `<sup><a id="fnref-${safeId}" href="#fn-${safeId}" epub:type="noteref" role="doc-noteref">[${safeId}]</a></sup>`;
-  });
+  // 4. Links [label](url) -> stash whole <a> BEFORE footnotes so [text[^1]](url) never nests <a>
+  text = text.replace(
+    /\[([^\]]+)\]\(([^)\s]+)(?:\s+&quot;[^&]*&quot;)?\)/g,
+    (_m, label: string, href: string) => {
+      const decodedHref = href.replace(/&amp;/g, "&");
+      if (!isSafeHref(decodedHref)) return label;
+      const safeLabel = formatInlineEmphasis(label);
+      return stash(`<a href="${escapeXml(decodedHref)}">${safeLabel}</a>`);
+    }
+  );
 
-  // 5. Links [label](url)
-  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, href: string) => {
-    const decodedHref = href.replace(/&amp;/g, "&");
-    if (!isSafeHref(decodedHref)) return label;
-    return `<a href="${escapeXml(decodedHref)}">${label}</a>`;
-  });
+  // 5. Footnote references [^id] (unique id per occurrence inside chapter)
+  if (allowFootnotes) {
+    text = text.replace(/\[\^([a-zA-Z0-9_-]+)\]/g, (full, fnId: string) => {
+      if (!footnotesMap.has(fnId)) return full;
+      const prevCount = usedFootnotes.get(fnId) || 0;
+      const nextCount = prevCount + 1;
+      usedFootnotes.set(fnId, nextCount);
+      const safeId = escapeXml(fnId);
+      const refId = nextCount === 1 ? `fnref-${safeId}` : `fnref-${safeId}-${nextCount}`;
+      return stash(
+        `<sup><a id="${refId}" href="#fn-${safeId}" epub:type="noteref" role="doc-noteref">[${safeId}]</a></sup>`
+      );
+    });
+  }
 
-  // 6. Bold, Italic, Strikethrough
-  text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  text = text.replace(/__([^_]+)__/g, "<strong>$1</strong>");
-  text = text.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-  text = text.replace(/(^|[^\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>");
+  // 6. Balanced emphasis formatting on remaining plain text only
+  text = formatInlineEmphasis(text);
 
-  // 7. Restore inline code placeholders
-  text = text.replace(/\u0000CODE(\d+)\u0000/g, (_m, idx: string) => {
-    return codePlaceholders[Number(idx)] || "";
-  });
+  // 7. Restore placeholders (loop up to 3 passes for nested placeholders inside link labels)
+  const restoreRe = new RegExp(`${prefix}_(\\d+)_END`, "g");
+  for (let pass = 0; pass < 3; pass++) {
+    if (!text.includes(prefix)) break;
+    text = text.replace(restoreRe, (_m, idx: string) => {
+      return placeholders[Number(idx)] ?? "";
+    });
+  }
 
   return text;
 }
 
 function renderMarkdownBlocks(
   lines: string[],
-  footnotesMap: Map<string, string>
+  footnotesMap: Map<string, string>,
+  usedFootnotes: Map<string, number>,
+  isRoot = true
 ): string {
   const out: string[] = [];
-  const usedFootnotes = new Set<string>();
   let i = 0;
 
   while (i < lines.length) {
@@ -396,25 +585,23 @@ function renderMarkdownBlocks(
       continue;
     }
 
-    // Fenced code block ```lang
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})\s*([a-zA-Z0-9_+#.-]*)\s*$/);
-    if (fenceMatch) {
-      const fence = fenceMatch[1];
-      const lang = fenceMatch[2].toLowerCase();
+    // Fenced code block (CommonMark matching char & length)
+    const fence = matchFenceOpen(line);
+    if (fence) {
       const codeLines: string[] = [];
       i++;
-      while (i < lines.length && !lines[i].trim().startsWith(fence)) {
+      while (i < lines.length && !isFenceClose(lines[i], fence)) {
         codeLines.push(lines[i]);
         i++;
       }
       if (i < lines.length) i++;
-      const cls = lang ? ` class="language-${escapeXml(lang)}"` : "";
+      const cls = fence.lang ? ` class="language-${escapeXml(fence.lang)}"` : "";
       out.push(`<pre><code${cls}>${escapeXml(codeLines.join("\n"))}</code></pre>`);
       continue;
     }
 
-    // Heading #..######
-    const headingMatch = line.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/);
+    // Heading #..###### (preserves trailing # without preceding whitespace, e.g. `# C#`)
+    const headingMatch = line.match(MD_HEADING_RE);
     if (headingMatch) {
       const level = headingMatch[1].length;
       const content = renderMarkdownInline(
@@ -434,14 +621,19 @@ function renderMarkdownBlocks(
       continue;
     }
 
-    // Blockquote
+    // Blockquote (shares chapter-level usedFootnotes map; never emits nested footnote section)
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
         quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
         i++;
       }
-      const inner = renderMarkdownBlocks(quoteLines, footnotesMap);
+      const inner = renderMarkdownBlocks(
+        quoteLines,
+        footnotesMap,
+        usedFootnotes,
+        false
+      );
       out.push(`<blockquote>${inner}</blockquote>`);
       continue;
     }
@@ -450,20 +642,17 @@ function renderMarkdownBlocks(
     if (
       trimmed.includes("|") &&
       i + 1 < lines.length &&
-      /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1])
+      isTableSeparatorLine(lines[i + 1])
     ) {
-      const parseCells = (row: string) =>
-        row
-          .trim()
-          .replace(/^\|/, "")
-          .replace(/\|$/, "")
-          .split("|")
-          .map((c) => c.trim());
-      const headers = parseCells(line);
+      const headers = splitTableRow(line);
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && lines[i].trim().includes("|") && lines[i].trim() !== "") {
-        rows.push(parseCells(lines[i]));
+      while (
+        i < lines.length &&
+        lines[i].trim().includes("|") &&
+        lines[i].trim() !== ""
+      ) {
+        rows.push(splitTableRow(lines[i]));
         i++;
       }
       const thead = `<thead><tr>${headers
@@ -528,15 +717,24 @@ function renderMarkdownBlocks(
       continue;
     }
 
-    // Paragraph (accumulate consecutive plain lines)
+    // Paragraph (stop before headings, fences, quotes, lists, hr, or pipe table start)
     const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== "" &&
-      !/^\s*(?:#{1,6}\s+|`{3,}|~{3,}|>\s?|[-*+]\s+|\d+\.\s+|(?:[-*_]\s*){3,}$)/.test(
-        lines[i]
-      )
-    ) {
+    while (i < lines.length && lines[i].trim() !== "") {
+      if (
+        matchFenceOpen(lines[i]) ||
+        MD_HEADING_RE.test(lines[i]) ||
+        /^\s*(?:>\s?|[-*+]\s+|\d+\.\s+|(?:[-*_]\s*){3,}$)/.test(lines[i])
+      ) {
+        break;
+      }
+      if (
+        paraLines.length > 0 &&
+        lines[i].includes("|") &&
+        i + 1 < lines.length &&
+        isTableSeparatorLine(lines[i + 1])
+      ) {
+        break;
+      }
       paraLines.push(lines[i].trim());
       i++;
     }
@@ -553,16 +751,17 @@ function renderMarkdownBlocks(
     }
   }
 
-  // Append EPUB 3 footnote asides for footnotes referenced in this chapter
-  if (usedFootnotes.size > 0) {
+  // Emit EPUB 3 footnote section once at chapter root level
+  if (isRoot && usedFootnotes.size > 0) {
+    const emptyMap = new Map<string, string>();
+    const emptyUsed = new Map<string, number>();
     out.push('<section class="footnotes" epub:type="footnotes"><hr />');
-    for (const fnId of usedFootnotes) {
+    for (const fnId of usedFootnotes.keys()) {
       const fnText = footnotesMap.get(fnId) || "";
       const safeId = escapeXml(fnId);
+      const renderedFn = renderMarkdownInline(fnText, emptyMap, emptyUsed, false);
       out.push(
-        `<aside id="fn-${safeId}" epub:type="footnote" role="doc-footnote"><p><strong>[${safeId}]</strong> ${escapeXml(
-          fnText
-        )} <a href="#fnref-${safeId}">↩</a></p></aside>`
+        `<aside id="fn-${safeId}" epub:type="footnote" role="doc-footnote"><p><strong>[${safeId}]</strong> ${renderedFn} <a href="#fnref-${safeId}">↩</a></p></aside>`
       );
     }
     out.push("</section>");
@@ -585,10 +784,22 @@ export async function convertMarkdownToEpub(
     path.basename(filename).replace(/\.(md|markdown)$/i, "").trim() ||
     "未命名文档";
 
-  // Extract footnote definitions [^id]: text anywhere in document
+  // Extract footnote definitions [^id]: text ONLY outside fenced code blocks
   const footnotesMap = new Map<string, string>();
   const cleanedLines: string[] = [];
+  let activeFence: FenceState | null = null;
   for (const line of body.split("\n")) {
+    if (activeFence) {
+      if (isFenceClose(line, activeFence)) activeFence = null;
+      cleanedLines.push(line);
+      continue;
+    }
+    const opened = matchFenceOpen(line);
+    if (opened) {
+      activeFence = opened;
+      cleanedLines.push(line);
+      continue;
+    }
     const fnDef = line.match(/^\[\^([a-zA-Z0-9_-]+)\]:\s*(.+)$/);
     if (fnDef) {
       footnotesMap.set(fnDef[1], fnDef[2].trim());
@@ -597,53 +808,62 @@ export async function convertMarkdownToEpub(
     }
   }
 
-  // Determine title from frontmatter or first H1
+  // Determine title from frontmatter or first H1 (respecting CommonMark fences)
   let title = meta.title || baseName;
   let firstH1Idx = -1;
-  let inFence = false;
+  activeFence = null;
   for (let i = 0; i < cleanedLines.length; i++) {
-    if (/^\s*(`{3,}|~{3,})/.test(cleanedLines[i])) {
-      inFence = !inFence;
+    const line = cleanedLines[i];
+    if (activeFence) {
+      if (isFenceClose(line, activeFence)) activeFence = null;
       continue;
     }
-    if (!inFence) {
-      const h1 = cleanedLines[i].match(/^\s*#\s+(.+?)\s*#*\s*$/);
-      if (h1) {
-        if (!meta.title) title = h1[1].trim();
-        firstH1Idx = i;
-        break;
-      }
+    const opened = matchFenceOpen(line);
+    if (opened) {
+      activeFence = opened;
+      continue;
+    }
+    const h = line.match(MD_HEADING_RE);
+    if (h && h[1].length === 1) {
+      if (!meta.title) title = stripMarkdownForTitle(h[2]) || baseName;
+      firstH1Idx = i;
+      break;
     }
   }
 
-  // Split into chapters at H1/H2 boundaries (ignoring headings inside code fences)
+  // Split into chapters at H1/H2 boundaries (respecting CommonMark fences)
   const sections: Array<{ title: string; lines: string[] }> = [];
   let curTitle = title;
   let curLines: string[] = [];
-  inFence = false;
+  activeFence = null;
 
   for (let i = 0; i < cleanedLines.length; i++) {
     const line = cleanedLines[i];
-    if (/^\s*(`{3,}|~{3,})/.test(line)) {
-      inFence = !inFence;
+    if (activeFence) {
+      if (isFenceClose(line, activeFence)) activeFence = null;
       curLines.push(line);
       continue;
     }
-    if (!inFence) {
-      const heading = line.match(/^\s*(#{1,2})\s+(.+?)\s*#*\s*$/);
-      if (heading) {
-        if (i === firstH1Idx && sections.length === 0 && !curLines.some((l) => l.trim())) {
-          curTitle = heading[2].trim();
-          curLines.push(line);
-          continue;
-        }
-        if (curLines.some((l) => l.trim())) {
-          sections.push({ title: curTitle, lines: curLines });
-        }
-        curTitle = heading[2].trim();
-        curLines = [line];
+    const opened = matchFenceOpen(line);
+    if (opened) {
+      activeFence = opened;
+      curLines.push(line);
+      continue;
+    }
+    const heading = line.match(MD_HEADING_RE);
+    if (heading && heading[1].length <= 2) {
+      const cleanHeadingTitle = stripMarkdownForTitle(heading[2]) || curTitle;
+      if (i === firstH1Idx && sections.length === 0 && !curLines.some((l) => l.trim())) {
+        curTitle = cleanHeadingTitle;
+        curLines.push(line);
         continue;
       }
+      if (curLines.some((l) => l.trim())) {
+        sections.push({ title: curTitle, lines: curLines });
+      }
+      curTitle = cleanHeadingTitle;
+      curLines = [line];
+      continue;
     }
     curLines.push(line);
   }
@@ -653,7 +873,8 @@ export async function convertMarkdownToEpub(
 
   const chapters: ChapterEntry[] = sections.map((sec, idx) => {
     const num = String(idx + 1).padStart(4, "0");
-    const bodyXhtml = renderMarkdownBlocks(sec.lines, footnotesMap);
+    const usedFootnotes = new Map<string, number>();
+    const bodyXhtml = renderMarkdownBlocks(sec.lines, footnotesMap, usedFootnotes, true);
     return {
       id: `ch${num}`,
       filename: `ch${num}.xhtml`,

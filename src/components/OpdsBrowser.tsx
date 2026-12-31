@@ -764,7 +764,11 @@ export function OpdsBrowser() {
                                         ? "PDF"
                                         : link.format === "mobi"
                                           ? "MOBI→EPUB"
-                                          : "EPUB";
+                                          : link.format === "md"
+                                            ? "MD→EPUB"
+                                            : link.format === "txt"
+                                              ? "TXT→EPUB"
+                                              : "EPUB";
                                     const isLoadingEntry = Boolean(
                                       importStatus && "loadingLinkIndex" in importStatus
                                     );

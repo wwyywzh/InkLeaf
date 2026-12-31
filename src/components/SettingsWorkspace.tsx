@@ -61,6 +61,7 @@ import {
   getBuiltinFontStylesheetUrl,
   getCompositeReaderFontStack,
 } from "@/lib/reader-fonts";
+import { isSafeRegexPattern } from "@/lib/regex-safety";
 import { DisplayComfortControls } from "./reader/DisplayComfortControls";
 
 export type SettingsSectionId =
@@ -299,6 +300,7 @@ export function SettingsWorkspace({
   const [newFilterName, setNewFilterName] = useState("");
   const [newFilterPattern, setNewFilterPattern] = useState("");
   const [newFilterMode, setNewFilterMode] = useState<TextFilterMode>("hide-paragraph");
+  const [newFilterIgnoreCase, setNewFilterIgnoreCase] = useState(false);
   const [filterError, setFilterError] = useState("");
 
   // AI multi-model settings
@@ -1643,13 +1645,20 @@ export function SettingsWorkspace({
                                 key={tpl.label}
                                 type="button"
                                 onClick={() =>
-                                  setReader((prev) => ({
-                                    ...prev,
-                                    customCssEnabled: true,
-                                    customCss: prev.customCss
-                                      ? `${prev.customCss.trim()}\n${tpl.css}`
-                                      : tpl.css,
-                                  }))
+                                  setReader((prev) => {
+                                    const current = prev.customCss || "";
+                                    if (current.includes(tpl.css)) {
+                                      return { ...prev, customCssEnabled: true };
+                                    }
+                                    const nextCss = current.trim()
+                                      ? `${current.trim()}\n${tpl.css}`
+                                      : tpl.css;
+                                    return {
+                                      ...prev,
+                                      customCssEnabled: true,
+                                      customCss: nextCss.slice(0, 20000),
+                                    };
+                                  })
                                 }
                                 className="px-2 py-0.5 rounded-md text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] cursor-pointer"
                               >
@@ -1659,6 +1668,7 @@ export function SettingsWorkspace({
                           </div>
                           <textarea
                             rows={4}
+                            maxLength={20000}
                             value={reader.customCss || ""}
                             onChange={(e) =>
                               setReader((prev) => ({
@@ -1669,6 +1679,12 @@ export function SettingsWorkspace({
                             placeholder="/* 例如：blockquote { font-style: italic; } */"
                             className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] font-mono text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)] resize-y"
                           />
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)]">
+                            <span>若样式被阅读器默认主题覆盖，可加上 !important</span>
+                            <span className="tabular-nums shrink-0">
+                              {(reader.customCss || "").length}/20000
+                            </span>
+                          </div>
                         </div>
                       </div>
 
@@ -1686,21 +1702,34 @@ export function SettingsWorkspace({
                           <button
                             type="button"
                             onClick={() => {
+                              const pattern = "求月票|求推荐票|本章完|手机用户请浏览";
+                              const list = reader.textFilterRules || [];
+                              if (list.some((r) => r.pattern === pattern)) {
+                                return;
+                              }
+                              if (list.length >= 30) {
+                                setFilterError("最多支持 30 条过滤规则");
+                                return;
+                              }
+                              setFilterError("");
                               const preset = {
-                                id: `rule-${Date.now().toString(36)}`,
+                                id: `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
                                 name: "网文求票/水印行",
-                                pattern: "求月票|求推荐票|本章完|手机用户请浏览",
+                                pattern,
                                 flags: "g",
                                 mode: "hide-paragraph" as TextFilterMode,
                                 enabled: true,
                               };
-                              setReader((prev) => ({
-                                ...prev,
-                                textFilterRules: [
-                                  ...(prev.textFilterRules || []).slice(0, 29),
-                                  preset,
-                                ],
-                              }));
+                              setReader((prev) => {
+                                const current = prev.textFilterRules || [];
+                                if (current.some((r) => r.pattern === pattern) || current.length >= 30) {
+                                  return prev;
+                                }
+                                return {
+                                  ...prev,
+                                  textFilterRules: [...current, preset],
+                                };
+                              });
                             }}
                             className="shrink-0 px-2 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-soft)] hover:text-[var(--text-ink)] cursor-pointer"
                           >
@@ -1728,7 +1757,7 @@ export function SettingsWorkspace({
                               <option value="hide-match">仅隐藏匹配文字</option>
                             </select>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <input
                               type="text"
                               value={newFilterPattern}
@@ -1737,8 +1766,20 @@ export function SettingsWorkspace({
                                 setFilterError("");
                               }}
                               placeholder="输入正则表达式，例如：本章未完|广告链接"
-                              className="flex-1 px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] bg-transparent font-mono text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] bg-transparent font-mono text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                             />
+                            <label
+                              className="shrink-0 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] cursor-pointer select-none"
+                              title="忽略大小写（添加 i 标志）"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={newFilterIgnoreCase}
+                                onChange={(e) => setNewFilterIgnoreCase(e.target.checked)}
+                                className="rounded accent-[var(--accent)]"
+                              />
+                              忽略大小写
+                            </label>
                             <button
                               type="button"
                               onClick={() => {
@@ -1747,18 +1788,29 @@ export function SettingsWorkspace({
                                   setFilterError("请输入正则表达式");
                                   return;
                                 }
+                                if ((reader.textFilterRules || []).length >= 30) {
+                                  setFilterError("最多支持 30 条过滤规则");
+                                  return;
+                                }
+                                if (!isSafeRegexPattern(pattern)) {
+                                  setFilterError(
+                                    "正则表达式存在性能风险（避免嵌套量词、反向引用或过大重复次数）"
+                                  );
+                                  return;
+                                }
+                                const flags = newFilterIgnoreCase ? "gi" : "g";
                                 try {
-                                  new RegExp(pattern, "g");
+                                  new RegExp(pattern, flags);
                                 } catch {
                                   setFilterError("正则表达式语法无效");
                                   return;
                                 }
                                 setFilterError("");
                                 const rule = {
-                                  id: `rule-${Date.now().toString(36)}`,
+                                  id: `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
                                   name: newFilterName.trim() || pattern.slice(0, 20),
                                   pattern,
-                                  flags: "g",
+                                  flags,
                                   mode: newFilterMode,
                                   enabled: true,
                                 };
@@ -1771,6 +1823,7 @@ export function SettingsWorkspace({
                                 }));
                                 setNewFilterName("");
                                 setNewFilterPattern("");
+                                setNewFilterIgnoreCase(false);
                               }}
                               className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-xs font-medium cursor-pointer"
                             >
@@ -1785,67 +1838,72 @@ export function SettingsWorkspace({
 
                         {(reader.textFilterRules || []).length === 0 ? (
                           <p className="text-xs text-[var(--text-muted)]">
-                            暂无过滤规则。添加并保存后将自动在 EPUB 阅读时生效。
+                            暂无过滤规则。添加并点击底部「保存设置」后将在 EPUB 阅读时生效。
                           </p>
                         ) : (
-                          <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                            {(reader.textFilterRules || []).map((rule) => (
-                              <div
-                                key={rule.id}
-                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-xs"
-                              >
-                                <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={rule.enabled}
-                                    onChange={(e) =>
+                          <>
+                            <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                              {(reader.textFilterRules || []).map((rule) => (
+                                <div
+                                  key={rule.id}
+                                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-xs"
+                                >
+                                  <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={rule.enabled}
+                                      onChange={(e) =>
+                                        setReader((prev) => ({
+                                          ...prev,
+                                          textFilterRules: (
+                                            prev.textFilterRules || []
+                                          ).map((r) =>
+                                            r.id === rule.id
+                                              ? { ...r, enabled: e.target.checked }
+                                              : r
+                                          ),
+                                        }))
+                                      }
+                                      className="rounded accent-[var(--accent)] shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-medium truncate">
+                                          {rule.name}
+                                        </span>
+                                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-[var(--bg-muted)] text-[10px] text-[var(--text-muted)] leading-none">
+                                          {rule.mode === "hide-paragraph"
+                                            ? "隐藏整段"
+                                            : "隐藏文字"}
+                                        </span>
+                                      </div>
+                                      <div className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+                                        /{rule.pattern}/{rule.flags || "g"}
+                                      </div>
+                                    </div>
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
                                       setReader((prev) => ({
                                         ...prev,
                                         textFilterRules: (
                                           prev.textFilterRules || []
-                                        ).map((r) =>
-                                          r.id === rule.id
-                                            ? { ...r, enabled: e.target.checked }
-                                            : r
-                                        ),
+                                        ).filter((r) => r.id !== rule.id),
                                       }))
                                     }
-                                    className="rounded accent-[var(--accent)] shrink-0"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-medium truncate">
-                                        {rule.name}
-                                      </span>
-                                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-[var(--bg-muted)] text-[10px] text-[var(--text-muted)] leading-none">
-                                        {rule.mode === "hide-paragraph"
-                                          ? "隐藏整段"
-                                          : "隐藏文字"}
-                                      </span>
-                                    </div>
-                                    <div className="font-mono text-[11px] text-[var(--text-muted)] truncate">
-                                      /{rule.pattern}/{rule.flags || "g"}
-                                    </div>
-                                  </div>
-                                </label>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setReader((prev) => ({
-                                      ...prev,
-                                      textFilterRules: (
-                                        prev.textFilterRules || []
-                                      ).filter((r) => r.id !== rule.id),
-                                    }))
-                                  }
-                                  className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
-                                  title="删除规则"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
+                                    className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
+                                    title="删除规则"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                            <p className="text-[10px] text-[var(--text-muted)]">
+                              修改或增删规则后请点击底部「保存设置」生效（{(reader.textFilterRules || []).length}/30）。
+                            </p>
+                          </>
                         )}
                       </div>
                     </div>

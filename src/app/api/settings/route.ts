@@ -22,6 +22,7 @@ import {
   VALID_SANS_FONT_IDS,
   VALID_SERIF_FONT_IDS,
 } from "@/lib/reader-fonts";
+import { isSafeRegexPattern } from "@/lib/regex-safety";
 import {
   AiSettingsPublic,
   KoreaderSettingsPublic,
@@ -141,7 +142,10 @@ function sanitizeTextFilterRules(raw: unknown) {
       new Set(rawFlags.split("").filter((ch) => "gimsu".includes(ch)))
     ).join("");
     const flags = allowedFlags.includes("g") ? allowedFlags : `${allowedFlags}g`;
-    // Reject invalid regex syntax before persisting
+    // Reject unsafe ReDoS patterns and invalid regex syntax before persisting
+    if (!isSafeRegexPattern(pattern)) {
+      continue;
+    }
     try {
       new RegExp(pattern, flags);
     } catch {

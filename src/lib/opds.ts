@@ -112,7 +112,7 @@ function detectOpdsAcquisitionFormat(
   type: string,
   href: string,
   rel?: string | string[]
-): "epub" | "pdf" | "mobi" | null {
+): "epub" | "pdf" | "mobi" | "txt" | "md" | null {
   if (isDisallowedAcquisitionRel(rel)) return null;
   const t = type.toLowerCase();
   const h = href.toLowerCase().split("?")[0];
@@ -133,13 +133,21 @@ function detectOpdsAcquisitionFormat(
   ) {
     return "mobi";
   }
+  if (t.includes("text/markdown") || (isAcq && /\.(md|markdown)$/.test(h))) {
+    return "md";
+  }
+  if (t.startsWith("text/plain") || (isAcq && h.endsWith(".txt"))) {
+    return "txt";
+  }
   return null;
 }
 
-const FORMAT_PRIORITY: Record<"epub" | "pdf" | "mobi", number> = {
+const FORMAT_PRIORITY: Record<"epub" | "pdf" | "mobi" | "txt" | "md", number> = {
   epub: 0,
   pdf: 1,
   mobi: 2,
+  md: 3,
+  txt: 4,
 };
 
 function sortAcquisitionLinks(links: OpdsAcquisitionLink[]): OpdsAcquisitionLink[] {

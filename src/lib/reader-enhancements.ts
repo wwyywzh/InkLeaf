@@ -1,3 +1,4 @@
+import { isSafeRegexPattern } from "./regex-safety";
 import type {
   ChineseConversionMode,
   ReaderTheme,
@@ -11,36 +12,48 @@ type ConvertFn = (text: string) => string;
 let s2tConverterPromise: Promise<ConvertFn> | null = null;
 let t2sConverterPromise: Promise<ConvertFn> | null = null;
 
-// Stores each text node's original unmodified text so repeated switches never drift
-// and DOM tree / CFI offsets remain untouched.
+// Stores each text node's original unmodified text so repeated switches never drift.
 const originalTextMap = new WeakMap<Text, string>();
+// Per-document monotonic generation counter to cancel stale async conversions.
+const docConversionGen = new WeakMap<Document, number>();
 
 async function getChineseConverter(
   mode: Exclude<ChineseConversionMode, "none">
 ): Promise<ConvertFn> {
   if (mode === "s2t") {
     if (!s2tConverterPromise) {
-      s2tConverterPromise = import("opencc-js").then((mod) => {
-        const OpenCC = (mod.default || mod) as {
-          Converter: (opts: { from: string; to: string }) => ConvertFn;
-        };
-        return OpenCC.Converter({ from: "cn", to: "twp" });
-      });
+      s2tConverterPromise = import("opencc-js/cn2t")
+        .then((mod) => {
+          const OpenCC = (mod.default || mod) as {
+            Converter: (opts: { from: string; to: string }) => ConvertFn;
+          };
+          // Use character-level cn -> t mapping so string length & CFI offsets stay intact
+          return OpenCC.Converter({ from: "cn", to: "t" });
+        })
+        .catch((err) => {
+          s2tConverterPromise = null;
+          throw err;
+        });
     }
     return s2tConverterPromise;
   }
   if (!t2sConverterPromise) {
-    t2sConverterPromise = import("opencc-js").then((mod) => {
-      const OpenCC = (mod.default || mod) as {
-        Converter: (opts: { from: string; to: string }) => ConvertFn;
-      };
-      return OpenCC.Converter({ from: "twp", to: "cn" });
-    });
+    t2sConverterPromise = import("opencc-js/t2cn")
+      .then((mod) => {
+        const OpenCC = (mod.default || mod) as {
+          Converter: (opts: { from: string; to: string }) => ConvertFn;
+        };
+        return OpenCC.Converter({ from: "t", to: "cn" });
+      })
+      .catch((err) => {
+        t2sConverterPromise = null;
+        throw err;
+      });
   }
   return t2sConverterPromise;
 }
 
-const SKIP_S2T_TAGS = new Set([
+const SKIP_TEXT_TAGS = new Set([
   "SCRIPT",
   "STYLE",
   "NOSCRIPT",
@@ -54,29 +67,58 @@ const SKIP_S2T_TAGS = new Set([
 function isInsideSkippedTag(node: Node): boolean {
   let cur: Element | null = node.parentElement;
   while (cur) {
-    if (SKIP_S2T_TAGS.has(cur.tagName)) return true;
+    if (SKIP_TEXT_TAGS.has(cur.tagName)) return true;
     cur = cur.parentElement;
   }
   return false;
 }
 
+function restoreOriginalChineseText(doc: Document): void {
+  const body = doc.body;
+  if (!body || !body.hasAttribute("data-inkleaf-s2t")) return;
+  const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  let cur = walker.nextNode();
+  while (cur) {
+    const textNode = cur as Text;
+    if (originalTextMap.has(textNode)) {
+      const orig = originalTextMap.get(textNode) ?? "";
+      if (textNode.nodeValue !== orig) {
+        textNode.nodeValue = orig;
+      }
+    }
+    cur = walker.nextNode();
+  }
+  body.removeAttribute("data-inkleaf-s2t");
+}
+
 export async function applyChineseConversion(
   doc: Document,
-  mode: ChineseConversionMode
+  mode: ChineseConversionMode,
+  expectedGen?: number
 ): Promise<void> {
   const body = doc.body;
   if (!body) return;
 
-  const currentApplied = body.getAttribute("data-inkleaf-s2t") || "none";
-  if (mode === "none" && currentApplied === "none") return;
+  const gen = expectedGen ?? (docConversionGen.get(doc) || 0) + 1;
+  docConversionGen.set(doc, gen);
 
-  const converter = mode === "none" ? null : await getChineseConverter(mode);
+  restoreOriginalChineseText(doc);
+  if (mode === "none") return;
+
+  const converter = await getChineseConverter(mode);
+  // Abort if another conversion / enhancement pass started while loading opencc-js
+  if (docConversionGen.get(doc) !== gen) return;
+
   const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   let cur = walker.nextNode();
   while (cur) {
     const textNode = cur as Text;
-    if (textNode.nodeValue && textNode.nodeValue.trim().length > 0 && !isInsideSkippedTag(textNode)) {
+    if (
+      textNode.nodeValue &&
+      textNode.nodeValue.trim().length > 0 &&
+      !isInsideSkippedTag(textNode)
+    ) {
       nodes.push(textNode);
     }
     cur = walker.nextNode();
@@ -87,22 +129,20 @@ export async function applyChineseConversion(
       originalTextMap.set(node, node.nodeValue || "");
     }
     const orig = originalTextMap.get(node) ?? "";
-    const next = converter ? converter(orig) : orig;
+    const next = converter(orig);
     if (node.nodeValue !== next) {
       node.nodeValue = next;
     }
   }
 
-  if (mode === "none") {
-    body.removeAttribute("data-inkleaf-s2t");
-  } else {
-    body.setAttribute("data-inkleaf-s2t", mode);
-  }
+  body.setAttribute("data-inkleaf-s2t", mode);
 }
 
 // ─── 2. Theme-Aware Lightweight Code Syntax Highlighting ─────────────
 
 const CODE_HL_STYLE_ID = "inkleaf-code-hl-style";
+// Keep raw code in a WeakMap instead of duplicating up to 60 KB in DOM attributes
+const rawCodeMap = new WeakMap<HTMLElement, string>();
 
 const CODE_KEYWORDS = new Set([
   "abstract", "as", "async", "await", "break", "case", "catch", "class",
@@ -121,40 +161,75 @@ const CODE_KEYWORDS = new Set([
   "GROUP", "ORDER", "BY", "LIMIT", "OFFSET", "AND", "OR", "NOT", "NULL",
 ]);
 
-const CODE_TOKEN_RE =
-  /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|--[ \t][^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F_]+\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g;
+const HASH_COMMENT_LANGS = new Set([
+  "py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "rb", "ruby",
+  "pl", "perl", "r", "toml", "ini", "cfg", "conf", "makefile", "make", "dockerfile",
+  "docker", "nginx", "powershell", "ps1", "awk", "cmake",
+]);
+
+const DASH_COMMENT_LANGS = new Set(["sql", "lua", "haskell", "hs", "ada"]);
+
+function buildTokenRegex(lang: string): RegExp {
+  const parts = ["\\/\\/[^\\n]*", "\\/\\*[\\s\\S]*?\\*\\/"];
+  if (HASH_COMMENT_LANGS.has(lang)) {
+    parts.push("#[^\\n]*");
+  }
+  if (DASH_COMMENT_LANGS.has(lang)) {
+    parts.push("--[ \\t][^\\n]*");
+  }
+  // Keep strings single-line for single/double quotes so apostrophes & Rust lifetimes don't swallow lines
+  parts.push(
+    '"(?:\\\\.|[^"\\\\\\n])*"',
+    "'(?:\\\\.|[^'\\\\\\n])*'",
+    "`(?:\\\\.|[^`\\\\])*`",
+    "\\b0x[0-9a-fA-F_]+\\b",
+    "\\b\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?\\b",
+    "\\b[A-Za-z_$][A-Za-z0-9_$]*\\b"
+  );
+  return new RegExp(`(${parts.join("|")})`, "g");
+}
+
+function detectCodeLanguage(codeEl: HTMLElement): string {
+  const cls = `${codeEl.className || ""} ${codeEl.parentElement?.className || ""}`.toLowerCase();
+  const m = cls.match(/(?:language|lang)-([a-z0-9_+#.-]+)/);
+  return m?.[1] || "";
+}
 
 function buildCodeThemeCss(theme: ReaderTheme): string {
+  const baseBlock = `
+pre.inkleaf-code-block { border-radius: 6px; padding: 0.85em 1em; overflow-x: auto; }
+pre.inkleaf-code-block code, pre.inkleaf-code-block code span { font-family: inherit !important; line-height: inherit !important; }
+`;
   if (theme === "dark") {
-    return `
-pre.inkleaf-code-block { background: rgba(255,255,255,0.06) !important; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 0.85em 1em; overflow-x: auto; }
-.inkleaf-tok-comment { color: #71717a; font-style: italic; }
-.inkleaf-tok-string { color: #86efac; }
-.inkleaf-tok-keyword { color: #c4b5fd; font-weight: 600; }
-.inkleaf-tok-number { color: #fdba74; }
-.inkleaf-tok-type { color: #7dd3fc; }
-.inkleaf-tok-fn { color: #93c5fd; }
+    return `${baseBlock}
+pre.inkleaf-code-block { background: rgba(255,255,255,0.06) !important; border: 1px solid rgba(255,255,255,0.1); }
+pre.inkleaf-code-block .inkleaf-tok-comment { color: #8f96a3 !important; font-style: italic !important; }
+pre.inkleaf-code-block .inkleaf-tok-string { color: #86efac !important; }
+pre.inkleaf-code-block .inkleaf-tok-keyword { color: #c4b5fd !important; font-weight: 600 !important; }
+pre.inkleaf-code-block .inkleaf-tok-number { color: #fdba74 !important; }
+pre.inkleaf-code-block .inkleaf-tok-type { color: #7dd3fc !important; }
+pre.inkleaf-code-block .inkleaf-tok-fn { color: #93c5fd !important; }
 `;
   }
   if (theme === "sepia") {
-    return `
-pre.inkleaf-code-block { background: rgba(63,50,34,0.06) !important; border: 1px solid rgba(63,50,34,0.14); border-radius: 6px; padding: 0.85em 1em; overflow-x: auto; }
-.inkleaf-tok-comment { color: #8c785c; font-style: italic; }
-.inkleaf-tok-string { color: #2f6f4e; }
-.inkleaf-tok-keyword { color: #7c3f1d; font-weight: 600; }
-.inkleaf-tok-number { color: #9a5216; }
-.inkleaf-tok-type { color: #2e5d7b; }
-.inkleaf-tok-fn { color: #4c4a8a; }
+    return `${baseBlock}
+pre.inkleaf-code-block { background: rgba(63,50,34,0.06) !important; border: 1px solid rgba(63,50,34,0.14); }
+pre.inkleaf-code-block .inkleaf-tok-comment { color: #8c785c !important; font-style: italic !important; }
+pre.inkleaf-code-block .inkleaf-tok-string { color: #2f6f4e !important; }
+pre.inkleaf-code-block .inkleaf-tok-keyword { color: #7c3f1d !important; font-weight: 600 !important; }
+pre.inkleaf-code-block .inkleaf-tok-number { color: #9a5216 !important; }
+pre.inkleaf-code-block .inkleaf-tok-type { color: #2e5d7b !important; }
+pre.inkleaf-code-block .inkleaf-tok-fn { color: #4c4a8a !important; }
 `;
   }
-  return `
-pre.inkleaf-code-block { background: rgba(24,24,27,0.045) !important; border: 1px solid rgba(24,24,27,0.1); border-radius: 6px; padding: 0.85em 1em; overflow-x: auto; }
-.inkleaf-tok-comment { color: #71717a; font-style: italic; }
-.inkleaf-tok-string { color: #15803d; }
-.inkleaf-tok-keyword { color: #6d28d9; font-weight: 600; }
-.inkleaf-tok-number { color: #c2410c; }
-.inkleaf-tok-type { color: #0369a1; }
-.inkleaf-tok-fn { color: #1d4ed8; }
+  return `${baseBlock}
+pre.inkleaf-code-block { background: rgba(24,24,27,0.045) !important; border: 1px solid rgba(24,24,27,0.1); }
+pre.inkleaf-code-block .inkleaf-tok-comment { color: #71717a !important; font-style: italic !important; }
+pre.inkleaf-code-block .inkleaf-tok-string { color: #15803d !important; }
+pre.inkleaf-code-block .inkleaf-tok-keyword { color: #6d28d9 !important; font-weight: 600 !important; }
+pre.inkleaf-code-block .inkleaf-tok-number { color: #c2410c !important; }
+pre.inkleaf-code-block .inkleaf-tok-type { color: #0369a1 !important; }
+pre.inkleaf-code-block .inkleaf-tok-fn { color: #1d4ed8 !important; }
 `;
 }
 
@@ -165,13 +240,13 @@ function escapeHtmlText(str: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function highlightCodeString(raw: string): string {
+function highlightCodeString(raw: string, lang: string): string {
+  const tokenRe = buildTokenRegex(lang);
   let out = "";
   let lastIndex = 0;
-  CODE_TOKEN_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
 
-  while ((m = CODE_TOKEN_RE.exec(raw)) !== null) {
+  while ((m = tokenRe.exec(raw)) !== null) {
     if (m.index > lastIndex) {
       out += escapeHtmlText(raw.slice(lastIndex, m.index));
     }
@@ -180,8 +255,8 @@ function highlightCodeString(raw: string): string {
     if (
       tok.startsWith("//") ||
       tok.startsWith("/*") ||
-      tok.startsWith("#") ||
-      tok.startsWith("--")
+      (HASH_COMMENT_LANGS.has(lang) && tok.startsWith("#")) ||
+      (DASH_COMMENT_LANGS.has(lang) && tok.startsWith("--"))
     ) {
       cls = "inkleaf-tok-comment";
     } else if (
@@ -224,13 +299,13 @@ export function applyCodeSyntaxHighlight(
 
   if (!enabled) {
     styleEl?.remove();
-    doc.querySelectorAll<HTMLElement>("code[data-inkleaf-raw-code]").forEach((el) => {
-      const raw = el.getAttribute("data-inkleaf-raw-code");
-      if (raw !== null) {
-        el.textContent = raw;
+    doc.querySelectorAll<HTMLElement>("pre code").forEach((el) => {
+      if (rawCodeMap.has(el)) {
+        el.textContent = rawCodeMap.get(el) ?? "";
+        rawCodeMap.delete(el);
+        el.removeAttribute("data-inkleaf-hl");
+        el.closest("pre")?.classList.remove("inkleaf-code-block");
       }
-      el.removeAttribute("data-inkleaf-raw-code");
-      el.closest("pre")?.classList.remove("inkleaf-code-block");
     });
     return;
   }
@@ -246,19 +321,16 @@ export function applyCodeSyntaxHighlight(
 
   doc.querySelectorAll<HTMLElement>("pre code").forEach((codeEl) => {
     // Respect already-highlighted publisher code blocks unless highlighted by us
-    if (
-      !codeEl.hasAttribute("data-inkleaf-raw-code") &&
-      codeEl.querySelectorAll("span[class]").length >= 4
-    ) {
+    if (!rawCodeMap.has(codeEl) && codeEl.querySelectorAll("span[class]").length >= 4) {
       return;
     }
-    const raw =
-      codeEl.getAttribute("data-inkleaf-raw-code") ?? (codeEl.textContent || "");
+    const raw = rawCodeMap.get(codeEl) ?? (codeEl.textContent || "");
     if (!raw.trim() || raw.length > 60_000) return;
 
-    if (!codeEl.hasAttribute("data-inkleaf-raw-code")) {
-      codeEl.setAttribute("data-inkleaf-raw-code", raw);
-      codeEl.innerHTML = highlightCodeString(raw);
+    if (!rawCodeMap.has(codeEl)) {
+      rawCodeMap.set(codeEl, raw);
+      codeEl.innerHTML = highlightCodeString(raw, detectCodeLanguage(codeEl));
+      codeEl.setAttribute("data-inkleaf-hl", "1");
     }
     codeEl.closest("pre")?.classList.add("inkleaf-code-block");
   });
@@ -279,16 +351,14 @@ export function applyCustomCss(
     existing?.remove();
     return;
   }
-  // Prevent breaking out of <style> element
-  const safeCss = trimmed.replace(/<\/style/gi, "<\\/style");
   let styleEl = existing as HTMLStyleElement | null;
   if (!styleEl) {
     styleEl = doc.createElement("style");
     styleEl.id = CUSTOM_CSS_STYLE_ID;
     (doc.head || doc.documentElement)?.appendChild(styleEl);
   }
-  if (styleEl.textContent !== safeCss) {
-    styleEl.textContent = safeCss;
+  if (styleEl.textContent !== trimmed) {
+    styleEl.textContent = trimmed;
   }
 }
 
@@ -301,15 +371,20 @@ function clearTextFilters(doc: Document): void {
     el.removeAttribute("data-inkleaf-filter-hidden");
   });
 
-  // Unwrap inline match spans back into plain text nodes
   const spans = Array.from(
     doc.querySelectorAll<HTMLElement>("span[data-inkleaf-filter-match]")
   );
+  if (spans.length === 0) return;
+
+  const affectedParents = new Set<Node>();
   for (const span of spans) {
     const parent = span.parentNode;
     if (!parent) continue;
-    const textNode = doc.createTextNode(span.textContent || "");
-    parent.replaceChild(textNode, span);
+    parent.replaceChild(doc.createTextNode(span.textContent || ""), span);
+    affectedParents.add(parent);
+  }
+  // Batch normalize() once per parent container instead of O(N^2) per span
+  for (const parent of affectedParents) {
     parent.normalize();
   }
 }
@@ -324,7 +399,12 @@ export function applyTextFilters(
   clearTextFilters(doc);
 
   const activeRules = (rules || []).filter(
-    (r) => r && r.enabled && typeof r.pattern === "string" && r.pattern.trim().length > 0
+    (r) =>
+      r &&
+      r.enabled &&
+      typeof r.pattern === "string" &&
+      r.pattern.trim().length > 0 &&
+      isSafeRegexPattern(r.pattern)
   );
   if (activeRules.length === 0) {
     doc.getElementById(FILTER_STYLE_ID)?.remove();
@@ -364,14 +444,16 @@ span[data-inkleaf-filter-match="1"] {
     }
   }
 
-  // Paragraph-level hiding
+  // Paragraph-level hiding: only match leaf text blocks so container blockquotes/lists aren't wiped with nested code/paragraphs
   if (compiledParagraph.length > 0) {
     const blocks = body.querySelectorAll<HTMLElement>(
       "p, li, blockquote, h1, h2, h3, h4, h5, h6, div"
     );
     blocks.forEach((el) => {
       if (
-        el.tagName === "DIV" &&
+        (el.tagName === "DIV" ||
+          el.tagName === "BLOCKQUOTE" ||
+          el.tagName === "LI") &&
         el.querySelector("p, div, li, blockquote, table, pre")
       ) {
         return;
@@ -419,7 +501,9 @@ span[data-inkleaf-filter-match="1"] {
         while ((m = re.exec(str)) !== null && guard < 100) {
           guard++;
           if (m[0].length === 0) {
-            re.lastIndex++;
+            // Advance by full Unicode code point to avoid splitting UTF-16 surrogate pairs
+            const cp = str.codePointAt(re.lastIndex);
+            re.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1;
             continue;
           }
           ranges.push([m.index, m.index + m[0].length]);
@@ -427,7 +511,6 @@ span[data-inkleaf-filter-match="1"] {
       }
       if (ranges.length === 0) continue;
 
-      // Merge overlapping ranges
       ranges.sort((a, b) => a[0] - b[0]);
       const merged: Array<[number, number]> = [];
       for (const r of ranges) {
@@ -457,4 +540,39 @@ span[data-inkleaf-filter-match="1"] {
       node.parentNode?.replaceChild(frag, node);
     }
   }
+}
+
+// ─── 5. Deterministic Pipeline Entry Point ───────────────────────────
+
+/**
+ * Applies all non-destructive reader enhancements in strict deterministic order:
+ * 1) Cancel any in-flight Chinese conversion for this doc
+ * 2) Restore original unmodified text nodes (undo S2T/T2S BEFORE touching filter spans)
+ * 3) Clear previous regex filter wrappers and normalize
+ * 4) Apply custom CSS & code syntax highlighting
+ * 5) Apply regex text filters against pure original text
+ * 6) Apply Chinese conversion asynchronously (checked against generation token)
+ */
+export function applyReaderEnhancements(
+  doc: Document,
+  opts: {
+    theme: ReaderTheme;
+    codeHighlight: boolean;
+    customCssEnabled: boolean;
+    customCss: string;
+    textFilterRules: TextFilterRule[] | undefined;
+    chineseConversion: ChineseConversionMode;
+  }
+): Promise<void> {
+  const nextGen = (docConversionGen.get(doc) || 0) + 1;
+  docConversionGen.set(doc, nextGen);
+
+  restoreOriginalChineseText(doc);
+  applyCustomCss(doc, opts.customCss, opts.customCssEnabled);
+  applyCodeSyntaxHighlight(doc, opts.codeHighlight, opts.theme);
+  applyTextFilters(doc, opts.textFilterRules);
+
+  return applyChineseConversion(doc, opts.chineseConversion, nextGen).catch(
+    () => {}
+  );
 }

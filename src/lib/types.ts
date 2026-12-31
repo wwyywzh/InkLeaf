@@ -401,7 +401,7 @@ export interface OpdsAcquisitionLink {
   href: string;
   type: string;
   title?: string;
-  format?: BookFormat;
+  format?: BookFormat | "txt" | "md";
 }
 
 export interface OpdsEntry {

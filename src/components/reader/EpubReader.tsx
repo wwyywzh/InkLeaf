@@ -53,12 +53,7 @@ import {
   getActiveBuiltinFontUrls,
   getCompositeReaderFontStack,
 } from "@/lib/reader-fonts";
-import {
-  applyChineseConversion,
-  applyCodeSyntaxHighlight,
-  applyCustomCss,
-  applyTextFilters,
-} from "@/lib/reader-enhancements";
+import { applyReaderEnhancements } from "@/lib/reader-enhancements";
 import {
   cacheEpub,
   getCachedEpub,
@@ -299,7 +294,9 @@ function isFootnoteAnchor(anchor: HTMLAnchorElement): boolean {
   if (
     /\bnoteref\b/i.test(epubType) ||
     /doc-noteref/i.test(role) ||
-    /(duokan-footnote|footnote-ref|noteref|footnoteref|zhushi)/.test(className)
+    /(?:^|\s)(duokan-footnote|footnote-ref|noteref|footnoteref|zhushi)(?:\s|$)/.test(
+      className
+    )
   ) {
     return true;
   }
@@ -308,13 +305,17 @@ function isFootnoteAnchor(anchor: HTMLAnchorElement): boolean {
   if (hashIdx < 0) return false;
   const hash = href.slice(hashIdx + 1).toLowerCase();
   const text = (anchor.textContent || "").trim();
+  const isFootnoteHash =
+    /(?:^|[-_])(fn|ftn|note|footnote|endnote|ref|zhu|zhushi|comment|ch_?fn)(?:\d*|[-_]\d+|$)/i.test(
+      hash
+    ) && !/(?:^|[-_])(chapter|chap|sec|section|fig|figure|table|part|reference|references|comments)(?:[-_]|$)/i.test(hash);
 
   // Icon-only footnote buttons (common in Duokan / Kindle Chinese EPUBs)
   if (!text) {
     const img = anchor.querySelector("img");
     if (img) {
       const imgCls = `${img.getAttribute("class") || ""} ${img.getAttribute("alt") || ""}`.toLowerCase();
-      if (/(note|zhu|fn|duokan|注释|注)/.test(imgCls) || /(fn|ftn|note|zhu|footnote|endnote|ref)/.test(hash)) {
+      if (/(note|zhu|fn|duokan|注释|注)/.test(imgCls) || isFootnoteHash) {
         return true;
       }
     }
@@ -325,18 +326,17 @@ function isFootnoteAnchor(anchor: HTMLAnchorElement): boolean {
     return text.length > 0 && text.length <= 14;
   }
   if (
-    /^(\[\s*注?\s*\d+\s*\]|\(\s*注?\s*\d+\s*\)|（\s*注?\s*\d+\s*）|〔\s*注?\s*\d+\s*〕|【\s*注?\s*\d+\s*】|[①-⑳]|[⑴-⒇]|注\s*\d+|\*+|†+|‡+|\d{1,3})$/.test(
+    /^(\[\s*注?\s*\d+\s*\]|\(\s*注?\s*\d+\s*\)|（\s*注?\s*\d+\s*）|〔\s*注?\s*\d+\s*〕|【\s*注?\s*\d+\s*】|[①-⑳]|[⑴-⒇]|注\s*\d+|\*+|†+|‡+)$/.test(
       text
     )
   ) {
-    return true;
+    // Bracketed numeric markers should not hijack figure/chapter links
+    return !/(?:^|[-_])(chapter|chap|sec|section|fig|figure|table|part)(?:[-_]|$)/i.test(hash);
   }
-  if (
-    /(^|[-_])(fn|ftn|note|footnote|endnote|ref|zhu|zhushi|comment|ch_?fn)\d*/i.test(
-      hash
-    ) &&
-    text.length <= 16
-  ) {
+  if (/^\d{1,3}$/.test(text)) {
+    return isFootnoteHash;
+  }
+  if (isFootnoteHash && text.length <= 16) {
     return true;
   }
   return false;
@@ -728,17 +728,14 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           customFontEntry?.url
         );
         if (c.document) {
-          applyCustomCss(c.document, s.customCss || "", Boolean(s.customCssEnabled));
-          applyCodeSyntaxHighlight(
-            c.document,
-            s.codeHighlight !== false,
-            s.theme
-          );
-          applyTextFilters(c.document, s.textFilterRules);
-          void applyChineseConversion(
-            c.document,
-            s.chineseConversion || "none"
-          ).catch(() => {});
+          void applyReaderEnhancements(c.document, {
+            theme: s.theme,
+            codeHighlight: s.codeHighlight !== false,
+            customCssEnabled: Boolean(s.customCssEnabled),
+            customCss: s.customCss || "",
+            textFilterRules: s.textFilterRules,
+            chineseConversion: s.chineseConversion || "none",
+          });
         }
         if (useCustom || builtinUrls.length > 0) {
           scheduleFontReadyReflow(c.document, rendition);
@@ -828,7 +825,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         rules["main, article, section"] = {
           "max-width": "none !important",
         };
-        rules["p, div, span, li, blockquote"] = {
+        rules['p, div, span:not([class^="inkleaf-tok-"]), li, blockquote'] = {
           color: `${t.fg} !important`,
           "font-family": `${font} !important`,
           "font-weight": `${weight} !important`,
@@ -1386,17 +1383,14 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             useCustom ? curS.customFont : "",
             customFontEntry?.url
           );
-          applyCustomCss(doc, curS.customCss || "", Boolean(curS.customCssEnabled));
-          applyCodeSyntaxHighlight(
-            doc,
-            curS.codeHighlight !== false,
-            curS.theme
-          );
-          applyTextFilters(doc, curS.textFilterRules);
-          void applyChineseConversion(
-            doc,
-            curS.chineseConversion || "none"
-          ).catch(() => {});
+          void applyReaderEnhancements(doc, {
+            theme: curS.theme,
+            codeHighlight: curS.codeHighlight !== false,
+            customCssEnabled: Boolean(curS.customCssEnabled),
+            customCss: curS.customCss || "",
+            textFilterRules: curS.textFilterRules,
+            chineseConversion: curS.chineseConversion || "none",
+          });
           if (useCustom || builtinUrls.length > 0) {
             scheduleFontReadyReflow(doc, rendition);
           }
@@ -1588,7 +1582,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             }
             if (!targetId) return false;
 
-            const titleLabel = (anchor.textContent || "注释").trim();
+            const rawAnchorLabel = (anchor.textContent || "").trim();
+            const titleLabel = rawAnchorLabel || "注释";
             let foundText = "";
             const resolvedTargetHref = resolveSectionRelativeHref(rawHref);
 
@@ -2447,7 +2442,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       patch.textAlign !== undefined ||
       patch.overrideBookStyles !== undefined ||
       patch.marginHorizontal !== undefined ||
-      patch.marginVertical !== undefined;
+      patch.marginVertical !== undefined ||
+      patch.chineseConversion !== undefined ||
+      patch.codeHighlight !== undefined ||
+      patch.customCssEnabled !== undefined ||
+      patch.customCss !== undefined ||
+      patch.textFilterRules !== undefined;
 
     settingsRef.current = next;
     setSettings(next);
@@ -2908,6 +2908,14 @@ export function EpubReader({ bookId }: EpubReaderProps) {
               let collected = "";
               let node: Node | null;
               while ((node = walker.nextNode()) && collected.length < 300) {
+                const parentEl = node.parentElement;
+                if (
+                  parentEl?.closest(
+                    '[data-inkleaf-filter-hidden="1"], [data-inkleaf-filter-match="1"]'
+                  )
+                ) {
+                  continue;
+                }
                 if (node === startRange.startContainer) {
                   started = true;
                   collected += (node.textContent || "").slice(

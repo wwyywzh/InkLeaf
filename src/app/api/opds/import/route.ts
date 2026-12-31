@@ -30,13 +30,13 @@ function inferFilenameFromResponse(
   effectiveContentType: string
 ): string {
   const dispName = extractDispositionFilename(contentDisposition);
-  if (/\.(epub|pdf|mobi|azw3|azw|prc)$/i.test(dispName)) {
+  if (/\.(epub|pdf|mobi|azw3|azw|prc|txt|md|markdown)$/i.test(dispName)) {
     return dispName;
   }
   try {
     const pathname = new URL(url).pathname;
     const base = decodeURIComponent(pathname.split("/").pop() || "");
-    if (/\.(epub|pdf|mobi|azw3|azw|prc)$/i.test(base)) {
+    if (/\.(epub|pdf|mobi|azw3|azw|prc|txt|md|markdown)$/i.test(base)) {
       return base;
     }
   } catch {
@@ -47,6 +47,8 @@ function inferFilenameFromResponse(
   if (ct.includes("amazon.ebook")) return "opds-book.azw3";
   if (ct.includes("mobipocket") || ct.includes("mobi")) return "opds-book.mobi";
   if (ct.includes("epub")) return "opds-book.epub";
+  if (ct.includes("text/markdown")) return "opds-book.md";
+  if (ct.startsWith("text/plain")) return "opds-book.txt";
   // Return extensionless name so magic-byte sniffing decides accurately
   return "opds-book";
 }
