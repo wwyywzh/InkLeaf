@@ -311,7 +311,7 @@ async function run() {
         `Expected OMP_THREAD_LIMIT=1, got ${JSON.stringify(call)}`
       );
     }
-    console.log("PASS 1/4: Tesseract OCR enforces OMP_THREAD_LIMIT=1 for both PNG and PDF paths");
+    console.log("PASS 1/5: Tesseract OCR enforces OMP_THREAD_LIMIT=1 for both PNG and PDF paths");
 
     // ─── Test 2 (2535138): TTS detects actual audio MIME from response bytes ───
     const saveTtsRes = await fetch(`${baseUrl}/api/settings`, {
@@ -366,7 +366,7 @@ async function run() {
         `Unexpected HIT MIME for ${tc.text}`
       );
     }
-    console.log("PASS 2/4: TTS speak detects WAV/OGG/FLAC/MP3 MIME types on both cache MISS and HIT");
+    console.log("PASS 2/5: TTS speak detects WAV/OGG/FLAC/MP3 MIME types on both cache MISS and HIT");
 
     // ─── Test 3 (63f1626): OPDS supports URL-encoded searchTerms placeholders ───
     const browseRootRes = await fetch(`${baseUrl}/api/opds/browse`, {
@@ -410,7 +410,7 @@ async function run() {
     const searchPlainJson = await searchEncodedPlainRes.json();
     assert.equal(searchPlainJson.feed.entries[0].title, "Matched dune");
     assert.deepEqual(mockOpds.receivedQueries, ["三体", "dune"]);
-    console.log("PASS 3/4: OPDS search substitutes URL-encoded %7BsearchTerms%7D and %7BsearchTerms%3F%7D");
+    console.log("PASS 3/5: OPDS search substitutes URL-encoded %7BsearchTerms%7D and %7BsearchTerms%3F%7D");
 
     // ─── Test 4 (81dae3d): OPDS empty search 404 returns empty 200 feed ───
     const emptySearchRes = await fetch(`${baseUrl}/api/opds/browse`, {
@@ -444,9 +444,32 @@ async function run() {
       502,
       "Non-search OPDS 404 should still return 502"
     );
-    console.log("PASS 4/4: OPDS empty search 404 converts to empty 200 feed while non-search 404 returns 502");
+    console.log("PASS 4/5: OPDS empty search 404 converts to empty 200 feed while non-search 404 returns 502");
 
-    console.log("\nALL FIX REGRESSION VERIFICATION CHECKS PASSED (4/4)");
+    // ─── Test 5: OPDS acquisition links request download filename ───
+    const opdsFeedRes = await fetch(`${baseUrl}/api/opds?catalog=all`);
+    assert.equal(opdsFeedRes.status, 200);
+    const opdsFeedXml = await opdsFeedRes.text();
+    const acquisitionHrefMatch = opdsFeedXml.match(
+      /rel="http:\/\/opds-spec\.org\/acquisition" href="([^"]+)"/
+    );
+    assert.ok(acquisitionHrefMatch, "OPDS acquisition link should exist");
+    const acquisitionHref = acquisitionHrefMatch[1].replace(/&amp;/g, "&");
+    assert.ok(
+      acquisitionHref.includes("/file?download=1"),
+      `OPDS acquisition link must include ?download=1, got ${acquisitionHref}`
+    );
+    const acquisitionRes = await fetch(acquisitionHref);
+    assert.equal(acquisitionRes.status, 200);
+    const disposition = acquisitionRes.headers.get("content-disposition") || "";
+    assert.ok(
+      disposition.includes("attachment") && disposition.includes("filename*=UTF-8''"),
+      `OPDS download must return Content-Disposition filename, got ${disposition}`
+    );
+    await acquisitionRes.arrayBuffer();
+    console.log("PASS 5/5: OPDS acquisition link returns attachment filename via ?download=1");
+
+    console.log("\nALL FIX REGRESSION VERIFICATION CHECKS PASSED (5/5)");
   } finally {
     server.kill("SIGTERM");
     await new Promise((r) => setTimeout(r, 300));

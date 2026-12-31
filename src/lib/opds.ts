@@ -575,7 +575,7 @@ export function generateOpdsBooksFeed(params: {
     </author>
     <updated>${isoDate(book.progress_updated_at || book.created_at)}</updated>
     <summary type="text">${escapeXml(book.description || `${book.author} · 进度 ${Math.round(book.percentage || 0)}%`)}</summary>${coverLink}
-    <link rel="http://opds-spec.org/acquisition" href="${escapeXml(params.origin)}/api/books/${encodeURIComponent(book.id)}/file" type="${acqMime}"/>
+    <link rel="http://opds-spec.org/acquisition" href="${escapeXml(params.origin)}/api/books/${encodeURIComponent(book.id)}/file?download=1" type="${acqMime}"/>
   </entry>`;
     })
     .join("\n");
