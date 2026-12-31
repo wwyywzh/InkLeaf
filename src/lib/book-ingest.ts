@@ -14,6 +14,7 @@ import { parseEpubMetadata } from "./epub-parser";
 import { computeKoreaderPartialMd5FromBuffer } from "./koreader";
 import { convertMobiToEpub } from "./mobi-to-epub";
 import { parsePdfMetadata, PdfPasswordError } from "./pdf-parser";
+import { convertMarkdownToEpub, convertTxtToEpub } from "./text-to-epub";
 import { Book, BookFormat } from "./types";
 
 export const MAX_BOOK_BYTES = 200 * 1024 * 1024; // 200 MB
@@ -25,9 +26,12 @@ export const SUPPORTED_UPLOAD_EXTENSIONS = [
   ".azw3",
   ".azw",
   ".prc",
+  ".txt",
+  ".md",
+  ".markdown",
 ] as const;
 
-export type DetectedInputFormat = "epub" | "pdf" | "mobi";
+export type DetectedInputFormat = "epub" | "pdf" | "mobi" | "txt" | "md";
 
 export function detectBookInputFormat(params: {
   filename?: string;
@@ -60,6 +64,12 @@ export function detectBookInputFormat(params: {
     mime.includes("application/x-mobi")
   ) {
     return "mobi";
+  }
+  if (ext === ".md" || ext === ".markdown" || mime.includes("text/markdown")) {
+    return "md";
+  }
+  if (ext === ".txt" || mime.startsWith("text/plain")) {
+    return "txt";
   }
 
   if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b) {
@@ -139,7 +149,7 @@ export async function ingestBookBuffer(input: {
   const detected = detectBookInputFormat({ filename, contentType, buffer });
   if (!detected) {
     throw new BookIngestError(
-      "仅支持 .epub、.pdf、.mobi、.azw3 格式的电子书文件",
+      "仅支持 .epub、.pdf、.mobi、.azw3、.txt、.md 格式的电子书文件",
       400
     );
   }
@@ -156,7 +166,8 @@ export async function ingestBookBuffer(input: {
 
   const rawExt = path.extname(filename).toLowerCase();
   const strippedBase =
-    filename.replace(/\.(epub|pdf|mobi|azw3|azw|prc)$/i, "").trim() || "未命名书籍";
+    filename.replace(/\.(epub|pdf|mobi|azw3|azw|prc|txt|md|markdown)$/i, "").trim() ||
+    "未命名书籍";
   const fallbackTitle = (input.fallbackTitle || "").trim() || strippedBase;
   const fallbackAuthor = (input.fallbackAuthor || "").trim();
 
@@ -213,6 +224,29 @@ export async function ingestBookBuffer(input: {
           : fallbackAuthor || "未知作者";
       description = meta.description;
       language = meta.language;
+      series = meta.series;
+      seriesIndex = meta.seriesIndex;
+      tags = meta.tags;
+      coverBuffer = meta.coverBuffer;
+      coverExt = meta.coverExt;
+    } else if (detected === "txt" || detected === "md") {
+      const converted =
+        detected === "md"
+          ? await convertMarkdownToEpub(buffer, filename)
+          : await convertTxtToEpub(buffer, filename);
+      finalBuffer = converted.epubBuffer;
+      finalFormat = "epub";
+      finalExt = ".epub";
+      convertedFrom = detected === "md" ? "Markdown" : "TXT";
+
+      const meta = await parseEpubMetadata(finalBuffer, converted.title || fallbackTitle);
+      title = meta.title || converted.title || fallbackTitle;
+      author =
+        meta.author && meta.author !== "未知作者"
+          ? meta.author
+          : fallbackAuthor || converted.author || "未知作者";
+      description = meta.description;
+      language = meta.language || converted.language;
       series = meta.series;
       seriesIndex = meta.seriesIndex;
       tags = meta.tags;

@@ -111,10 +111,66 @@ const VALID_TAP_ZONES = new Set([
   "menu-only",
 ]);
 const VALID_SWIPE_SENSITIVITIES = new Set(["sensitive", "normal", "firm"]);
+const VALID_CHINESE_CONVERSIONS = new Set(["none", "t2s", "s2t"]);
+const VALID_TEXT_FILTER_MODES = new Set(["hide-match", "hide-paragraph"]);
 
 function clampNum(v: unknown, min: number, max: number): number | undefined {
   if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
   return Math.max(min, Math.min(max, v));
+}
+
+function sanitizeTextFilterRules(raw: unknown) {
+  if (!Array.isArray(raw)) return undefined;
+  const out: Array<{
+    id: string;
+    name: string;
+    pattern: string;
+    flags: string;
+    mode: "hide-match" | "hide-paragraph";
+    enabled: boolean;
+  }> = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, 30)) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const pattern =
+      typeof obj.pattern === "string" ? obj.pattern.trim().slice(0, 200) : "";
+    if (!pattern) continue;
+    const rawFlags = typeof obj.flags === "string" ? obj.flags : "g";
+    const allowedFlags = Array.from(
+      new Set(rawFlags.split("").filter((ch) => "gimsu".includes(ch)))
+    ).join("");
+    const flags = allowedFlags.includes("g") ? allowedFlags : `${allowedFlags}g`;
+    // Reject invalid regex syntax before persisting
+    try {
+      new RegExp(pattern, flags);
+    } catch {
+      continue;
+    }
+    const mode =
+      typeof obj.mode === "string" && VALID_TEXT_FILTER_MODES.has(obj.mode)
+        ? (obj.mode as "hide-match" | "hide-paragraph")
+        : "hide-match";
+    const rawId =
+      typeof obj.id === "string" && obj.id.trim()
+        ? obj.id.trim().slice(0, 64)
+        : `rule-${out.length + 1}`;
+    const id = seen.has(rawId) ? `${rawId}-${out.length + 1}` : rawId;
+    seen.add(id);
+    const name =
+      typeof obj.name === "string" && obj.name.trim()
+        ? obj.name.trim().slice(0, 60)
+        : pattern.slice(0, 24);
+    out.push({
+      id,
+      name,
+      pattern,
+      flags,
+      mode,
+      enabled: obj.enabled !== false,
+    });
+  }
+  return out;
 }
 
 function sanitizeMobileGesturesPatch(raw: unknown) {
@@ -217,6 +273,26 @@ function sanitizeReaderPatch(raw: Record<string, unknown>) {
   }
   const mobileGestures = sanitizeMobileGesturesPatch(raw.mobileGestures);
   if (mobileGestures) out.mobileGestures = mobileGestures;
+
+  if (
+    typeof raw.chineseConversion === "string" &&
+    VALID_CHINESE_CONVERSIONS.has(raw.chineseConversion)
+  ) {
+    out.chineseConversion = raw.chineseConversion;
+  }
+  if (typeof raw.codeHighlight === "boolean") {
+    out.codeHighlight = raw.codeHighlight;
+  }
+  if (typeof raw.customCssEnabled === "boolean") {
+    out.customCssEnabled = raw.customCssEnabled;
+  }
+  if (typeof raw.customCss === "string") {
+    out.customCss = raw.customCss.slice(0, 20000);
+  }
+  const textFilterRules = sanitizeTextFilterRules(raw.textFilterRules);
+  if (textFilterRules !== undefined) {
+    out.textFilterRules = textFilterRules;
+  }
 
   const topLayout = sanitizeLayoutPatch(raw);
   if (topLayout) Object.assign(out, topLayout);

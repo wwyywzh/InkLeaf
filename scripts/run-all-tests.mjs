@@ -9,6 +9,7 @@ const SUITES = [
   { name: "phase7", script: "scripts/verify-phase7.mjs" },
   { name: "phase8", script: "scripts/verify-phase8.mjs" },
   { name: "phase9", script: "scripts/verify-phase9.mjs" },
+  { name: "phase10", script: "scripts/verify-phase10.mjs" },
   { name: "fixes", script: "scripts/verify-fixes.mjs" },
 ];
 

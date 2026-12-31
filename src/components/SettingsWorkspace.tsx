@@ -33,6 +33,7 @@ import {
 import {
   AiSettingsPublic,
   AiUsageStats,
+  ChineseConversionMode,
   CustomFontInfo,
   DEEPGRAM_TTS_VOICES,
   DEFAULT_READER_SETTINGS,
@@ -45,6 +46,7 @@ import {
   ReaderFont,
   ReaderSettings,
   ReaderTheme,
+  TextFilterMode,
   TtsProvider,
   TtsSettingsPublic,
 } from "@/lib/types";
@@ -294,6 +296,10 @@ export function SettingsWorkspace({
   const [uploadingFont, setUploadingFont] = useState(false);
   const [fontError, setFontError] = useState("");
   const fontInputRef = useRef<HTMLInputElement>(null);
+  const [newFilterName, setNewFilterName] = useState("");
+  const [newFilterPattern, setNewFilterPattern] = useState("");
+  const [newFilterMode, setNewFilterMode] = useState<TextFilterMode>("hide-paragraph");
+  const [filterError, setFilterError] = useState("");
 
   // AI multi-model settings
   interface DraftAiProfile {
@@ -714,6 +720,11 @@ export function SettingsWorkspace({
           warmth: reader.warmth ?? 0,
           keepScreenAwake: reader.keepScreenAwake ?? false,
           mobileGestures: reader.mobileGestures,
+          chineseConversion: reader.chineseConversion || "none",
+          codeHighlight: reader.codeHighlight ?? true,
+          customCssEnabled: Boolean(reader.customCssEnabled),
+          customCss: reader.customCss || "",
+          textFilterRules: reader.textFilterRules || [],
           mobileLayout: reader.mobileLayout,
           desktopLayout: reader.desktopLayout,
         },
@@ -1526,6 +1537,316 @@ export function SettingsWorkspace({
                             ))}
                           </div>
                         </div>
+                      </div>
+                    </div>
+
+                    {/* Display conversion, Code Highlight, Custom CSS & Text Filters */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {/* Left card: S2T + Code Highlight + Custom CSS */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                        <div className="text-xs font-semibold">
+                          简繁转换、代码高亮与自定义 CSS
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-[var(--text-muted)]">
+                              简繁显示转换
+                            </span>
+                            <span className="text-[var(--text-muted)]">
+                              纯显示层转换，不改原书与划线位置
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(
+                              [
+                                { id: "none", label: "原文" },
+                                { id: "t2s", label: "转为简体" },
+                                { id: "s2t", label: "转为繁体" },
+                              ] as Array<{ id: ChineseConversionMode; label: string }>
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    chineseConversion: opt.id,
+                                  }))
+                                }
+                                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
+                                  (reader.chineseConversion || "none") === opt.id
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <label className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)] cursor-pointer select-none">
+                          <div>
+                            <div className="text-xs font-medium">代码块语法高亮</div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              自动为 EPUB / Markdown 代码块着色并适配当前主题
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={reader.codeHighlight ?? true}
+                            onChange={(e) =>
+                              setReader((prev) => ({
+                                ...prev,
+                                codeHighlight: e.target.checked,
+                              }))
+                            }
+                            className="w-4 h-4 accent-[var(--accent)] cursor-pointer shrink-0"
+                          />
+                        </label>
+
+                        <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-medium">自定义 CSS 注入</span>
+                            <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(reader.customCssEnabled)}
+                                onChange={(e) =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    customCssEnabled: e.target.checked,
+                                  }))
+                                }
+                                className="rounded accent-[var(--accent)]"
+                              />
+                              启用
+                            </label>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {[
+                              {
+                                label: "段首加粗",
+                                css: "p::first-line { font-weight: 500; }",
+                              },
+                              {
+                                label: "隐藏图注",
+                                css: "figcaption, .caption { display: none !important; }",
+                              },
+                              {
+                                label: "引用左框",
+                                css: "blockquote { border-left: 3px solid currentColor; padding-left: 0.9em; opacity: 0.88; }",
+                              },
+                            ].map((tpl) => (
+                              <button
+                                key={tpl.label}
+                                type="button"
+                                onClick={() =>
+                                  setReader((prev) => ({
+                                    ...prev,
+                                    customCssEnabled: true,
+                                    customCss: prev.customCss
+                                      ? `${prev.customCss.trim()}\n${tpl.css}`
+                                      : tpl.css,
+                                  }))
+                                }
+                                className="px-2 py-0.5 rounded-md text-[11px] border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-soft)] hover:border-[var(--border-strong)] hover:text-[var(--text-ink)] cursor-pointer"
+                              >
+                                + {tpl.label}
+                              </button>
+                            ))}
+                          </div>
+                          <textarea
+                            rows={4}
+                            value={reader.customCss || ""}
+                            onChange={(e) =>
+                              setReader((prev) => ({
+                                ...prev,
+                                customCss: e.target.value,
+                              }))
+                            }
+                            placeholder="/* 例如：blockquote { font-style: italic; } */"
+                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] font-mono text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)] resize-y"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Right card: Regex Text Filter Rules */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-semibold">
+                              正则文字过滤规则
+                            </div>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              纯显示隐藏网文水印或广告行，不改动原书与划线位置
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const preset = {
+                                id: `rule-${Date.now().toString(36)}`,
+                                name: "网文求票/水印行",
+                                pattern: "求月票|求推荐票|本章完|手机用户请浏览",
+                                flags: "g",
+                                mode: "hide-paragraph" as TextFilterMode,
+                                enabled: true,
+                              };
+                              setReader((prev) => ({
+                                ...prev,
+                                textFilterRules: [
+                                  ...(prev.textFilterRules || []).slice(0, 29),
+                                  preset,
+                                ],
+                              }));
+                            }}
+                            className="shrink-0 px-2 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:border-[var(--border-strong)] text-[11px] text-[var(--text-soft)] hover:text-[var(--text-ink)] cursor-pointer"
+                          >
+                            + 常用水印预设
+                          </button>
+                        </div>
+
+                        <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={newFilterName}
+                              onChange={(e) => setNewFilterName(e.target.value)}
+                              placeholder="规则名称（可选）"
+                              className="px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] bg-transparent text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                            <select
+                              value={newFilterMode}
+                              onChange={(e) =>
+                                setNewFilterMode(e.target.value as TextFilterMode)
+                              }
+                              className="px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            >
+                              <option value="hide-paragraph">隐藏匹配整段</option>
+                              <option value="hide-match">仅隐藏匹配文字</option>
+                            </select>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={newFilterPattern}
+                              onChange={(e) => {
+                                setNewFilterPattern(e.target.value);
+                                setFilterError("");
+                              }}
+                              placeholder="输入正则表达式，例如：本章未完|广告链接"
+                              className="flex-1 px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] bg-transparent font-mono text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const pattern = newFilterPattern.trim();
+                                if (!pattern) {
+                                  setFilterError("请输入正则表达式");
+                                  return;
+                                }
+                                try {
+                                  new RegExp(pattern, "g");
+                                } catch {
+                                  setFilterError("正则表达式语法无效");
+                                  return;
+                                }
+                                setFilterError("");
+                                const rule = {
+                                  id: `rule-${Date.now().toString(36)}`,
+                                  name: newFilterName.trim() || pattern.slice(0, 20),
+                                  pattern,
+                                  flags: "g",
+                                  mode: newFilterMode,
+                                  enabled: true,
+                                };
+                                setReader((prev) => ({
+                                  ...prev,
+                                  textFilterRules: [
+                                    ...(prev.textFilterRules || []).slice(0, 29),
+                                    rule,
+                                  ],
+                                }));
+                                setNewFilterName("");
+                                setNewFilterPattern("");
+                              }}
+                              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-xs font-medium cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              添加
+                            </button>
+                          </div>
+                          {filterError && (
+                            <p className="text-[11px] text-red-500">{filterError}</p>
+                          )}
+                        </div>
+
+                        {(reader.textFilterRules || []).length === 0 ? (
+                          <p className="text-xs text-[var(--text-muted)]">
+                            暂无过滤规则。添加并保存后将自动在 EPUB 阅读时生效。
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                            {(reader.textFilterRules || []).map((rule) => (
+                              <div
+                                key={rule.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-xs"
+                              >
+                                <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={rule.enabled}
+                                    onChange={(e) =>
+                                      setReader((prev) => ({
+                                        ...prev,
+                                        textFilterRules: (
+                                          prev.textFilterRules || []
+                                        ).map((r) =>
+                                          r.id === rule.id
+                                            ? { ...r, enabled: e.target.checked }
+                                            : r
+                                        ),
+                                      }))
+                                    }
+                                    className="rounded accent-[var(--accent)] shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-medium truncate">
+                                        {rule.name}
+                                      </span>
+                                      <span className="shrink-0 px-1.5 py-0.5 rounded bg-[var(--bg-muted)] text-[10px] text-[var(--text-muted)] leading-none">
+                                        {rule.mode === "hide-paragraph"
+                                          ? "隐藏整段"
+                                          : "隐藏文字"}
+                                      </span>
+                                    </div>
+                                    <div className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+                                      /{rule.pattern}/{rule.flags || "g"}
+                                    </div>
+                                  </div>
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReader((prev) => ({
+                                      ...prev,
+                                      textFilterRules: (
+                                        prev.textFilterRules || []
+                                      ).filter((r) => r.id !== rule.id),
+                                    }))
+                                  }
+                                  className="p-1 text-[var(--text-muted)] hover:text-red-500 cursor-pointer shrink-0"
+                                  title="删除规则"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>

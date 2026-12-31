@@ -194,6 +194,17 @@ export type FooterProgressMode =
   | "hidden";
 export type TapZonePreset = "standard" | "both-next" | "inverted" | "menu-only";
 export type SwipeSensitivity = "sensitive" | "normal" | "firm";
+export type ChineseConversionMode = "none" | "t2s" | "s2t";
+export type TextFilterMode = "hide-match" | "hide-paragraph";
+
+export interface TextFilterRule {
+  id: string;
+  name: string;
+  pattern: string;
+  flags?: string;
+  mode: TextFilterMode;
+  enabled: boolean;
+}
 
 export interface MobileGestureSettings {
   tapZones: TapZonePreset;
@@ -231,6 +242,12 @@ export interface ReaderSettings extends DeviceLayoutSettings {
   warmth: number; // 0 - 60 (%)
   keepScreenAwake: boolean;
   mobileGestures: MobileGestureSettings;
+  // Phase 10: S2T display conversion, code syntax highlight, custom CSS & text filters
+  chineseConversion: ChineseConversionMode;
+  codeHighlight: boolean;
+  customCssEnabled: boolean;
+  customCss: string;
+  textFilterRules: TextFilterRule[];
   // Separate layout memory for phone (<640px) vs desktop (>=640px)
   mobileLayout?: Partial<DeviceLayoutSettings>;
   desktopLayout?: Partial<DeviceLayoutSettings>;
@@ -512,6 +529,11 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
     swipeSensitivity: "normal",
     edgeBrightnessDrag: false,
   },
+  chineseConversion: "none",
+  codeHighlight: true,
+  customCssEnabled: false,
+  customCss: "",
+  textFilterRules: [],
   mobileLayout: {
     fontSize: 18,
     lineHeight: 1.75,

@@ -16,6 +16,7 @@
     "test:phase7": "node scripts/verify-phase7.mjs",
     "test:phase8": "node scripts/verify-phase8.mjs",
     "test:phase9": "node scripts/verify-phase9.mjs",
+    "test:phase10": "node scripts/verify-phase10.mjs",
     "test:fixes": "node scripts/verify-fixes.mjs"
   },
   "dependencies": {
@@ -44,6 +45,7 @@
     "misans-webfont": "^4.3.1",
     "msedge-tts": "^2.1.1",
     "next": "^15.2.4",
+    "opencc-js": "^1.4.2",
     "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

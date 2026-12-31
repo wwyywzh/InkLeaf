@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
     const file = formData.get("file");
     if (!file || !(file instanceof File)) {
       return NextResponse.json(
-        { error: "请选择电子书文件（支持 EPUB / PDF / MOBI / AZW3）" },
+        { error: "请选择电子书文件（支持 EPUB / PDF / MOBI / AZW3 / TXT / MD）" },
         { status: 400 }
       );
     }
@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
     );
     if (!hasSupportedExt) {
       return NextResponse.json(
-        { error: "仅支持 .epub、.pdf、.mobi、.azw3 格式文件" },
+        { error: "仅支持 .epub、.pdf、.mobi、.azw3、.txt、.md 格式文件" },
         { status: 400 }
       );
     }

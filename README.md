@@ -1,16 +1,17 @@
 # 墨笺 · InkLeaf 电子书阅读器
 
-一款面向**本地服务器部署、单用户自用**的多格式电子书 Web 阅读器，采用极简黑白纸墨风格，支持 **EPUB / PDF / MOBI / AZW3 / PRC** 阅读、手机与电脑跨设备进度同步、SQLite 单文件存储、OpenAI 兼容 AI 伴读、四引擎听书、OPDS 双向集成以及 KOReader `kosync` 进度互通。
+一款面向**本地服务器部署、单用户自用**的多格式电子书 Web 阅读器，采用极简黑白纸墨风格，支持 **EPUB / PDF / MOBI / AZW3 / PRC / TXT / Markdown** 阅读、手机与电脑跨设备进度同步、SQLite 单文件存储、OpenAI 兼容 AI 伴读、四引擎听书、OPDS 双向集成以及 KOReader `kosync` 进度互通。
 
 ## 核心特性
 
 ### 1. 多格式书库与书架管理
-- **多格式支持**：拖拽/批量上传 **EPUB**、**PDF**（含密码加密 PDF）、**MOBI / AZW3 / PRC**（服务端自动转码为 EPUB 阅读）；支持从网页直接下载原书文件。
+- **多格式支持**：拖拽/批量上传 **EPUB**、**PDF**（含密码加密 PDF）、**MOBI / AZW3 / PRC** 以及 **TXT**（UTF-8 / GB18030 自动解码与智能正则分章）与 **Markdown**（Frontmatter、表格、代码块与脚注保留），非 EPUB 文本格式由服务端自动转为标准 EPUB 3 阅读；支持从网页直接下载原书文件。
 - **精细化组织**：自定义**书架/合集**、**标签**、**系列与卷号**；支持按阅读状态（未读 / 在读 / 已读完）、格式、书架、标签筛选，按最近阅读、标题、作者、语言、进度、导入时间排序。
 - **批量管理**：支持多选批量删除、批量修改元数据（作者/语言/标签/系列）与批量移动书架；支持网格/列表视图切换与最近阅读快捷续读。
 
 ### 2. 双端阅读体验与排版细节
 - **排版与字体**：内置 **15 款离线打包字体**（中文：霞鹜文楷、思源宋体、思源黑体、MiSans；英文衬线：Bitter、Literata、Merriweather、Noto Serif；英文无衬线：Roboto、Inter、Open Sans、Noto Sans；等宽：Fira Code、IBM Plex Mono、Roboto Mono），并支持上传自定义 `.ttf`/`.otf`/`.woff2` 字体；按桌面/移动分别记忆字号、行距、宽幅页边距与单/双栏，支持自定义页眉页脚样式与宽度。
+- **中文与技术书增强**：支持**简繁显示即时切换**（原文 / 转为简体 / 转为繁体，基于 OpenCC 纯渲染层转换不改原书与划线位置）、**智能脚注浮层弹窗**（兼容 EPUB 3 / 多看 / Kindle / Markdown 脚注）、**代码块语法高亮**（随主题自动适配）、**自定义 CSS 注入**与**正则文字过滤隐藏规则**。
 - **护眼与沉浸阅读**：日间 / 护眼 / 夜间主题、**真正全屏**、**屏幕常亮（Wake Lock）**、**软件亮度调节**与**夜间暖色滤镜**；EPUB 复杂宽表格自动横向滚动、图片点击全屏灯箱缩放。
 - **桌面与移动交互**：
   - **电脑端**：左右分页 / 上下滚动、边缘点击翻页、键盘快捷键翻页与 `?` 快捷键帮助面板。
@@ -113,7 +114,7 @@ docker compose up -d --build
 npm run typecheck
 npm run build
 
-# 运行全部 8 组回归测试
+# 运行全部 9 组回归测试
 npm test
 ```
 
@@ -128,4 +129,5 @@ npm test
 | `npm run test:phase7` | 加密 PDF 导入、HTTP 206 Range 流式读取、OCR API、多端同步 |
 | `npm run test:phase8` | AI 出处跳转、防剧透全书检索、多模型切换、会话/导出/统计、学习模式 |
 | `npm run test:phase9` | KOReader `kosync` 协议、`partialMD5` 与文件名匹配、Web 双向同步 |
+| `npm run test:phase10` | TXT（UTF-8/GB18030）/ Markdown 转 EPUB 3、简繁转换、代码高亮、自定义 CSS 与正则过滤 |
 | `npm run test:fixes` | Tesseract `OMP_THREAD_LIMIT=1`、TTS 音频 MIME 嗅探、OPDS URL 编码搜索模板与 404 空结果处理 |

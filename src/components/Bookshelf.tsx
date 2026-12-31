@@ -86,7 +86,17 @@ function coverUrl(book: Book): string {
   return `/api/books/${book.id}/cover${v}`;
 }
 
-const ACCEPTED_EXTENSIONS = [".epub", ".pdf", ".mobi", ".azw3", ".azw", ".prc"];
+const ACCEPTED_EXTENSIONS = [
+  ".epub",
+  ".pdf",
+  ".mobi",
+  ".azw3",
+  ".azw",
+  ".prc",
+  ".txt",
+  ".md",
+  ".markdown",
+];
 
 function getBookFormatLabel(book: Book): "PDF" | "EPUB" {
   return book.format === "pdf" || book.file_path?.toLowerCase().endsWith(".pdf")
@@ -295,7 +305,7 @@ export function Bookshelf() {
       return ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
     });
     if (supported.length === 0) {
-      setUploadError("请选择 .epub、.pdf、.mobi 或 .azw3 格式的电子书文件");
+      setUploadError("请选择 .epub、.pdf、.mobi、.azw3、.txt 或 .md 格式的电子书文件");
       return;
     }
 
@@ -1285,7 +1295,7 @@ export function Bookshelf() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".epub,.pdf,.mobi,.azw3,.azw,.prc"
+              accept=".epub,.pdf,.mobi,.azw3,.azw,.prc,.txt,.md,.markdown"
               multiple
               className="hidden"
               onChange={(e) => {
@@ -1677,7 +1687,7 @@ export function Bookshelf() {
               </h2>
               <p className="text-sm text-[var(--text-muted)] mt-1 max-w-md mx-auto">
                 {books.length === 0
-                  ? "点击右上角「导入电子书」或直接拖拽 .epub / .pdf / .mobi / .azw3 文件到此页面（MOBI / AZW3 将自动转为 EPUB），即可在手机和电脑同步阅读。"
+                  ? "点击右上角「导入电子书」或直接拖拽 .epub / .pdf / .mobi / .azw3 / .txt / .md 文件到此页面（MOBI / TXT / MD 将自动转为 EPUB），即可在手机和电脑同步阅读。"
                   : "尝试更换搜索关键词或重置书架/标签/阅读状态筛选。"}
               </p>
               {books.length === 0 ? (

@@ -770,23 +770,72 @@ export function AppearancePanel({
           </div>
         </div>
 
-        {/* Override book styles toggle */}
-        <label className="flex items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)] cursor-pointer select-none">
-          <div>
-            <div className="text-xs font-medium">覆盖原书内置排版</div>
-            <div className="text-[11px] text-[var(--text-muted)]">
-              关闭后尽量保留出版社原始字体与缩进
-            </div>
+        {/* Chinese Simplified / Traditional display toggle */}
+        <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[var(--text-muted)]">简繁显示转换</span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              仅改显示，不改原书
+            </span>
           </div>
-          <input
-            type="checkbox"
-            checked={settings.overrideBookStyles ?? true}
-            onChange={(e) =>
-              onChange({ overrideBookStyles: e.target.checked })
-            }
-            className="w-4 h-4 accent-[var(--accent)] cursor-pointer"
-          />
-        </label>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: "none", label: "原文" },
+                { id: "t2s", label: "转为简体" },
+                { id: "s2t", label: "转为繁体" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onChange({ chineseConversion: opt.id })}
+                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
+                  (settings.chineseConversion || "none") === opt.id
+                    ? segActive
+                    : segIdle
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Code syntax highlight & override book styles toggles */}
+        <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+          <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+            <div>
+              <div className="text-xs font-medium">代码块语法高亮</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                为技术书代码块着色并随主题自动适配
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.codeHighlight ?? true}
+              onChange={(e) => onChange({ codeHighlight: e.target.checked })}
+              className="w-4 h-4 accent-[var(--accent)] cursor-pointer shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+            <div>
+              <div className="text-xs font-medium">覆盖原书内置排版</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                关闭后尽量保留出版社原始字体与缩进
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.overrideBookStyles ?? true}
+              onChange={(e) =>
+                onChange({ overrideBookStyles: e.target.checked })
+              }
+              className="w-4 h-4 accent-[var(--accent)] cursor-pointer shrink-0"
+            />
+          </label>
+        </div>
           </div>
         )}
       </div>

@@ -54,6 +54,12 @@ import {
   getCompositeReaderFontStack,
 } from "@/lib/reader-fonts";
 import {
+  applyChineseConversion,
+  applyCodeSyntaxHighlight,
+  applyCustomCss,
+  applyTextFilters,
+} from "@/lib/reader-enhancements";
+import {
   cacheEpub,
   getCachedEpub,
   getLocalProgress,
@@ -289,21 +295,46 @@ function isFootnoteAnchor(anchor: HTMLAnchorElement): boolean {
   const epubType =
     anchor.getAttribute("epub:type") || anchor.getAttribute("type") || "";
   const role = anchor.getAttribute("role") || "";
-  if (/\bnoteref\b/i.test(epubType) || /doc-noteref/i.test(role)) return true;
+  const className = (anchor.getAttribute("class") || "").toLowerCase();
+  if (
+    /\bnoteref\b/i.test(epubType) ||
+    /doc-noteref/i.test(role) ||
+    /(duokan-footnote|footnote-ref|noteref|footnoteref|zhushi)/.test(className)
+  ) {
+    return true;
+  }
 
   const hashIdx = href.indexOf("#");
   if (hashIdx < 0) return false;
   const hash = href.slice(hashIdx + 1).toLowerCase();
   const text = (anchor.textContent || "").trim();
 
-  if (anchor.closest("sup") || anchor.querySelector("sup")) {
-    return text.length > 0 && text.length <= 12;
+  // Icon-only footnote buttons (common in Duokan / Kindle Chinese EPUBs)
+  if (!text) {
+    const img = anchor.querySelector("img");
+    if (img) {
+      const imgCls = `${img.getAttribute("class") || ""} ${img.getAttribute("alt") || ""}`.toLowerCase();
+      if (/(note|zhu|fn|duokan|注释|注)/.test(imgCls) || /(fn|ftn|note|zhu|footnote|endnote|ref)/.test(hash)) {
+        return true;
+      }
+    }
+    return false;
   }
-  if (/^(\[\d+\]|\(\d+\)|[①-⑳]|注\s*\d+|\*+|†+|‡+|\d{1,3})$/.test(text)) {
+
+  if (anchor.closest("sup") || anchor.querySelector("sup")) {
+    return text.length > 0 && text.length <= 14;
+  }
+  if (
+    /^(\[\s*注?\s*\d+\s*\]|\(\s*注?\s*\d+\s*\)|（\s*注?\s*\d+\s*）|〔\s*注?\s*\d+\s*〕|【\s*注?\s*\d+\s*】|[①-⑳]|[⑴-⒇]|注\s*\d+|\*+|†+|‡+|\d{1,3})$/.test(
+      text
+    )
+  ) {
     return true;
   }
   if (
-    /(^|[-_])(fn|ftn|note|footnote|endnote|ref)\d*/i.test(hash) &&
+    /(^|[-_])(fn|ftn|note|footnote|endnote|ref|zhu|zhushi|comment|ch_?fn)\d*/i.test(
+      hash
+    ) &&
     text.length <= 16
   ) {
     return true;
@@ -313,10 +344,10 @@ function isFootnoteAnchor(anchor: HTMLAnchorElement): boolean {
 
 function extractFootnoteText(el: Element): string {
   const clone = el.cloneNode(true) as Element;
-  // Remove back-links like "↩" or "[返回]"
+  // Remove back-links like "↩", "[返回]", "回到正文"
   clone.querySelectorAll("a").forEach((a) => {
     const t = (a.textContent || "").trim();
-    if (/^[↩↵↑←]/.test(t) || /返回|back/i.test(t)) a.remove();
+    if (/^[↩↵↑←]/.test(t) || /返回|回到正文|back/i.test(t)) a.remove();
   });
   return (clone.textContent || "").replace(/\s+/g, " ").trim();
 }
@@ -696,6 +727,19 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           useCustom ? s.customFont : "",
           customFontEntry?.url
         );
+        if (c.document) {
+          applyCustomCss(c.document, s.customCss || "", Boolean(s.customCssEnabled));
+          applyCodeSyntaxHighlight(
+            c.document,
+            s.codeHighlight !== false,
+            s.theme
+          );
+          applyTextFilters(c.document, s.textFilterRules);
+          void applyChineseConversion(
+            c.document,
+            s.chineseConversion || "none"
+          ).catch(() => {});
+        }
         if (useCustom || builtinUrls.length > 0) {
           scheduleFontReadyReflow(c.document, rendition);
         }
@@ -1342,6 +1386,17 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             useCustom ? curS.customFont : "",
             customFontEntry?.url
           );
+          applyCustomCss(doc, curS.customCss || "", Boolean(curS.customCssEnabled));
+          applyCodeSyntaxHighlight(
+            doc,
+            curS.codeHighlight !== false,
+            curS.theme
+          );
+          applyTextFilters(doc, curS.textFilterRules);
+          void applyChineseConversion(
+            doc,
+            curS.chineseConversion || "none"
+          ).catch(() => {});
           if (useCustom || builtinUrls.length > 0) {
             scheduleFontReadyReflow(doc, rendition);
           }
@@ -2436,6 +2491,16 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       serverPatch.keepScreenAwake = patch.keepScreenAwake;
     if (patch.mobileGestures !== undefined)
       serverPatch.mobileGestures = nextMobileGestures;
+    if (patch.chineseConversion !== undefined)
+      serverPatch.chineseConversion = patch.chineseConversion;
+    if (patch.codeHighlight !== undefined)
+      serverPatch.codeHighlight = patch.codeHighlight;
+    if (patch.customCssEnabled !== undefined)
+      serverPatch.customCssEnabled = patch.customCssEnabled;
+    if (patch.customCss !== undefined)
+      serverPatch.customCss = patch.customCss;
+    if (patch.textFilterRules !== undefined)
+      serverPatch.textFilterRules = patch.textFilterRules;
 
     if (Object.keys(layoutPatch).length > 0) {
       if (profile === "mobile") {
