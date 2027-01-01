@@ -360,6 +360,7 @@ function sanitizeAndNormalizeHtmlBody(rawHtml: string): string {
       const lowerTag = tagName.toLowerCase();
       if (!attrs.trim()) return `<${lowerTag}${close}`;
       const seen = new Set<string>();
+      let aidSafeVal = "";
       const out: string[] = [];
       const attrRe =
         /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
@@ -384,9 +385,14 @@ function sanitizeAndNormalizeHtmlBody(rawHtml: string): string {
           }
           const safeVal = rawVal.replace(/</g, "&lt;").replace(/"/g, "&quot;");
           out.push(`${lowerName}="${safeVal}"`);
+          if (lowerName === "aid") aidSafeVal = safeVal;
         } else {
           out.push(`${lowerName}="${lowerName}"`);
         }
+      }
+      // KF8 uses aid="..." for fragment anchors; mirror to id="..." so browsers/epub.js resolve #frag
+      if (aidSafeVal && !seen.has("id")) {
+        out.push(`id="${aidSafeVal}"`);
       }
       return out.length > 0
         ? `<${lowerTag} ${out.join(" ")}${close}`
@@ -398,27 +404,108 @@ function sanitizeAndNormalizeHtmlBody(rawHtml: string): string {
   return html.trim() || "<p></p>";
 }
 
+const HTML_VOID_TAGS = new Set([
+  "br", "hr", "img", "wbr", "col", "area", "input", "param", "source", "track", "meta", "link",
+]);
+
 function isLikelyWellFormedXmlFragment(fragment: string): boolean {
-  // Exact tag name balance check (all tags are already lowercased by sanitizeAndNormalizeHtmlBody)
+  // Lazy [^>]*? ensures trailing "/" of `<img .../>` is captured by group 2, not swallowed by attrs
   const stack: string[] = [];
-  const tagRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?(\/?)>/g;
+  const tagRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*?)?(\/?)>/g;
   let m: RegExpExecArray | null;
   while ((m = tagRe.exec(fragment)) !== null) {
     if (m[0].startsWith("<!--")) continue;
     const isClosing = m[0].startsWith("</");
-    const isSelfClosing = m[2] === "/";
     const tag = m[1];
-    if (isSelfClosing) continue;
     if (isClosing) {
+      if (HTML_VOID_TAGS.has(tag)) continue;
       if (stack.length === 0 || stack[stack.length - 1] !== tag) {
         return false;
       }
       stack.pop();
     } else {
-      stack.push(tag);
+      const isSelfClosing = m[2] === "/" || HTML_VOID_TAGS.has(tag);
+      if (!isSelfClosing) stack.push(tag);
     }
   }
   return stack.length === 0;
+}
+
+/**
+ * Forgiving tag balancer for malformed legacy MOBI HTML: preserves inline formatting
+ * (<b>, <strong>, <i>, <em>), headings, links and tables while auto-closing optional
+ * tags (<p>, <li>, <td>) and ignoring stray closing tags so output is well-formed XHTML.
+ */
+function repairHtmlTagBalance(html: string): string {
+  const pBlockClosers = new Set([
+    "address", "article", "aside", "blockquote", "div", "dl", "fieldset", "figcaption",
+    "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr",
+    "main", "nav", "ol", "p", "pre", "section", "table", "ul",
+  ]);
+  const stack: string[] = [];
+  const out: string[] = [];
+  const closeDownTo = (idx: number) => {
+    while (stack.length > idx) {
+      const t = stack.pop()!;
+      out.push(`</${t}>`);
+    }
+  };
+  const findInStack = (tags: string[]) => {
+    for (let i = stack.length - 1; i >= 0; i--) {
+      if (tags.includes(stack[i])) return i;
+    }
+    return -1;
+  };
+
+  const tokenRe = /<!--[\s\S]*?-->|<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>]*?)?\/?>|[^<]+/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(html)) !== null) {
+    const tok = m[0];
+    if (!tok.startsWith("<") || tok.startsWith("<!--")) {
+      out.push(tok);
+      continue;
+    }
+    const tm = tok.match(/^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*?)(\/?)>$/);
+    if (!tm) continue;
+    const isClosing = tm[1] === "/";
+    const tag = tm[2];
+    const isSelfClosing = tm[4] === "/" || HTML_VOID_TAGS.has(tag);
+
+    if (HTML_VOID_TAGS.has(tag)) {
+      out.push(`<${tag}${tm[3].trim() ? " " + tm[3].trim() : ""}/>`);
+      continue;
+    }
+    if (isClosing) {
+      const idx = findInStack([tag]);
+      if (idx !== -1) closeDownTo(idx);
+      continue;
+    }
+    // Auto-close HTML optional-close tags before opening the new block/list/table item
+    if (tag === "p" || pBlockClosers.has(tag)) {
+      const pIdx = findInStack(["p"]);
+      if (pIdx !== -1) closeDownTo(pIdx);
+    }
+    if (tag === "li") {
+      const liIdx = findInStack(["li", "ul", "ol"]);
+      if (liIdx !== -1 && stack[liIdx] === "li") closeDownTo(liIdx);
+    }
+    if (tag === "td" || tag === "th") {
+      const cellIdx = findInStack(["td", "th", "tr"]);
+      if (cellIdx !== -1 && (stack[cellIdx] === "td" || stack[cellIdx] === "th")) closeDownTo(cellIdx);
+    } else if (tag === "tr") {
+      const prevTr = stack.lastIndexOf("tr");
+      if (prevTr !== -1) closeDownTo(prevTr);
+    }
+
+    if (isSelfClosing) {
+      out.push(`<${tag}${tm[3].trim() ? " " + tm[3].trim() : ""}/>`);
+    } else {
+      out.push(`<${tag}${tm[3].trim() ? " " + tm[3].trim() : ""}>`);
+      stack.push(tag);
+    }
+  }
+  while (stack.length > 0) out.push(`</${stack.pop()!}>`);
+  return out.join("");
 }
 
 /**
@@ -820,9 +907,9 @@ export async function convertMobiToEpub(
         resourceAbsToSafeName,
         "../resources/"
       );
-      // Rewrite internal filepos: links to valid chapter hrefs
+      // Rewrite internal MOBI (filepos:) and KF8 (kindle:) links to valid EPUB chapter hrefs
       bodyHtml = bodyHtml.replace(
-        /\bhref\s*=\s*(?:"(filepos:[^"]+)"|'(filepos:[^']+)')/gi,
+        /\bhref\s*=\s*(?:"((?:filepos:|kindle:)[^"]*)"|'((?:filepos:|kindle:)[^']*)')/gi,
         (full, dq: string | undefined, sq: string | undefined) => {
           const rawLink = dq || sq || "";
           const target = resolveInternalHref(rawLink, false);
@@ -830,6 +917,9 @@ export async function convertMobiToEpub(
         }
       );
       bodyHtml = sanitizeAndNormalizeHtmlBody(bodyHtml);
+      if (!isLikelyWellFormedXmlFragment(bodyHtml)) {
+        bodyHtml = repairHtmlTagBalance(bodyHtml);
+      }
       if (!isLikelyWellFormedXmlFragment(bodyHtml)) {
         bodyHtml = fallbackHtmlToSafeXhtml(bodyHtml);
       }
@@ -941,6 +1031,12 @@ ${buildNcxNavPoints(tocNodes, ncxCounter)}
     const coverMetaTag = coverSafeName
       ? `\n    <meta name="cover" content="cover-image"/>`
       : "";
+    const subjectTags = Array.isArray(meta.subject)
+      ? meta.subject.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 40)
+      : [];
+    const subjectXml = subjectTags.length
+      ? `\n    ${subjectTags.map((t) => `<dc:subject>${escapeXml(t)}</dc:subject>`).join("\n    ")}`
+      : "";
     const opfXml = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -948,7 +1044,7 @@ ${buildNcxNavPoints(tocNodes, ncxCounter)}
     <dc:title>${escapeXml(title)}</dc:title>
     <dc:creator>${escapeXml(author)}</dc:creator>
     <dc:language>${escapeXml(language)}</dc:language>
-    <dc:description>${escapeXml(description)}</dc:description>
+    <dc:description>${escapeXml(description)}</dc:description>${subjectXml}
     <meta property="dcterms:modified">${modifiedIso}</meta>${coverMetaTag}
   </metadata>
   <manifest>
@@ -971,6 +1067,15 @@ ${spineItemRefs.join("\n")}
       sourceVariant,
       chapterCount: rawChapters.length,
     };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      err instanceof RangeError ||
+      /offset is outside|bounds of the dataview|out of range/i.test(msg)
+    ) {
+      throw new Error("MOBI/AZW3 文件数据已损坏或记录不完整，无法导入");
+    }
+    throw err;
   } finally {
     try {
       parser?.destroy();

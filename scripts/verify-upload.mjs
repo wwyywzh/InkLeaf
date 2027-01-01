@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
+import { gunzipSync } from "node:zlib";
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -157,7 +158,7 @@ async function main() {
     assert.equal(searchRes.status, 200);
     const searchJson = await searchRes.json();
     assert.ok(searchJson.matches?.length >= 1, "PDF search should find uploaded text");
-    console.log("PASS [1/5]: Web PDF upload preserved full bytes & readability:", pdfBytes.length, "bytes");
+    console.log("PASS [1/6]: Web PDF upload preserved full bytes & readability:", pdfBytes.length, "bytes");
 
     // 2. OPDS PDF import -> verify non-zero file_size and exact downloaded bytes
     const opdsRes = await fetch(`${baseUrl}/api/opds/import`, {
@@ -175,7 +176,7 @@ async function main() {
     const opdsFileRes = await fetch(`${baseUrl}/api/books/${opdsJson.book.id}/file`);
     const opdsDownloaded = Buffer.from(await opdsFileRes.arrayBuffer());
     assert.equal(Buffer.compare(opdsDownloaded, opdsPdfBytes), 0, "OPDS PDF bytes corrupted");
-    console.log("PASS [2/5]: OPDS PDF import preserved full bytes:", opdsPdfBytes.length, "bytes");
+    console.log("PASS [2/6]: OPDS PDF import preserved full bytes:", opdsPdfBytes.length, "bytes");
 
     // 3. Corrupted / fake EPUB -> must return 400 with clean Chinese error, never 500 or raw JSZip error
     const fakeEpubForm = new FormData();
@@ -214,7 +215,7 @@ async function main() {
     const badZipJson = await badZipRes.json();
     assert.equal(badZipRes.status, 400, `Expected 400 for EPUB without container.xml, got ${badZipRes.status}`);
     assert.match(badZipJson.error || "", /无效或损坏的 EPUB/);
-    console.log("PASS [3/5]: Corrupted EPUB files cleanly returned 400:", fakeEpubJson.error);
+    console.log("PASS [3/6]: Corrupted EPUB files cleanly returned 400:", fakeEpubJson.error);
 
     // 4. Corrupted PDF (has %PDF- header but broken body) -> must return 400 with clean Chinese error
     const brokenPdfForm = new FormData();
@@ -232,9 +233,88 @@ async function main() {
     const brokenPdfJson = await brokenPdfRes.json();
     assert.equal(brokenPdfRes.status, 400, `Expected 400 for broken PDF, got ${brokenPdfRes.status}: ${JSON.stringify(brokenPdfJson)}`);
     assert.match(brokenPdfJson.error || "", /无效或损坏的 PDF/);
-    console.log("PASS [4/5]: Corrupted PDF cleanly returned 400:", brokenPdfJson.error);
+    console.log("PASS [4/6]: Corrupted PDF cleanly returned 400:", brokenPdfJson.error);
 
-    // 5. /favicon.ico returns 200 valid ICO & root HTML declares icon links
+    // 5. MOBI / AZW3 Kindle conversion (formatting, images, links, tags, DRM & corruption guards)
+    const kf8Buf = gunzipSync(
+      fs.readFileSync(path.resolve(process.cwd(), "scripts", "fixtures", "test-kf8.azw3.gz"))
+    );
+    const mobi6Buf = gunzipSync(
+      fs.readFileSync(path.resolve(process.cwd(), "scripts", "fixtures", "test-mobi6.mobi.gz"))
+    );
+    const uploadKindle = async (buf, filename) => {
+      const fd = new FormData();
+      fd.append("file", new Blob([buf], { type: "application/octet-stream" }), filename);
+      const res = await fetch(`${baseUrl}/api/books`, { method: "POST", body: fd });
+      return { status: res.status, data: await res.json() };
+    };
+    const inspectKindleEpubZip = async (bookId) => {
+      const fileRes = await fetch(`${baseUrl}/api/books/${bookId}/file`);
+      assert.equal(fileRes.status, 200);
+      const zip = await JSZip.loadAsync(Buffer.from(await fileRes.arrayBuffer()));
+      const ch1 = await zip.file("OEBPS/text/ch_0001.xhtml").async("string");
+      const chFiles = Object.keys(zip.files).filter((n) => /^OEBPS\/text\/ch_.*\.xhtml$/.test(n));
+      const idSet = new Set();
+      for (const t of chFiles) {
+        const h = await zip.file(t).async("string");
+        for (const m of h.matchAll(/\bid="([^"]+)"/g)) idSet.add(`${path.basename(t)}|${m[1]}`);
+      }
+      const imgs = [...ch1.matchAll(/<img[^>]*\bsrc="([^"]+)"/g)].map((m) => m[1]);
+      const imgMissing = imgs.filter(
+        (src) => !zip.file(path.posix.normalize(path.posix.join("OEBPS/text", src)))
+      );
+      const hrefs = [...ch1.matchAll(/<a[^>]*\bhref="([^"]+)"/g)].map((m) => m[1]);
+      const badLinks = hrefs.filter((href) => {
+        if (href.includes("kindle:") || href.includes("filepos:")) return true;
+        const [p, frag] = href.split("#");
+        const targetFile = path.basename(p);
+        if (!zip.file(`OEBPS/text/${targetFile}`)) return true;
+        if (frag && !idSet.has(`${targetFile}|${frag}`)) return true;
+        return false;
+      });
+      return { ch1, imgs, imgMissing, badLinks };
+    };
+
+    const kf8Up = await uploadKindle(kf8Buf, "kindle-test-kf8.azw3");
+    assert.equal(kf8Up.status, 201, `KF8 upload failed: ${JSON.stringify(kf8Up.data)}`);
+    assert.equal(kf8Up.data.convertedFrom, "AZW3/KF8");
+    assert.equal(kf8Up.data.book.format, "epub");
+    assert.ok(kf8Up.data.book.tags.includes("Kindle转换"), "EXTH subject tags preserved");
+    const kf8Zip = await inspectKindleEpubZip(kf8Up.data.book.id);
+    assert.ok(kf8Zip.ch1.includes("<h1"), "KF8 h1 preserved (img self-close did not trigger fallback)");
+    assert.ok(kf8Zip.ch1.includes("<strong") && kf8Zip.ch1.includes("<b"), "KF8 bold preserved");
+    assert.ok(kf8Zip.ch1.includes("<em"), "KF8 italic preserved");
+    assert.ok(kf8Zip.imgs.length > 0 && kf8Zip.imgMissing.length === 0, "KF8 embedded image preserved in EPUB");
+    assert.equal(kf8Zip.badLinks.length, 0, "KF8 internal kindle: links rewritten to valid chapter/anchor");
+    const kf8Cover = await fetch(`${baseUrl}/api/books/${kf8Up.data.book.id}/cover`);
+    assert.equal(kf8Cover.status, 200, "KF8 cover served");
+
+    const mobi6Up = await uploadKindle(mobi6Buf, "kindle-test-mobi6.mobi");
+    assert.equal(mobi6Up.status, 201, `MOBI6 upload failed: ${JSON.stringify(mobi6Up.data)}`);
+    assert.equal(mobi6Up.data.convertedFrom, "MOBI");
+    const mobi6Zip = await inspectKindleEpubZip(mobi6Up.data.book.id);
+    assert.ok(mobi6Zip.ch1.includes("<b>") || mobi6Zip.ch1.includes("<b "), "MOBI6 <b> bold preserved");
+    assert.ok(mobi6Zip.ch1.includes("<img"), "MOBI6 <img> tag preserved");
+
+    // DRM-encrypted flag -> 400 with DRM message
+    const drmBuf = Buffer.from(mobi6Buf);
+    const rec0Offset = drmBuf.readUInt32BE(78);
+    drmBuf.writeUInt16BE(1, rec0Offset + 12);
+    const drmUp = await uploadKindle(drmBuf, "kindle-drm.mobi");
+    assert.equal(drmUp.status, 400, `DRM MOBI expected 400, got ${drmUp.status}`);
+    assert.match(drmUp.data.error || "", /DRM/);
+
+    // Truncated MOBI header -> 400 (not 500)
+    const truncUp = await uploadKindle(mobi6Buf.subarray(0, 600), "kindle-trunc.mobi");
+    assert.equal(truncUp.status, 400, `Truncated MOBI expected 400, got ${truncUp.status}: ${JSON.stringify(truncUp.data)}`);
+    assert.match(truncUp.data.error || "", /损坏/);
+
+    // Fake tiny garbage .mobi -> 400
+    const fakeMobiUp = await uploadKindle(Buffer.from("not a mobi file at all"), "fake.mobi");
+    assert.equal(fakeMobiUp.status, 400);
+    console.log("PASS [5/6]: MOBI6 & KF8/AZW3 conversion (bold/heading/img/links/tags/cover preserved, no kindle: leftovers) & DRM/truncated/fake guards verified");
+
+    // 6. /favicon.ico returns 200 valid ICO & root HTML declares icon links
     const favRes = await fetch(`${baseUrl}/favicon.ico`);
     assert.equal(favRes.status, 200, `Expected 200 for /favicon.ico, got ${favRes.status}`);
     const favBuf = Buffer.from(await favRes.arrayBuffer());
@@ -245,7 +325,7 @@ async function main() {
     const homeHtml = await (await fetch(`${baseUrl}/`)).text();
     assert.ok(homeHtml.includes("/favicon.ico"), "Home HTML missing /favicon.ico link");
     assert.ok(homeHtml.includes("/icon.svg"), "Home HTML missing /icon.svg link");
-    console.log("PASS [5/5]: /favicon.ico returned 200 valid ICO (", favBuf.length, "bytes) & HTML icon links present");
+    console.log("PASS [6/6]: /favicon.ico returned 200 valid ICO (", favBuf.length, "bytes) & HTML icon links present");
 
     console.log("\nALL UPLOAD & FAVICON REGRESSION TESTS PASSED");
   } finally {
