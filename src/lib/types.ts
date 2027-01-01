@@ -485,6 +485,22 @@ export interface OpdsFeed {
 
 export type TtsProvider = "edge" | "openai" | "deepgram" | "browser";
 
+export type TtsCodeBlockMode = "skip" | "announce" | "read";
+
+export type TtsChunkKind = "heading" | "narration" | "dialogue";
+
+export interface TtsChunkMeta {
+  text: string;
+  kind: TtsChunkKind;
+  isParagraphEnd: boolean;
+}
+
+export interface TtsWordBoundary {
+  offsetMs: number;
+  durationMs: number;
+  text: string;
+}
+
 export interface TtsPronunciationRule {
   id: string;
   pattern: string;
@@ -492,6 +508,24 @@ export interface TtsPronunciationRule {
   isRegex?: boolean;
   enabled: boolean;
 }
+
+export interface BookTtsPreferences {
+  voice: string | null;
+  rate: number | null;
+  pitch: number | null;
+  autoLanguageVoice: boolean | null;
+  dialogueVoiceEnabled: boolean | null;
+  dialogueVoice: string | null;
+}
+
+export const DEFAULT_BOOK_TTS_PREFERENCES: BookTtsPreferences = {
+  voice: null,
+  rate: null,
+  pitch: null,
+  autoLanguageVoice: null,
+  dialogueVoiceEnabled: null,
+  dialogueVoice: null,
+};
 
 export interface TtsSettings {
   provider: TtsProvider;
@@ -514,6 +548,24 @@ export interface TtsSettings {
   fallbackToBrowser: boolean;
   /** Clean URLs, footnote brackets, dividers, and filter-hidden lines before speaking */
   cleanTextForSpeech: boolean;
+  /** How to handle <pre><code> blocks in technical books during TTS */
+  codeBlockMode: TtsCodeBlockMode;
+  /** Step back 1 sentence when resuming after a pause >= 8s */
+  resumeBacktrack: boolean;
+  /** Smoothly fade out audio volume over last N seconds of minute-based sleep timer (0..60) */
+  sleepFadeOutSec: number;
+  /** Use longer natural pauses after headings and paragraph endings */
+  semanticPauses: boolean;
+  /** Automatically switch Edge voice for English/Japanese sentences */
+  autoLanguageVoice: boolean;
+  /** Edge voice used for English sentences when autoLanguageVoice is enabled */
+  autoEnglishVoice: string;
+  /** Edge voice used for Japanese sentences when autoLanguageVoice is enabled */
+  autoJapaneseVoice: string;
+  /** Use a distinct voice for quoted dialogue segments */
+  dialogueVoiceEnabled: boolean;
+  /** Secondary Edge voice used for dialogue segments */
+  dialogueVoice: string;
   /** Custom pronunciation substitution lexicon (applied to spoken text only) */
   pronunciationRules: TtsPronunciationRule[];
 }
@@ -536,6 +588,15 @@ export interface TtsSettingsPublic {
   sentencePauseMs: number;
   fallbackToBrowser: boolean;
   cleanTextForSpeech: boolean;
+  codeBlockMode: TtsCodeBlockMode;
+  resumeBacktrack: boolean;
+  sleepFadeOutSec: number;
+  semanticPauses: boolean;
+  autoLanguageVoice: boolean;
+  autoEnglishVoice: string;
+  autoJapaneseVoice: string;
+  dialogueVoiceEnabled: boolean;
+  dialogueVoice: string;
   pronunciationRules: TtsPronunciationRule[];
 }
 
@@ -594,6 +655,15 @@ export const DEFAULT_TTS_SETTINGS: TtsSettings = {
   sentencePauseMs: 200,
   fallbackToBrowser: true,
   cleanTextForSpeech: true,
+  codeBlockMode: "skip",
+  resumeBacktrack: true,
+  sleepFadeOutSec: 15,
+  semanticPauses: true,
+  autoLanguageVoice: true,
+  autoEnglishVoice: "en-US-AriaNeural",
+  autoJapaneseVoice: "ja-JP-NanamiNeural",
+  dialogueVoiceEnabled: false,
+  dialogueVoice: "zh-CN-XiaoyiNeural",
   pronunciationRules: [],
 };
 

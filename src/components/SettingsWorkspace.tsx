@@ -51,6 +51,7 @@ import {
   ReaderSettings,
   ReaderTheme,
   TextFilterMode,
+  TtsCodeBlockMode,
   TtsPronunciationRule,
   TtsProvider,
   TtsSettingsPublic,
@@ -89,50 +90,64 @@ interface SettingsWorkspaceProps {
   onSaved?: () => void;
 }
 
+const SECTION_GROUPS = [
+  { id: "reading", label: "阅读体验" },
+  { id: "extensions", label: "智能扩展" },
+  { id: "system", label: "数据与系统" },
+] as const;
+
 const SECTIONS: Array<{
   id: SettingsSectionId;
+  group: (typeof SECTION_GROUPS)[number]["id"];
   label: string;
   desc: string;
   icon: typeof SlidersHorizontal;
 }> = [
   {
     id: "reading",
+    group: "reading",
     label: "排版与外观",
-    desc: "主题、翻页/滚动、分栏、分设备版式与段落",
+    desc: "主题、版面尺寸、简繁转换、自定义 CSS 与正文过滤",
     icon: SlidersHorizontal,
   },
   {
     id: "fonts",
+    group: "reading",
     label: "字体",
     desc: "正文风格、字重、15 款内置字体与本地上传",
     icon: Type,
   },
   {
     id: "interaction",
+    group: "reading",
     label: "护眼与交互",
     desc: "亮度与暖色滤镜、屏幕常亮、触屏手势与快捷键",
     icon: Hand,
   },
   {
     id: "tts",
+    group: "extensions",
     label: "听书语音",
-    desc: "Edge、OpenAI、Deepgram 与浏览器朗读",
+    desc: "语音引擎、音效节奏、智能语种/对白配音、词典与缓存",
     icon: Headphones,
   },
   {
     id: "ai",
+    group: "extensions",
     label: "AI 伴读",
     desc: "多模型配置、接口参数、提示词与 Token 统计",
     icon: Sparkles,
   },
   {
     id: "sync",
+    group: "system",
     label: "同步与书源",
     desc: "KOReader 进度互通与 OPDS 远程书库",
     icon: RefreshCw,
   },
   {
     id: "security",
+    group: "system",
     label: "安全与备份",
     desc: "访问密码保护、设置 JSON 与全库 ZIP 备份恢复",
     icon: KeyRound,
@@ -293,6 +308,12 @@ export function SettingsWorkspace({
   onSaved,
 }: SettingsWorkspaceProps) {
   const [section, setSection] = useState<SettingsSectionId>(initialSection);
+  const [readingSubTab, setReadingSubTab] = useState<"layout" | "enhance">(
+    "layout"
+  );
+  const [ttsSubTab, setTtsSubTab] = useState<"playback" | "advanced">(
+    "playback"
+  );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -377,6 +398,33 @@ export function SettingsWorkspace({
   );
   const [ttsCleanTextForSpeech, setTtsCleanTextForSpeech] = useState(
     DEFAULT_TTS_SETTINGS.cleanTextForSpeech
+  );
+  const [ttsCodeBlockMode, setTtsCodeBlockMode] = useState<TtsCodeBlockMode>(
+    DEFAULT_TTS_SETTINGS.codeBlockMode
+  );
+  const [ttsResumeBacktrack, setTtsResumeBacktrack] = useState(
+    DEFAULT_TTS_SETTINGS.resumeBacktrack
+  );
+  const [ttsSleepFadeOutSec, setTtsSleepFadeOutSec] = useState(
+    DEFAULT_TTS_SETTINGS.sleepFadeOutSec
+  );
+  const [ttsSemanticPauses, setTtsSemanticPauses] = useState(
+    DEFAULT_TTS_SETTINGS.semanticPauses
+  );
+  const [ttsAutoLanguageVoice, setTtsAutoLanguageVoice] = useState(
+    DEFAULT_TTS_SETTINGS.autoLanguageVoice
+  );
+  const [ttsAutoEnglishVoice, setTtsAutoEnglishVoice] = useState(
+    DEFAULT_TTS_SETTINGS.autoEnglishVoice
+  );
+  const [ttsAutoJapaneseVoice, setTtsAutoJapaneseVoice] = useState(
+    DEFAULT_TTS_SETTINGS.autoJapaneseVoice
+  );
+  const [ttsDialogueVoiceEnabled, setTtsDialogueVoiceEnabled] = useState(
+    DEFAULT_TTS_SETTINGS.dialogueVoiceEnabled
+  );
+  const [ttsDialogueVoice, setTtsDialogueVoice] = useState(
+    DEFAULT_TTS_SETTINGS.dialogueVoice
   );
   const [ttsPronunciationRules, setTtsPronunciationRules] = useState<
     TtsPronunciationRule[]
@@ -766,6 +814,36 @@ export function SettingsWorkspace({
               data.tts.cleanTextForSpeech ??
                 DEFAULT_TTS_SETTINGS.cleanTextForSpeech
             );
+            setTtsCodeBlockMode(
+              data.tts.codeBlockMode ?? DEFAULT_TTS_SETTINGS.codeBlockMode
+            );
+            setTtsResumeBacktrack(
+              data.tts.resumeBacktrack ?? DEFAULT_TTS_SETTINGS.resumeBacktrack
+            );
+            setTtsSleepFadeOutSec(
+              data.tts.sleepFadeOutSec ?? DEFAULT_TTS_SETTINGS.sleepFadeOutSec
+            );
+            setTtsSemanticPauses(
+              data.tts.semanticPauses ?? DEFAULT_TTS_SETTINGS.semanticPauses
+            );
+            setTtsAutoLanguageVoice(
+              data.tts.autoLanguageVoice ??
+                DEFAULT_TTS_SETTINGS.autoLanguageVoice
+            );
+            setTtsAutoEnglishVoice(
+              data.tts.autoEnglishVoice ?? DEFAULT_TTS_SETTINGS.autoEnglishVoice
+            );
+            setTtsAutoJapaneseVoice(
+              data.tts.autoJapaneseVoice ??
+                DEFAULT_TTS_SETTINGS.autoJapaneseVoice
+            );
+            setTtsDialogueVoiceEnabled(
+              data.tts.dialogueVoiceEnabled ??
+                DEFAULT_TTS_SETTINGS.dialogueVoiceEnabled
+            );
+            setTtsDialogueVoice(
+              data.tts.dialogueVoice ?? DEFAULT_TTS_SETTINGS.dialogueVoice
+            );
             setTtsPronunciationRules(
               Array.isArray(data.tts.pronunciationRules)
                 ? data.tts.pronunciationRules
@@ -996,6 +1074,15 @@ export function SettingsWorkspace({
           sentencePauseMs: ttsSentencePauseMs,
           fallbackToBrowser: ttsFallbackToBrowser,
           cleanTextForSpeech: ttsCleanTextForSpeech,
+          codeBlockMode: ttsCodeBlockMode,
+          resumeBacktrack: ttsResumeBacktrack,
+          sleepFadeOutSec: ttsSleepFadeOutSec,
+          semanticPauses: ttsSemanticPauses,
+          autoLanguageVoice: ttsAutoLanguageVoice,
+          autoEnglishVoice: ttsAutoEnglishVoice,
+          autoJapaneseVoice: ttsAutoJapaneseVoice,
+          dialogueVoiceEnabled: ttsDialogueVoiceEnabled,
+          dialogueVoice: ttsDialogueVoice,
           pronunciationRules: ttsPronunciationRules,
           ...(clearTtsApiKey
             ? { clearOpenaiApiKey: true }
@@ -1435,20 +1522,21 @@ export function SettingsWorkspace({
             : "flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row gap-4"
         }
       >
-        {/* Left Navigation Sidebar (horizontal pill bar on mobile) */}
+        {/* Left Navigation Sidebar (horizontal pill bar on mobile, grouped on desktop) */}
         <aside
           className={
             mode === "modal"
-              ? "w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)] p-2 sm:w-48 sm:border-b-0 sm:border-r sm:p-3"
-              : "w-full shrink-0 sm:w-48"
+              ? "w-full shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)] p-2 sm:w-44 sm:border-b-0 sm:border-r sm:p-3"
+              : "w-full shrink-0 sm:w-44"
           }
         >
           {mode === "modal" && (
-            <div className="hidden sm:block mb-2.5 px-2.5 text-sm font-semibold tracking-tight">
+            <div className="hidden sm:block mb-3 px-2.5 text-sm font-semibold tracking-tight">
               设置
             </div>
           )}
-          <nav className="flex gap-1 overflow-x-auto sm:block sm:space-y-1">
+          {/* Mobile flat pill strip */}
+          <nav className="flex gap-1 overflow-x-auto sm:hidden">
             {SECTIONS.map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -1465,17 +1553,55 @@ export function SettingsWorkspace({
                       window.history.replaceState({}, "", url.toString());
                     }
                   }}
-                  className={`shrink-0 sm:w-full flex items-center gap-2 rounded-lg px-3 py-2 text-left text-xs sm:text-[13px] transition-colors cursor-pointer ${
+                  className={`shrink-0 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
                     active
                       ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium shadow-xs"
                       : "text-[var(--text-soft)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-ink)]"
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{item.label}</span>
                 </button>
               );
             })}
+          </nav>
+
+          {/* Desktop grouped navigation */}
+          <nav className="hidden sm:block space-y-4">
+            {SECTION_GROUPS.map((grp) => (
+              <div key={grp.id} className="space-y-1">
+                <div className="px-2.5 text-[10px] font-semibold tracking-wider uppercase text-[var(--text-muted)]">
+                  {grp.label}
+                </div>
+                {SECTIONS.filter((s) => s.group === grp.id).map((item) => {
+                  const Icon = item.icon;
+                  const active = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setSection(item.id);
+                        setStatusMsg(null);
+                        if (mode === "page" && typeof window !== "undefined") {
+                          const url = new URL(window.location.href);
+                          url.searchParams.set("tab", item.id);
+                          window.history.replaceState({}, "", url.toString());
+                        }
+                      }}
+                      className={`w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer ${
+                        active
+                          ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium shadow-xs"
+                          : "text-[var(--text-soft)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-ink)]"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
         </aside>
 
@@ -1487,26 +1613,105 @@ export function SettingsWorkspace({
               : "flex min-w-0 flex-1 flex-col rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-card)] overflow-hidden"
           }
         >
-          {/* Section Header */}
-          <div className="flex items-center justify-between gap-3 px-5 py-3 border-b border-[var(--border-subtle)]">
+          {/* Section Header + Contextual Sub-Tabs */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 py-3 border-b border-[var(--border-subtle)]">
             <div className="min-w-0 flex items-baseline gap-2.5">
               <h2 className="text-sm sm:text-base font-semibold tracking-tight shrink-0">
                 {activeMeta.label}
               </h2>
-              <p className="text-xs text-[var(--text-muted)] truncate hidden sm:block">
+              <p className="text-xs text-[var(--text-muted)] truncate hidden lg:block">
                 {activeMeta.desc}
               </p>
             </div>
-            {mode === "modal" && onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
-                aria-label="关闭设置"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
+
+            <div className="flex items-center gap-2 ml-auto">
+              {section === "reading" && (
+                <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)] p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setReadingSubTab("layout")}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                      readingSubTab === "layout"
+                        ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                        : "text-[var(--text-soft)] hover:text-[var(--text-ink)]"
+                    }`}
+                  >
+                    版面与外观
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReadingSubTab("enhance")}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                      readingSubTab === "enhance"
+                        ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                        : "text-[var(--text-soft)] hover:text-[var(--text-ink)]"
+                    }`}
+                  >
+                    <span>增强与过滤</span>
+                    {(reader.textFilterRules || []).length > 0 && (
+                      <span
+                        className={`text-[10px] px-1 rounded tabular-nums ${
+                          readingSubTab === "enhance"
+                            ? "bg-[var(--accent-contrast)]/20"
+                            : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {(reader.textFilterRules || []).length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {section === "tts" && (
+                <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)] p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setTtsSubTab("playback")}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                      ttsSubTab === "playback"
+                        ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                        : "text-[var(--text-soft)] hover:text-[var(--text-ink)]"
+                    }`}
+                  >
+                    引擎与音效
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTtsSubTab("advanced")}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                      ttsSubTab === "advanced"
+                        ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                        : "text-[var(--text-soft)] hover:text-[var(--text-ink)]"
+                    }`}
+                  >
+                    <span>配音、词典与缓存</span>
+                    {ttsPronunciationRules.length > 0 && (
+                      <span
+                        className={`text-[10px] px-1 rounded tabular-nums ${
+                          ttsSubTab === "advanced"
+                            ? "bg-[var(--accent-contrast)]/20"
+                            : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {ttsPronunciationRules.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {mode === "modal" && onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer shrink-0"
+                  aria-label="关闭设置"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
 
           {loading ? (
@@ -1516,12 +1721,14 @@ export function SettingsWorkspace({
             </div>
           ) : (
             <form onSubmit={handleSave} className="flex flex-1 min-h-0 flex-col">
-              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
                 {/* ─── Section 1: Reading & Appearance ─── */}
                 {section === "reading" && (
-                  <div className="space-y-4">
+                  <div className="space-y-5">
+                    {readingSubTab === "layout" && (
+                      <>
                     {/* Top row: Appearance/Mode + Paragraph/Footer */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                       {/* Left card: Theme & Flow */}
                       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
                         <div className="text-xs font-semibold">主题与阅读模式</div>
@@ -1999,9 +2206,12 @@ export function SettingsWorkspace({
                         </div>
                       </div>
                     </div>
+                      </>
+                    )}
 
-                    {/* Display conversion, Code Highlight, Custom CSS & Text Filters */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {/* Sub-tab 2: Display conversion, Code Highlight, Custom CSS & Text Filters */}
+                    {readingSubTab === "enhance" && (
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
                       {/* Left card: S2T + Code Highlight + Custom CSS */}
                       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
                         <div className="text-xs font-semibold">
@@ -2365,6 +2575,7 @@ export function SettingsWorkspace({
                         )}
                       </div>
                     </div>
+                    )}
                   </div>
                 )}
 
@@ -2686,8 +2897,10 @@ export function SettingsWorkspace({
 
                 {/* ─── Section 4: TTS Audiobook ─── */}
                 {section === "tts" && (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                    {/* Left Column: Engine, Voice Preview & Pronunciation Lexicon */}
+                  <>
+                    {ttsSubTab === "playback" && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    {/* Left Column: Engine & Live Voice Preview */}
                     <div className="lg:col-span-7 space-y-4">
                       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-4">
                         <div className="space-y-1.5">
@@ -2725,6 +2938,12 @@ export function SettingsWorkspace({
                               onChange={(e) => setEdgeVoice(e.target.value)}
                               className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                             >
+                              {!EDGE_TTS_VOICES.some((v) => v.id === edgeVoice) &&
+                                edgeVoice && (
+                                  <option value={edgeVoice}>
+                                    自定义：{edgeVoice}
+                                  </option>
+                                )}
                               {EDGE_TTS_VOICES.map((v) => (
                                 <option key={v.id} value={v.id}>
                                   {v.label}
@@ -2942,7 +3161,214 @@ export function SettingsWorkspace({
                           )}
                         </div>
                       </div>
+                    </div>
 
+                    {/* Right Column (playback): Sound Parameters & Listening Rhythm */}
+                    <div className="lg:col-span-5 space-y-4">
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold">默认朗读语速</span>
+                            <span className="font-semibold tabular-nums">
+                              {ttsRate.toFixed(2)}x
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={2.5}
+                            step={0.05}
+                            value={ttsRate}
+                            onChange={(e) => setTtsRate(Number(e.target.value))}
+                            className="w-full accent-[var(--accent)]"
+                          />
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {[0.8, 1.0, 1.25, 1.5, 1.75, 2.0].map((v) => (
+                              <button
+                                key={v}
+                                type="button"
+                                onClick={() => setTtsRate(v)}
+                                className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
+                                  Math.abs(ttsRate - v) < 0.01 ? segActive : segIdle
+                                }`}
+                              >
+                                {v.toFixed(v % 1 === 0 ? 1 : 2)}x
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium">
+                              音调微调（Edge / 浏览器原生）
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="tabular-nums font-semibold">
+                                {ttsPitch > 0 ? `+${ttsPitch}` : ttsPitch}Hz
+                              </span>
+                              {ttsPitch !== 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setTtsPitch(0)}
+                                  className="text-[11px] text-[var(--text-muted)] hover:underline cursor-pointer"
+                                >
+                                  重置
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={-20}
+                            max={20}
+                            step={2}
+                            value={ttsPitch}
+                            onChange={(e) => setTtsPitch(Number(e.target.value))}
+                            className="w-full accent-[var(--accent)]"
+                          />
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium inline-flex items-center gap-1">
+                              <Volume2 className="w-3.5 h-3.5" />
+                              默认朗读音量
+                            </span>
+                            <span className="tabular-nums font-semibold">
+                              {Math.round(ttsVolume * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.2}
+                            max={1}
+                            step={0.05}
+                            value={ttsVolume}
+                            onChange={(e) => setTtsVolume(Number(e.target.value))}
+                            className="w-full accent-[var(--accent)]"
+                          />
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium">句间自然停顿</span>
+                            <span className="tabular-nums text-[var(--text-muted)]">
+                              {ttsSentencePauseMs === 0
+                                ? "无缝连读"
+                                : `${ttsSentencePauseMs} ms`}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[0, 200, 400, 600].map((ms) => (
+                              <button
+                                key={ms}
+                                type="button"
+                                onClick={() => setTtsSentencePauseMs(ms)}
+                                className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
+                                  ttsSentencePauseMs === ms ? segActive : segIdle
+                                }`}
+                              >
+                                {ms === 0 ? "无" : `${ms}ms`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium">睡眠定时柔和淡出</span>
+                            <span className="tabular-nums text-[var(--text-muted)]">
+                              {ttsSleepFadeOutSec === 0
+                                ? "直接停止"
+                                : `最后 ${ttsSleepFadeOutSec} 秒渐弱`}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[0, 10, 15, 30].map((sec) => (
+                              <button
+                                key={sec}
+                                type="button"
+                                onClick={() => setTtsSleepFadeOutSec(sec)}
+                                className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
+                                  ttsSleepFadeOutSec === sec
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                {sec === 0 ? "关闭" : `${sec}秒`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5 text-xs">
+                          <label className="flex items-start gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={ttsSemanticPauses}
+                              onChange={(e) =>
+                                setTtsSemanticPauses(e.target.checked)
+                              }
+                              className="mt-0.5 accent-[var(--accent)]"
+                            />
+                            <span>
+                              <span className="font-medium block">
+                                语义分级停顿（标题 &gt; 段尾 &gt; 句间）
+                              </span>
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                章节标题与段落结尾自动拉长停顿，通过静音缓冲保持手机锁屏连续不断流
+                              </span>
+                            </span>
+                          </label>
+
+                          <label className="flex items-start gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={ttsResumeBacktrack}
+                              onChange={(e) =>
+                                setTtsResumeBacktrack(e.target.checked)
+                              }
+                              className="mt-0.5 accent-[var(--accent)]"
+                            />
+                            <span>
+                              <span className="font-medium block">
+                                暂停续播自动回退 1 句
+                              </span>
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                暂停超过 8 秒后重新播放时自动回退一句，帮助衔接上下文
+                              </span>
+                            </span>
+                          </label>
+
+                          <label className="flex items-start gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={ttsFallbackToBrowser}
+                              onChange={(e) =>
+                                setTtsFallbackToBrowser(e.target.checked)
+                              }
+                              className="mt-0.5 accent-[var(--accent)]"
+                            />
+                            <span>
+                              <span className="font-medium block">
+                                云端语音失败时自动降级浏览器原生语音
+                              </span>
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                网络波动或上游限流时不停播，无缝切换设备离线语音续听
+                              </span>
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                    )}
+
+                    {ttsSubTab === "advanced" && (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                    {/* Left Column (advanced): Pronunciation Lexicon & Text/Code Cleanup */}
+                    <div className="lg:col-span-7 space-y-4">
                       {/* Pronunciation Lexicon Card */}
                       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3">
                         <div className="flex items-center justify-between gap-2">
@@ -3088,158 +3514,182 @@ export function SettingsWorkspace({
                           </div>
                         )}
                       </div>
+
+                      {/* Text Cleanup & Technical Book Code Block Strategy */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5 text-xs">
+                        <div className="font-semibold">文本净化与技术书代码块</div>
+
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="font-medium">代码块朗读策略</span>
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              技术书 &lt;pre&gt;&lt;code&gt;
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(
+                              [
+                                { id: "skip", label: "跳过代码" },
+                                { id: "announce", label: "仅报跳过" },
+                                { id: "read", label: "原样朗读" },
+                              ] as Array<{ id: TtsCodeBlockMode; label: string }>
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setTtsCodeBlockMode(opt.id)}
+                                className={`py-1.5 rounded-lg text-xs border transition-colors cursor-pointer ${
+                                  ttsCodeBlockMode === opt.id
+                                    ? segActive
+                                    : segIdle
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <label className="flex items-start gap-2 pt-2.5 border-t border-[var(--border-subtle)] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={ttsCleanTextForSpeech}
+                            onChange={(e) =>
+                              setTtsCleanTextForSpeech(e.target.checked)
+                            }
+                            className="mt-0.5 accent-[var(--accent)]"
+                          />
+                          <span>
+                            <span className="font-medium block">
+                              自动清理网址、脚注编号与装饰符号
+                            </span>
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              跳过 http 链接、[1]、① 及分割线，仅净化音频不影响正文显示
+                            </span>
+                          </span>
+                        </label>
+                      </div>
                     </div>
 
-                    {/* Right Column: Sound Parameters, Playback Behavior & Audio Cache */}
+                    {/* Right Column (advanced): Smart Voices & Audio Cache */}
                     <div className="lg:col-span-5 space-y-4">
-                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-semibold">默认朗读语速</span>
-                            <span className="font-semibold tabular-nums">
-                              {ttsRate.toFixed(2)}x
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.5}
-                            max={2.5}
-                            step={0.05}
-                            value={ttsRate}
-                            onChange={(e) => setTtsRate(Number(e.target.value))}
-                            className="w-full accent-[var(--accent)]"
-                          />
-                          <div className="grid grid-cols-3 gap-1.5">
-                            {[0.8, 1.0, 1.25, 1.5, 1.75, 2.0].map((v) => (
-                              <button
-                                key={v}
-                                type="button"
-                                onClick={() => setTtsRate(v)}
-                                className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
-                                  Math.abs(ttsRate - v) < 0.01 ? segActive : segIdle
-                                }`}
-                              >
-                                {v.toFixed(v % 1 === 0 ? 1 : 2)}x
-                              </button>
-                            ))}
-                          </div>
+                      {/* Smart Multi-Language & Dialogue Dual-Voice Card */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold">
+                            智能语种与角色配音
+                          </span>
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            Edge 支持 · 可按书覆盖
+                          </span>
                         </div>
 
-                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-medium">
-                              音调微调（Edge / 浏览器原生）
+                        <label className="flex items-start gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={ttsAutoLanguageVoice}
+                            onChange={(e) =>
+                              setTtsAutoLanguageVoice(e.target.checked)
+                            }
+                            className="mt-0.5 accent-[var(--accent)]"
+                          />
+                          <span>
+                            <span className="font-medium block">
+                              中 / 英 / 日语种自动匹配音色
                             </span>
-                            <div className="flex items-center gap-2">
-                              <span className="tabular-nums font-semibold">
-                                {ttsPitch > 0 ? `+${ttsPitch}` : ttsPitch}Hz
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              读到英文或日文整句时自动切换原生外语音色，告别中文音色硬读外文
+                            </span>
+                          </span>
+                        </label>
+
+                        {ttsAutoLanguageVoice && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pl-5">
+                            <label className="space-y-1">
+                              <span className="text-[11px] text-[var(--text-muted)] block">
+                                英文句子音色
                               </span>
-                              {ttsPitch !== 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setTtsPitch(0)}
-                                  className="text-[11px] text-[var(--text-muted)] hover:underline cursor-pointer"
+                              <select
+                                value={ttsAutoEnglishVoice}
+                                onChange={(e) =>
+                                  setTtsAutoEnglishVoice(e.target.value)
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              >
+                                {EDGE_TTS_VOICES.filter((v) =>
+                                  v.id.startsWith("en-")
+                                ).map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-[11px] text-[var(--text-muted)] block">
+                                日文句子音色
+                              </span>
+                              <select
+                                value={ttsAutoJapaneseVoice}
+                                onChange={(e) =>
+                                  setTtsAutoJapaneseVoice(e.target.value)
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              >
+                                {EDGE_TTS_VOICES.filter((v) =>
+                                  v.id.startsWith("ja-")
+                                ).map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                        )}
+
+                        <div className="pt-2.5 border-t border-[var(--border-subtle)] space-y-2">
+                          <label className="flex items-start gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={ttsDialogueVoiceEnabled}
+                              onChange={(e) =>
+                                setTtsDialogueVoiceEnabled(e.target.checked)
+                              }
+                              className="mt-0.5 accent-[var(--accent)]"
+                            />
+                            <span>
+                              <span className="font-medium block">
+                                小说旁白 / 对话双音色（轻量广播剧模式）
+                              </span>
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                自动识别引号对白（“...”/「...」/&quot;...&quot;）并切换对白音色
+                              </span>
+                            </span>
+                          </label>
+
+                          {ttsDialogueVoiceEnabled && (
+                            <div className="pl-5">
+                              <label className="space-y-1 block">
+                                <span className="text-[11px] text-[var(--text-muted)] block">
+                                  默认对白音色
+                                </span>
+                                <select
+                                  value={ttsDialogueVoice}
+                                  onChange={(e) =>
+                                    setTtsDialogueVoice(e.target.value)
+                                  }
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                                 >
-                                  重置
-                                </button>
-                              )}
+                                  {EDGE_TTS_VOICES.map((v) => (
+                                    <option key={v.id} value={v.id}>
+                                      {v.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
                             </div>
-                          </div>
-                          <input
-                            type="range"
-                            min={-20}
-                            max={20}
-                            step={2}
-                            value={ttsPitch}
-                            onChange={(e) => setTtsPitch(Number(e.target.value))}
-                            className="w-full accent-[var(--accent)]"
-                          />
-                        </div>
-
-                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-medium inline-flex items-center gap-1">
-                              <Volume2 className="w-3.5 h-3.5" />
-                              默认朗读音量
-                            </span>
-                            <span className="tabular-nums font-semibold">
-                              {Math.round(ttsVolume * 100)}%
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.2}
-                            max={1}
-                            step={0.05}
-                            value={ttsVolume}
-                            onChange={(e) => setTtsVolume(Number(e.target.value))}
-                            className="w-full accent-[var(--accent)]"
-                          />
-                        </div>
-
-                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-medium">句间自然停顿</span>
-                            <span className="tabular-nums text-[var(--text-muted)]">
-                              {ttsSentencePauseMs === 0
-                                ? "无缝连读"
-                                : `${ttsSentencePauseMs} ms`}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-4 gap-1.5">
-                            {[0, 200, 400, 600].map((ms) => (
-                              <button
-                                key={ms}
-                                type="button"
-                                onClick={() => setTtsSentencePauseMs(ms)}
-                                className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
-                                  ttsSentencePauseMs === ms ? segActive : segIdle
-                                }`}
-                              >
-                                {ms === 0 ? "无" : `${ms}ms`}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5 text-xs">
-                          <label className="flex items-start gap-2 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={ttsCleanTextForSpeech}
-                              onChange={(e) =>
-                                setTtsCleanTextForSpeech(e.target.checked)
-                              }
-                              className="mt-0.5 accent-[var(--accent)]"
-                            />
-                            <span>
-                              <span className="font-medium block">
-                                自动清理网址、脚注编号与装饰符号
-                              </span>
-                              <span className="text-[11px] text-[var(--text-muted)]">
-                                跳过 http 链接、[1]、① 及分割线，仅净化音频不影响正文显示
-                              </span>
-                            </span>
-                          </label>
-
-                          <label className="flex items-start gap-2 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={ttsFallbackToBrowser}
-                              onChange={(e) =>
-                                setTtsFallbackToBrowser(e.target.checked)
-                              }
-                              className="mt-0.5 accent-[var(--accent)]"
-                            />
-                            <span>
-                              <span className="font-medium block">
-                                云端语音失败时自动降级浏览器原生语音
-                              </span>
-                              <span className="text-[11px] text-[var(--text-muted)]">
-                                网络波动或上游限流时不停播，无缝切换设备离线语音续听
-                              </span>
-                            </span>
-                          </label>
+                          )}
                         </div>
                       </div>
 
@@ -3308,11 +3758,13 @@ export function SettingsWorkspace({
                           </div>
                         </div>
                         <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                          重启服务后仍可秒开回听（上限 300 条 / 100 MB 自动 LRU 淘汰）。支持划词「从此听书」、朗读高亮跟随、章节队列跳转及锁屏线控。
+                          云端按 1.0x 基准缓存并同步保存逐词时间戳（上限 300 条 / 100 MB 自动 LRU 淘汰），变速无需重新合成，重启服务仍可秒开回听。
                         </p>
                       </div>
                     </div>
                   </div>
+                    )}
+                  </>
                 )}
 
                 {/* ─── Section 5: AI Assistant ─── */}

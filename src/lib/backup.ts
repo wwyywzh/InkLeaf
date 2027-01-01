@@ -16,6 +16,7 @@ import {
   saveKoreaderSettings,
   saveReaderSettings,
   saveTtsSettings,
+  sanitizeBookTtsPreferences,
 } from "./db";
 import { hasValidFontMagic } from "./fonts";
 import { isSafeRegexPattern } from "./regex-safety";
@@ -519,6 +520,36 @@ export function importSettingsBackup(
     if (typeof t.cleanTextForSpeech === "boolean") {
       patch.cleanTextForSpeech = t.cleanTextForSpeech;
     }
+    if (
+      t.codeBlockMode === "skip" ||
+      t.codeBlockMode === "announce" ||
+      t.codeBlockMode === "read"
+    ) {
+      patch.codeBlockMode = t.codeBlockMode;
+    }
+    if (typeof t.resumeBacktrack === "boolean") {
+      patch.resumeBacktrack = t.resumeBacktrack;
+    }
+    const fadeSec = clampNum(t.sleepFadeOutSec, 0, 60);
+    if (fadeSec !== undefined) patch.sleepFadeOutSec = Math.round(fadeSec);
+    if (typeof t.semanticPauses === "boolean") {
+      patch.semanticPauses = t.semanticPauses;
+    }
+    if (typeof t.autoLanguageVoice === "boolean") {
+      patch.autoLanguageVoice = t.autoLanguageVoice;
+    }
+    if (typeof t.autoEnglishVoice === "string" && t.autoEnglishVoice.trim()) {
+      patch.autoEnglishVoice = t.autoEnglishVoice.trim().slice(0, 120);
+    }
+    if (typeof t.autoJapaneseVoice === "string" && t.autoJapaneseVoice.trim()) {
+      patch.autoJapaneseVoice = t.autoJapaneseVoice.trim().slice(0, 120);
+    }
+    if (typeof t.dialogueVoiceEnabled === "boolean") {
+      patch.dialogueVoiceEnabled = t.dialogueVoiceEnabled;
+    }
+    if (typeof t.dialogueVoice === "string" && t.dialogueVoice.trim()) {
+      patch.dialogueVoice = t.dialogueVoice.trim().slice(0, 120);
+    }
     if (Array.isArray(t.pronunciationRules)) {
       patch.pronunciationRules = sanitizePronunciationRules(t.pronunciationRules);
     }
@@ -707,6 +738,7 @@ export async function exportLibraryZip(opts: {
   const bookShelves = db.prepare(`SELECT * FROM book_shelves`).all();
   const bookTags = db.prepare(`SELECT * FROM book_tags`).all();
   const pdfPrefs = db.prepare(`SELECT * FROM book_pdf_preferences`).all();
+  const ttsPrefs = db.prepare(`SELECT * FROM book_tts_preferences`).all();
   const ocrPages = db.prepare(`SELECT * FROM pdf_ocr_pages`).all();
   const readingSessions = db.prepare(`SELECT * FROM reading_sessions`).all();
   const aiSessions = db.prepare(`SELECT * FROM ai_sessions`).all();
@@ -768,6 +800,7 @@ export async function exportLibraryZip(opts: {
     book_shelves: bookShelves,
     book_tags: bookTags,
     book_pdf_preferences: pdfPrefs,
+    book_tts_preferences: ttsPrefs,
     pdf_ocr_pages: ocrPages,
     reading_sessions: readingSessions,
     ai_sessions: aiSessions,
@@ -1253,6 +1286,28 @@ export async function importLibraryZip(
             mappedBook,
             JSON.stringify(cleanPrefs),
             Number(pp.updated_at) || now
+          );
+        } catch {
+          // ignore invalid prefs json
+        }
+      }
+
+      // Per-book TTS preferences
+      const upsertTtsPrefStmt = db.prepare(`
+        INSERT OR IGNORE INTO book_tts_preferences (book_id, prefs_json, updated_at)
+        VALUES (?, ?, ?)
+      `);
+      for (const tp of Array.isArray(data.book_tts_preferences)
+        ? (data.book_tts_preferences as Array<Record<string, unknown>>)
+        : []) {
+        const mappedBook = bookIdMap.get(String(tp.book_id || ""));
+        if (!mappedBook || typeof tp.prefs_json !== "string") continue;
+        try {
+          const cleanPrefs = sanitizeBookTtsPreferences(JSON.parse(tp.prefs_json));
+          upsertTtsPrefStmt.run(
+            mappedBook,
+            JSON.stringify(cleanPrefs),
+            Number(tp.updated_at) || now
           );
         } catch {
           // ignore invalid prefs json

@@ -30,7 +30,7 @@ function escapeXmlForSsml(input: string): string {
 
 function sanitizeEdgeVoice(voice: string): string {
   const trimmed = voice.trim();
-  if (/^[a-zA-Z0-9._-]{1,100}$/.test(trimmed)) return trimmed;
+  if (/^[a-z]{2,3}-[A-Z]{2,4}-[a-zA-Z0-9-]{1,80}$/.test(trimmed)) return trimmed;
   return "zh-CN-XiaoxiaoNeural";
 }
 
@@ -66,12 +66,45 @@ function detectAudioMime(buffer: Buffer): string {
   return "audio/mpeg";
 }
 
-async function synthesizeEdgeTts(
+import type { TtsWordBoundary } from "@/lib/types";
+
+// Keep well below Nginx's default 4 KB proxy_buffer_size for response headers
+const MAX_TIMINGS_HEADER_BYTES = 3200;
+
+function encodeTimingsHeader(timings?: TtsWordBoundary[]): string | null {
+  if (!Array.isArray(timings) || timings.length === 0) return null;
+  const compact = timings
+    .slice(0, 240)
+    .map((t) => [t.offsetMs, t.durationMs, t.text]);
+  const b64 = Buffer.from(JSON.stringify(compact), "utf8").toString("base64");
+  if (b64.length > MAX_TIMINGS_HEADER_BYTES) return null;
+  return b64;
+}
+
+function isRetryableEdgeError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  // Never retry deterministic validation, auth, locale, or timeout errors
+  if (
+    msg.includes("voicelocale") ||
+    msg.includes("invalid") ||
+    msg.includes("timeout") ||
+    msg.includes("timed out") ||
+    msg.includes("400") ||
+    msg.includes("401") ||
+    msg.includes("403") ||
+    msg.includes("abort")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function synthesizeEdgeTtsOnce(
   text: string,
   voice: string,
   rate: number,
   pitch: number
-): Promise<Buffer> {
+): Promise<{ buffer: Buffer; timings: TtsWordBoundary[] }> {
   const safeVoice = sanitizeEdgeVoice(voice);
   const safeSsmlText = escapeXmlForSsml(text);
   const tts = new MsEdgeTTS({
@@ -81,12 +114,54 @@ async function synthesizeEdgeTts(
   try {
     await tts.setMetadata(
       safeVoice,
-      OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
+      OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3,
+      { wordBoundaryEnabled: true }
     );
-    const { audioStream } = tts.toStream(safeSsmlText, {
+    const { audioStream, metadataStream } = tts.toStream(safeSsmlText, {
       rate: formatEdgeRate(rate),
       pitch: formatEdgePitch(pitch),
     });
+
+    const timings: TtsWordBoundary[] = [];
+    if (metadataStream) {
+      metadataStream.on("data", (chunk: Buffer | string) => {
+        try {
+          const parsed = JSON.parse(chunk.toString("utf8")) as {
+            Metadata?: Array<{
+              Type?: string;
+              Data?: {
+                Offset?: number;
+                Duration?: number;
+                text?: { Text?: string };
+              };
+            }>;
+          };
+          if (!Array.isArray(parsed?.Metadata)) return;
+          for (const item of parsed.Metadata) {
+            if (item?.Type !== "WordBoundary") continue;
+            const rawOffset = item.Data?.Offset;
+            const rawDuration = item.Data?.Duration;
+            const wordText = item.Data?.text?.Text;
+            if (
+              typeof rawOffset === "number" &&
+              typeof rawDuration === "number" &&
+              typeof wordText === "string" &&
+              wordText.length > 0
+            ) {
+              timings.push({
+                offsetMs: Math.max(0, Math.round(rawOffset / 10_000)),
+                durationMs: Math.max(0, Math.round(rawDuration / 10_000)),
+                text: wordText,
+              });
+            }
+          }
+        } catch {
+          // ignore malformed metadata chunk
+        }
+      });
+      // Prevent unhandled error events when MsEdgeTTS destroys metadataStream on close
+      metadataStream.on("error", () => {});
+    }
 
     const chunks: Buffer[] = [];
     await new Promise<void>((resolve, reject) => {
@@ -97,7 +172,7 @@ async function synthesizeEdgeTts(
       audioStream.on("error", (err: Error) => reject(err));
     });
 
-    return Buffer.concat(chunks);
+    return { buffer: Buffer.concat(chunks), timings };
   } finally {
     try {
       tts.close();
@@ -105,6 +180,36 @@ async function synthesizeEdgeTts(
       // ignore close errors
     }
   }
+}
+
+async function synthesizeEdgeTts(
+  text: string,
+  voice: string,
+  rate: number,
+  pitch: number,
+  signal?: AbortSignal
+): Promise<{ buffer: Buffer; timings: TtsWordBoundary[] }> {
+  const retryDelaysMs = [300, 700];
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    if (signal?.aborted) {
+      throw new Error("请求已取消");
+    }
+    try {
+      const res = await synthesizeEdgeTtsOnce(text, voice, rate, pitch);
+      if (res.buffer.length > 0) return res;
+      lastErr = new Error("Edge TTS 返回空音频");
+    } catch (err) {
+      lastErr = err;
+      if (!isRetryableEdgeError(err)) {
+        break;
+      }
+    }
+    if (attempt < retryDelaysMs.length && !signal?.aborted) {
+      await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error("Edge TTS 合成失败");
 }
 
 async function synthesizeOpenAiTts(params: {
@@ -261,6 +366,11 @@ export async function POST(req: NextRequest) {
     ""
   ).trim();
 
+  // When client controls playbackRate seamlessly in the browser, synthesize and
+  // cache at canonical 1.0x so speed changes never invalidate cache or re-fetch audio.
+  const clientRateControl = body?.clientRateControl === true && !isPreview;
+  const synthesisRate = clientRateControl ? 1.0 : rate;
+
   const providerScope =
     provider === "openai"
       ? `${openaiBaseUrl}|${openaiModel}`
@@ -268,10 +378,11 @@ export async function POST(req: NextRequest) {
       ? deepgramBaseUrl
       : `pitch:${pitch}`;
 
+  const cacheVoice = provider === "edge" ? sanitizeEdgeVoice(voice) : voice;
   const cacheKey = crypto
     .createHash("sha256")
     .update(
-      `${provider}|${voice}|${rate.toFixed(2)}|${providerScope}|${spokenText}`
+      `${provider}|${cacheVoice}|${synthesisRate.toFixed(2)}|${providerScope}|${spokenText}`
     )
     .digest("hex");
 
@@ -280,22 +391,28 @@ export async function POST(req: NextRequest) {
     const cached = getTtsCachedAudio(cacheKey);
     if (cached) {
       const mime = cached.entry.mime || detectAudioMime(cached.entry.buffer);
+      const timingsHeader = encodeTimingsHeader(cached.entry.timings);
+      const headers: Record<string, string> = {
+        "Content-Type": mime,
+        "Content-Length": String(cached.entry.buffer.length),
+        "X-TTS-Cache": "HIT",
+        "X-TTS-Cache-Tier": cached.tier === "HIT-MEM" ? "memory" : "disk",
+        "X-TTS-Audio-Rate": String(cached.entry.appliedRate),
+      };
+      if (timingsHeader) {
+        headers["X-TTS-Timings"] = timingsHeader;
+      }
       return new NextResponse(new Uint8Array(cached.entry.buffer), {
         status: 200,
-        headers: {
-          "Content-Type": mime,
-          "Content-Length": String(cached.entry.buffer.length),
-          "X-TTS-Cache": "HIT",
-          "X-TTS-Cache-Tier": cached.tier === "HIT-MEM" ? "memory" : "disk",
-          "X-TTS-Audio-Rate": String(cached.entry.appliedRate),
-        },
+        headers,
       });
     }
   }
 
   try {
     let audioBuffer: Buffer;
-    let appliedRate = rate;
+    let appliedRate = synthesisRate;
+    let timings: TtsWordBoundary[] | undefined;
 
     if (provider === "openai") {
       if (!openaiBaseUrl || !isHttpUrl(openaiBaseUrl)) {
@@ -310,7 +427,7 @@ export async function POST(req: NextRequest) {
         apiKey: openaiApiKey,
         model: openaiModel,
         voice,
-        rate,
+        rate: synthesisRate,
       });
     } else if (provider === "deepgram") {
       if (!deepgramApiKey) {
@@ -330,12 +447,22 @@ export async function POST(req: NextRequest) {
         baseUrl: deepgramBaseUrl,
         apiKey: deepgramApiKey,
         voice,
-        rate,
+        rate: synthesisRate,
       });
       audioBuffer = result.buffer;
       appliedRate = result.appliedRate;
     } else {
-      audioBuffer = await synthesizeEdgeTts(spokenText, voice, rate, pitch);
+      const edgeRes = await synthesizeEdgeTts(
+        spokenText,
+        cacheVoice,
+        synthesisRate,
+        pitch,
+        req.signal
+      );
+      audioBuffer = edgeRes.buffer;
+      if (edgeRes.timings.length > 0) {
+        timings = edgeRes.timings;
+      }
     }
 
     if (audioBuffer.length === 0) {
@@ -344,16 +471,26 @@ export async function POST(req: NextRequest) {
 
     const mime = detectAudioMime(audioBuffer);
     if (!skipCache) {
-      setTtsCachedAudio(cacheKey, { buffer: audioBuffer, appliedRate, mime });
+      setTtsCachedAudio(cacheKey, {
+        buffer: audioBuffer,
+        appliedRate,
+        mime,
+        ...(timings ? { timings } : {}),
+      });
+    }
+    const timingsHeader = encodeTimingsHeader(timings);
+    const headers: Record<string, string> = {
+      "Content-Type": mime,
+      "Content-Length": String(audioBuffer.length),
+      "X-TTS-Cache": skipCache ? "BYPASS" : "MISS",
+      "X-TTS-Audio-Rate": String(appliedRate),
+    };
+    if (timingsHeader) {
+      headers["X-TTS-Timings"] = timingsHeader;
     }
     return new NextResponse(new Uint8Array(audioBuffer), {
       status: 200,
-      headers: {
-        "Content-Type": mime,
-        "Content-Length": String(audioBuffer.length),
-        "X-TTS-Cache": skipCache ? "BYPASS" : "MISS",
-        "X-TTS-Audio-Rate": String(appliedRate),
-      },
+      headers,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "TTS 语音合成失败";

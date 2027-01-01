@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DATA_DIR } from "./db";
 import type { SynthesizedAudio } from "./deepgram-tts";
+import type { TtsWordBoundary } from "./types";
 
 export const TTS_CACHE_DIR = path.join(DATA_DIR, "tts-cache");
 const MAX_MEM_ENTRIES = 80;
@@ -10,10 +11,12 @@ const MAX_DISK_FILES = 300;
 const MAX_DISK_BYTES = 100 * 1024 * 1024; // 100 MB cap
 const PRUNE_EVERY_N_WRITES = 20;
 const STALE_TMP_MS = 5 * 60 * 1000;
-const MAGIC = Buffer.from("INKTTS01", "ascii"); // 8 bytes
+const MAGIC_V1 = Buffer.from("INKTTS01", "ascii"); // 8 bytes
+const MAGIC_V2 = Buffer.from("INKTTS02", "ascii"); // 8 bytes (includes optional WordBoundary JSON)
 
 export interface CachedTtsAudio extends SynthesizedAudio {
   mime: string;
+  timings?: TtsWordBoundary[];
 }
 
 declare global {
@@ -39,28 +42,100 @@ function safeKeyToPath(cacheKey: string): string | null {
   return path.join(TTS_CACHE_DIR, `${cacheKey.toLowerCase()}.bin`);
 }
 
+const MAX_TIMINGS_BYTES = 256 * 1024;
+
 function encodeEnvelope(entry: CachedTtsAudio): Buffer {
   const mimeBuf = Buffer.from((entry.mime || "audio/mpeg").slice(0, 64), "ascii");
-  const header = Buffer.allocUnsafe(8 + 8 + 1 + mimeBuf.length);
-  MAGIC.copy(header, 0);
+  let timingsBuf: Buffer = Buffer.alloc(0);
+  if (Array.isArray(entry.timings) && entry.timings.length > 0) {
+    const candidate = Buffer.from(
+      JSON.stringify(
+        entry.timings
+          .slice(0, 300)
+          .map((t) => [t.offsetMs, t.durationMs, t.text])
+      ),
+      "utf8"
+    );
+    if (candidate.length <= MAX_TIMINGS_BYTES) {
+      timingsBuf = candidate;
+    }
+  }
+
+  const header = Buffer.allocUnsafe(
+    8 + 8 + 1 + mimeBuf.length + 4 + timingsBuf.length
+  );
+  MAGIC_V2.copy(header, 0);
   header.writeDoubleBE(entry.appliedRate, 8);
   header.writeUInt8(mimeBuf.length, 16);
   mimeBuf.copy(header, 17);
+  const timingsLenOffset = 17 + mimeBuf.length;
+  header.writeUInt32BE(timingsBuf.length, timingsLenOffset);
+  if (timingsBuf.length > 0) {
+    timingsBuf.copy(header, timingsLenOffset + 4);
+  }
   return Buffer.concat([header, entry.buffer]);
 }
 
 function decodeEnvelope(raw: Buffer): CachedTtsAudio | null {
   if (raw.length < 18) return null;
-  if (!raw.subarray(0, 8).equals(MAGIC)) return null;
+  const magic = raw.subarray(0, 8);
+  const isV1 = magic.equals(MAGIC_V1);
+  const isV2 = magic.equals(MAGIC_V2);
+  if (!isV1 && !isV2) return null;
+
   const appliedRate = raw.readDoubleBE(8);
   const mimeLen = raw.readUInt8(16);
   if (mimeLen === 0 || 17 + mimeLen >= raw.length) return null;
   const mime = raw.subarray(17, 17 + mimeLen).toString("ascii");
-  const buffer = raw.subarray(17 + mimeLen);
-  if (!Number.isFinite(appliedRate) || appliedRate <= 0 || buffer.length === 0) {
-    return null;
+  if (!Number.isFinite(appliedRate) || appliedRate <= 0) return null;
+
+  if (isV1) {
+    const buffer = raw.subarray(17 + mimeLen);
+    if (buffer.length === 0) return null;
+    return { buffer, appliedRate, mime };
   }
-  return { buffer, appliedRate, mime };
+
+  const timingsLenOffset = 17 + mimeLen;
+  if (timingsLenOffset + 4 >= raw.length) return null;
+  const timingsLen = raw.readUInt32BE(timingsLenOffset);
+  const audioOffset = timingsLenOffset + 4 + timingsLen;
+  if (audioOffset >= raw.length || timingsLen > MAX_TIMINGS_BYTES) return null;
+
+  let timings: TtsWordBoundary[] | undefined;
+  if (timingsLen > 0) {
+    try {
+      const parsed = JSON.parse(
+        raw.subarray(timingsLenOffset + 4, audioOffset).toString("utf8")
+      );
+      if (Array.isArray(parsed)) {
+        timings = parsed
+          .filter(
+            (item): item is [number, number, string] =>
+              Array.isArray(item) &&
+              item.length >= 3 &&
+              typeof item[0] === "number" &&
+              Number.isFinite(item[0]) &&
+              item[0] >= 0 &&
+              typeof item[1] === "number" &&
+              Number.isFinite(item[1]) &&
+              item[1] >= 0 &&
+              typeof item[2] === "string" &&
+              item[2].length > 0
+          )
+          .map(([offsetMs, durationMs, text]) => ({
+            offsetMs,
+            durationMs,
+            text,
+          }));
+      }
+    } catch {
+      // ignore corrupted timings metadata, audio is still usable
+    }
+  }
+
+  const buffer = raw.subarray(audioOffset);
+  if (buffer.length === 0) return null;
+  return { buffer, appliedRate, mime, ...(timings?.length ? { timings } : {}) };
 }
 
 function setMemCache(key: string, entry: CachedTtsAudio) {

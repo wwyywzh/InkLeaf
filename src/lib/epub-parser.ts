@@ -73,10 +73,39 @@ function decodeNumericEntity(cp: number): string {
   return "";
 }
 
-function stripHtmlToText(html: string): string {
-  return html
+export const TTS_HEADING_PREFIX = "\uE000H\uE001";
+
+function stripHtmlToText(
+  html: string,
+  opts: {
+    codeBlockMode?: "skip" | "announce" | "read";
+    preserveHeadingMarkers?: boolean;
+  } = {}
+): string {
+  let prepared = html
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ");
+
+  if (opts.codeBlockMode === "skip") {
+    prepared = prepared.replace(/<pre\b(?![^>]*\/>)[\s\S]*?<\/pre>/gi, "\n");
+  } else if (opts.codeBlockMode === "announce") {
+    prepared = prepared.replace(
+      /<pre\b(?![^>]*\/>)[\s\S]*?<\/pre>/gi,
+      "\n此处略过一段代码。\n"
+    );
+  }
+
+  if (opts.preserveHeadingMarkers) {
+    prepared = prepared.replace(
+      /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/gi,
+      (_m, inner: string) => {
+        const singleLine = inner.replace(/<br\s*\/?>/gi, " ");
+        return `\n${TTS_HEADING_PREFIX}${singleLine}\n`;
+      }
+    );
+  }
+
+  return prepared
     .replace(/<\/(p|div|h[1-6]|li|br|tr|blockquote)>/gi, "\n")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<[^>]+>/g, " ")
@@ -363,7 +392,11 @@ async function buildTocTitleMap(
 }
 
 export async function extractEpubChapters(
-  filePath: string
+  filePath: string,
+  opts: {
+    codeBlockMode?: "skip" | "announce" | "read";
+    preserveHeadingMarkers?: boolean;
+  } = {}
 ): Promise<EpubChapter[]> {
   const buf = fs.readFileSync(filePath);
   const zip = await loadEpubZip(buf);
@@ -396,7 +429,7 @@ export async function extractEpubChapters(
     if (!file) continue;
 
     const html = await file.async("string");
-    const text = stripHtmlToText(html);
+    const text = stripHtmlToText(html, opts);
     const title = tocMap.get(fullPath) || `第 ${i + 1} 节`;
 
     chapters.push({

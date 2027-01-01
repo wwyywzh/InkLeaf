@@ -12,8 +12,10 @@ import {
   AiUsageStats,
   Book,
   BookFormat,
+  BookTtsPreferences,
   Bookmark,
   DEFAULT_AI_SETTINGS,
+  DEFAULT_BOOK_TTS_PREFERENCES,
   DEFAULT_KOREADER_SETTINGS,
   DEFAULT_PDF_BOOK_PREFERENCES,
   DEFAULT_READER_SETTINGS,
@@ -32,6 +34,7 @@ import {
   ReadingStatus,
   Shelf,
   Tag,
+  TtsCodeBlockMode,
   TtsSettings,
 } from "./types";
 import { parseAnchorJson, sanitizeAnchor, serializeAnchor } from "./anchors";
@@ -219,6 +222,12 @@ export function getDb(): Database.Database {
     CREATE INDEX IF NOT EXISTS idx_koreader_sync_book ON koreader_sync_state(book_id);
 
     CREATE TABLE IF NOT EXISTS book_pdf_preferences (
+      book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+      prefs_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS book_tts_preferences (
       book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
       prefs_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL
@@ -2532,6 +2541,19 @@ function getSavedTtsSettingsRaw(): Partial<TtsSettings> {
   }
 }
 
+const VALID_TTS_CODE_BLOCK_MODES = new Set<TtsCodeBlockMode>([
+  "skip",
+  "announce",
+  "read",
+]);
+
+function normalizeCodeBlockMode(raw: unknown): TtsCodeBlockMode {
+  return typeof raw === "string" &&
+    VALID_TTS_CODE_BLOCK_MODES.has(raw as TtsCodeBlockMode)
+    ? (raw as TtsCodeBlockMode)
+    : DEFAULT_TTS_SETTINGS.codeBlockMode;
+}
+
 export function getTtsSettings(): TtsSettings {
   const saved = getSavedTtsSettingsRaw();
   return {
@@ -2568,6 +2590,41 @@ export function getTtsSettings(): TtsSettings {
       typeof saved.cleanTextForSpeech === "boolean"
         ? saved.cleanTextForSpeech
         : DEFAULT_TTS_SETTINGS.cleanTextForSpeech,
+    codeBlockMode: normalizeCodeBlockMode(saved.codeBlockMode),
+    resumeBacktrack:
+      typeof saved.resumeBacktrack === "boolean"
+        ? saved.resumeBacktrack
+        : DEFAULT_TTS_SETTINGS.resumeBacktrack,
+    sleepFadeOutSec:
+      typeof saved.sleepFadeOutSec === "number" &&
+      Number.isFinite(saved.sleepFadeOutSec)
+        ? Math.round(Math.max(0, Math.min(60, saved.sleepFadeOutSec)))
+        : DEFAULT_TTS_SETTINGS.sleepFadeOutSec,
+    semanticPauses:
+      typeof saved.semanticPauses === "boolean"
+        ? saved.semanticPauses
+        : DEFAULT_TTS_SETTINGS.semanticPauses,
+    autoLanguageVoice:
+      typeof saved.autoLanguageVoice === "boolean"
+        ? saved.autoLanguageVoice
+        : DEFAULT_TTS_SETTINGS.autoLanguageVoice,
+    autoEnglishVoice:
+      typeof saved.autoEnglishVoice === "string" && saved.autoEnglishVoice.trim()
+        ? saved.autoEnglishVoice.trim().slice(0, 120)
+        : DEFAULT_TTS_SETTINGS.autoEnglishVoice,
+    autoJapaneseVoice:
+      typeof saved.autoJapaneseVoice === "string" &&
+      saved.autoJapaneseVoice.trim()
+        ? saved.autoJapaneseVoice.trim().slice(0, 120)
+        : DEFAULT_TTS_SETTINGS.autoJapaneseVoice,
+    dialogueVoiceEnabled:
+      typeof saved.dialogueVoiceEnabled === "boolean"
+        ? saved.dialogueVoiceEnabled
+        : DEFAULT_TTS_SETTINGS.dialogueVoiceEnabled,
+    dialogueVoice:
+      typeof saved.dialogueVoice === "string" && saved.dialogueVoice.trim()
+        ? saved.dialogueVoice.trim().slice(0, 120)
+        : DEFAULT_TTS_SETTINGS.dialogueVoice,
     pronunciationRules: Array.isArray(saved.pronunciationRules)
       ? sanitizePronunciationRules(saved.pronunciationRules)
       : DEFAULT_TTS_SETTINGS.pronunciationRules,
@@ -2648,6 +2705,64 @@ export function saveTtsSettings(patch: Partial<TtsSettings>): TtsSettings {
         : typeof saved.cleanTextForSpeech === "boolean"
         ? saved.cleanTextForSpeech
         : DEFAULT_TTS_SETTINGS.cleanTextForSpeech,
+    codeBlockMode:
+      patch.codeBlockMode !== undefined
+        ? normalizeCodeBlockMode(patch.codeBlockMode)
+        : normalizeCodeBlockMode(saved.codeBlockMode),
+    resumeBacktrack:
+      typeof patch.resumeBacktrack === "boolean"
+        ? patch.resumeBacktrack
+        : typeof saved.resumeBacktrack === "boolean"
+        ? saved.resumeBacktrack
+        : DEFAULT_TTS_SETTINGS.resumeBacktrack,
+    sleepFadeOutSec:
+      typeof patch.sleepFadeOutSec === "number" &&
+      Number.isFinite(patch.sleepFadeOutSec)
+        ? Math.round(Math.max(0, Math.min(60, patch.sleepFadeOutSec)))
+        : typeof saved.sleepFadeOutSec === "number" &&
+          Number.isFinite(saved.sleepFadeOutSec)
+        ? Math.round(Math.max(0, Math.min(60, saved.sleepFadeOutSec)))
+        : DEFAULT_TTS_SETTINGS.sleepFadeOutSec,
+    semanticPauses:
+      typeof patch.semanticPauses === "boolean"
+        ? patch.semanticPauses
+        : typeof saved.semanticPauses === "boolean"
+        ? saved.semanticPauses
+        : DEFAULT_TTS_SETTINGS.semanticPauses,
+    autoLanguageVoice:
+      typeof patch.autoLanguageVoice === "boolean"
+        ? patch.autoLanguageVoice
+        : typeof saved.autoLanguageVoice === "boolean"
+        ? saved.autoLanguageVoice
+        : DEFAULT_TTS_SETTINGS.autoLanguageVoice,
+    autoEnglishVoice:
+      typeof patch.autoEnglishVoice === "string" &&
+      patch.autoEnglishVoice.trim()
+        ? patch.autoEnglishVoice.trim().slice(0, 120)
+        : typeof saved.autoEnglishVoice === "string" &&
+          saved.autoEnglishVoice.trim()
+        ? saved.autoEnglishVoice.trim().slice(0, 120)
+        : DEFAULT_TTS_SETTINGS.autoEnglishVoice,
+    autoJapaneseVoice:
+      typeof patch.autoJapaneseVoice === "string" &&
+      patch.autoJapaneseVoice.trim()
+        ? patch.autoJapaneseVoice.trim().slice(0, 120)
+        : typeof saved.autoJapaneseVoice === "string" &&
+          saved.autoJapaneseVoice.trim()
+        ? saved.autoJapaneseVoice.trim().slice(0, 120)
+        : DEFAULT_TTS_SETTINGS.autoJapaneseVoice,
+    dialogueVoiceEnabled:
+      typeof patch.dialogueVoiceEnabled === "boolean"
+        ? patch.dialogueVoiceEnabled
+        : typeof saved.dialogueVoiceEnabled === "boolean"
+        ? saved.dialogueVoiceEnabled
+        : DEFAULT_TTS_SETTINGS.dialogueVoiceEnabled,
+    dialogueVoice:
+      typeof patch.dialogueVoice === "string" && patch.dialogueVoice.trim()
+        ? patch.dialogueVoice.trim().slice(0, 120)
+        : typeof saved.dialogueVoice === "string" && saved.dialogueVoice.trim()
+        ? saved.dialogueVoice.trim().slice(0, 120)
+        : DEFAULT_TTS_SETTINGS.dialogueVoice,
     pronunciationRules:
       patch.pronunciationRules !== undefined
         ? sanitizePronunciationRules(patch.pronunciationRules)
@@ -2657,6 +2772,95 @@ export function saveTtsSettings(patch: Partial<TtsSettings>): TtsSettings {
   };
   setSettingRaw("tts_settings", JSON.stringify(merged));
   return getTtsSettings();
+}
+
+export function sanitizeBookTtsPreferences(
+  raw: unknown,
+  base: BookTtsPreferences = DEFAULT_BOOK_TTS_PREFERENCES
+): BookTtsPreferences {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ...base };
+  }
+  const obj = raw as Record<string, unknown>;
+  const out: BookTtsPreferences = { ...base };
+
+  if ("voice" in obj) {
+    if (obj.voice === null || obj.voice === "") {
+      out.voice = null;
+    } else if (typeof obj.voice === "string") {
+      const trimmed = obj.voice.trim().slice(0, 120);
+      out.voice = trimmed || null;
+    }
+  }
+  if ("rate" in obj) {
+    if (obj.rate === null) {
+      out.rate = null;
+    } else if (typeof obj.rate === "number" && Number.isFinite(obj.rate)) {
+      out.rate = Math.round(Math.max(0.5, Math.min(2.5, obj.rate)) * 100) / 100;
+    }
+  }
+  if ("pitch" in obj) {
+    if (obj.pitch === null) {
+      out.pitch = null;
+    } else if (typeof obj.pitch === "number" && Number.isFinite(obj.pitch)) {
+      out.pitch = Math.round(Math.max(-20, Math.min(20, obj.pitch)));
+    }
+  }
+  if ("autoLanguageVoice" in obj) {
+    if (obj.autoLanguageVoice === null) {
+      out.autoLanguageVoice = null;
+    } else if (typeof obj.autoLanguageVoice === "boolean") {
+      out.autoLanguageVoice = obj.autoLanguageVoice;
+    }
+  }
+  if ("dialogueVoiceEnabled" in obj) {
+    if (obj.dialogueVoiceEnabled === null) {
+      out.dialogueVoiceEnabled = null;
+    } else if (typeof obj.dialogueVoiceEnabled === "boolean") {
+      out.dialogueVoiceEnabled = obj.dialogueVoiceEnabled;
+    }
+  }
+  if ("dialogueVoice" in obj) {
+    if (obj.dialogueVoice === null || obj.dialogueVoice === "") {
+      out.dialogueVoice = null;
+    } else if (typeof obj.dialogueVoice === "string") {
+      const trimmed = obj.dialogueVoice.trim().slice(0, 120);
+      out.dialogueVoice = trimmed || null;
+    }
+  }
+  return out;
+}
+
+export function getBookTtsPreferences(bookId: string): BookTtsPreferences {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT prefs_json FROM book_tts_preferences WHERE book_id = ?`)
+    .get(bookId) as { prefs_json: string } | undefined;
+  if (!row?.prefs_json) return { ...DEFAULT_BOOK_TTS_PREFERENCES };
+  try {
+    return sanitizeBookTtsPreferences(JSON.parse(row.prefs_json));
+  } catch {
+    return { ...DEFAULT_BOOK_TTS_PREFERENCES };
+  }
+}
+
+export function saveBookTtsPreferences(
+  bookId: string,
+  patch: Partial<BookTtsPreferences>
+): BookTtsPreferences {
+  const current = getBookTtsPreferences(bookId);
+  const next = sanitizeBookTtsPreferences(patch, current);
+  const db = getDb();
+  db.prepare(
+    `
+    INSERT INTO book_tts_preferences (book_id, prefs_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(book_id) DO UPDATE SET
+      prefs_json = excluded.prefs_json,
+      updated_at = excluded.updated_at
+  `
+  ).run(bookId, JSON.stringify(next), Date.now());
+  return next;
 }
 
 // ─── OPDS Sources ───────────────────────────────────────────────────

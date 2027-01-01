@@ -6,12 +6,15 @@ import {
   BOOKS_DIR,
   getBookById,
   getBookPdfPassword,
+  getBookTtsPreferences,
   getPdfOcrPagesMap,
   getReaderSettings,
+  getTtsSettings,
 } from "@/lib/db";
 import { extractEpubChapters } from "@/lib/epub-parser";
 import { extractPdfPageRange } from "@/lib/pdf-parser";
-import { splitIntoTtsChunks } from "@/lib/tts-preprocess";
+import { splitIntoTtsChunkItems } from "@/lib/tts-preprocess";
+import type { TtsCodeBlockMode } from "@/lib/types";
 
 export const runtime = "nodejs";
 
@@ -41,6 +44,22 @@ export async function GET(
   const isPdf =
     book.format === "pdf" || book.file_path.toLowerCase().endsWith(".pdf");
   const textFilterRules = getReaderSettings().textFilterRules;
+  const ttsSettings = getTtsSettings();
+  const bookTtsPrefs = getBookTtsPreferences(id);
+
+  const rawCodeMode = req.nextUrl.searchParams.get("codeBlockMode");
+  const codeBlockMode: TtsCodeBlockMode =
+    rawCodeMode === "skip" || rawCodeMode === "announce" || rawCodeMode === "read"
+      ? rawCodeMode
+      : ttsSettings.codeBlockMode;
+
+  const dialogueParam = req.nextUrl.searchParams.get("dialogue");
+  const splitDialogue =
+    dialogueParam === "1"
+      ? true
+      : dialogueParam === "0"
+      ? false
+      : bookTtsPrefs.dialogueVoiceEnabled ?? ttsSettings.dialogueVoiceEnabled;
 
   try {
     if (isPdf) {
@@ -60,7 +79,12 @@ export async function GET(
         );
       }
       const current = pages[0];
-      const chunks = splitIntoTtsChunks(current.text, 170, textFilterRules);
+      const chunkItems = splitIntoTtsChunkItems(current.text, {
+        maxLen: 170,
+        textFilterRules,
+        splitDialogue,
+      });
+      const chunks = chunkItems.map((c) => c.text);
       const prevIdx = current.index > 0 ? current.index - 1 : null;
       const nextIdx = current.index < totalPages - 1 ? current.index + 1 : null;
       return NextResponse.json({
@@ -73,10 +97,14 @@ export async function GET(
         nextHref: nextIdx !== null ? `pdf:page:${nextIdx + 1}` : null,
         nextSpineIndex: nextIdx,
         chunks,
+        chunkItems,
       });
     }
 
-    const chapters = await extractEpubChapters(filePath);
+    const chapters = await extractEpubChapters(filePath, {
+      codeBlockMode,
+      preserveHeadingMarkers: true,
+    });
     if (chapters.length === 0) {
       return NextResponse.json({ error: "未能提取书籍章节内容" }, { status: 404 });
     }
@@ -85,7 +113,12 @@ export async function GET(
     if (pos === -1) pos = chapters.findIndex((c) => c.index > spineIndex);
     if (pos === -1) pos = chapters.length - 1;
     const current = chapters[pos];
-    const chunks = splitIntoTtsChunks(current.text, 170, textFilterRules);
+    const chunkItems = splitIntoTtsChunkItems(current.text, {
+      maxLen: 170,
+      textFilterRules,
+      splitDialogue,
+    });
+    const chunks = chunkItems.map((c) => c.text);
 
     return NextResponse.json({
       spineIndex: current.index,
@@ -98,6 +131,7 @@ export async function GET(
       nextSpineIndex:
         pos < chapters.length - 1 ? chapters[pos + 1].index : null,
       chunks,
+      chunkItems,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "提取书籍内容失败";

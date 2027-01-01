@@ -2,11 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookMarked,
   Headphones,
   ListMusic,
   Loader2,
   Pause,
   Play,
+  RotateCcw,
   Settings,
   SkipBack,
   SkipForward,
@@ -17,17 +19,25 @@ import {
   X,
 } from "lucide-react";
 import {
+  BookTtsPreferences,
   DEEPGRAM_TTS_VOICES,
+  DEFAULT_BOOK_TTS_PREFERENCES,
   DEFAULT_TTS_SETTINGS,
   EDGE_TTS_VOICES,
+  TtsChunkMeta,
   TtsPronunciationRule,
   TtsProvider,
   TtsSettingsPublic,
+  TtsWordBoundary,
 } from "@/lib/types";
 import {
+  buildSilentWavBytes,
+  computeSemanticPauseMs,
+  detectSentenceLanguage,
   estimateChunksDurationSeconds,
   formatBrowserPitch,
   preprocessTextForSpeech,
+  resolveVoiceForChunk,
 } from "@/lib/tts-preprocess";
 
 interface ChapterData {
@@ -40,6 +50,7 @@ interface ChapterData {
   nextHref: string | null;
   nextSpineIndex: number | null;
   chunks: string[];
+  chunkItems?: TtsChunkMeta[];
 }
 
 interface TtsPlayerBarProps {
@@ -147,16 +158,131 @@ function formatDurationShort(totalSeconds: number): string {
   return rem >= 10 ? `约 ${mins} 分 ${rem} 秒` : `约 ${mins} 分钟`;
 }
 
+function decodeTimingsHeader(raw: string | null): TtsWordBoundary[] {
+  if (!raw) return [];
+  try {
+    const bin = atob(raw);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const json = new TextDecoder("utf-8").decode(bytes);
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    const out: TtsWordBoundary[] = [];
+    for (const entry of parsed) {
+      if (!Array.isArray(entry) || entry.length < 3) continue;
+      const offsetMs = Number(entry[0]);
+      const durationMs = Number(entry[1]);
+      const text = typeof entry[2] === "string" ? entry[2] : "";
+      if (!Number.isFinite(offsetMs) || !text) continue;
+      out.push({
+        offsetMs: Math.max(0, offsetMs),
+        durationMs:
+          Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0,
+        text,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+interface KaraokeRange {
+  start: number;
+  end: number;
+  timingIndex: number;
+}
+
+function alignTimingsToSentence(
+  sentence: string,
+  timings: TtsWordBoundary[]
+): KaraokeRange[] | null {
+  if (!sentence || timings.length === 0) return null;
+  const lowerSentence = sentence.toLowerCase();
+  const ranges: KaraokeRange[] = [];
+  let cursor = 0;
+  let matched = 0;
+
+  for (let i = 0; i < timings.length; i++) {
+    const token = timings[i].text.trim();
+    if (!token) continue;
+    const lowerToken = token.toLowerCase();
+    const isAsciiWord = /^[a-z0-9]+$/i.test(token);
+
+    let idx = -1;
+    if (isAsciiWord) {
+      let searchFrom = cursor;
+      while (searchFrom < lowerSentence.length && searchFrom - cursor <= 48) {
+        const found = lowerSentence.indexOf(lowerToken, searchFrom);
+        if (found === -1 || found - cursor > 48) break;
+        const prevCh = found > 0 ? lowerSentence[found - 1] : "";
+        const nextCh = lowerSentence[found + lowerToken.length] || "";
+        if (!/[a-z0-9]/i.test(prevCh) && !/[a-z0-9]/i.test(nextCh)) {
+          idx = found;
+          break;
+        }
+        searchFrom = found + 1;
+      }
+    }
+    if (idx === -1) {
+      const rawIdx = lowerSentence.indexOf(lowerToken, cursor);
+      if (rawIdx !== -1 && rawIdx - cursor <= 48) {
+        idx = rawIdx;
+      }
+    }
+
+    if (idx !== -1) {
+      ranges.push({ start: idx, end: idx + token.length, timingIndex: i });
+      cursor = idx + token.length;
+      matched += 1;
+    }
+  }
+
+  // Only render karaoke spans if at least half of spoken tokens align cleanly
+  if (matched === 0 || matched < Math.ceil(timings.length * 0.45)) {
+    return null;
+  }
+  return ranges;
+}
+
+function setAudioPreservesPitch(audio: HTMLAudioElement, preserve: boolean) {
+  const el = audio as HTMLAudioElement & {
+    preservesPitch?: boolean;
+    mozPreservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+  };
+  if ("preservesPitch" in el) el.preservesPitch = preserve;
+  if ("mozPreservesPitch" in el) el.mozPreservesPitch = preserve;
+  if ("webkitPreservesPitch" in el) el.webkitPreservesPitch = preserve;
+}
+
+const EDGE_VOICE_ID_RE = /^[a-z]{2,3}-[A-Z]{2,4}-[a-zA-Z0-9-]+$/;
+
+function isVoiceCompatibleWithProvider(
+  voice: string | null,
+  provider: TtsProvider
+): voice is string {
+  if (!voice) return false;
+  const isEdgeFormat = EDGE_VOICE_ID_RE.test(voice);
+  if (provider === "edge") return isEdgeFormat;
+  if (provider === "deepgram") return !isEdgeFormat;
+  return false;
+}
+
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 const PAUSE_OPTIONS = [0, 200, 400, 600];
 const MAX_PREFETCH_ENTRIES = 24;
 const PREVIEW_SAMPLE_TEXT = "墨笺听书试听：纸墨留香，静享阅读时光。";
+const RESUME_BACKTRACK_THRESHOLD_MS = 8_000;
 
 type SleepMode = "off" | "15" | "30" | "45" | "60" | "chapter" | "3chapters";
 
 interface FetchedAudioResult {
   url: string | null;
   appliedRate: number;
+  timings: TtsWordBoundary[];
   empty?: boolean;
   cacheKey: string;
 }
@@ -201,9 +327,39 @@ export function TtsPlayerBar({
   const [cleanTextForSpeech, setCleanTextForSpeech] = useState(
     DEFAULT_TTS_SETTINGS.cleanTextForSpeech
   );
+  const [resumeBacktrack, setResumeBacktrack] = useState(
+    DEFAULT_TTS_SETTINGS.resumeBacktrack
+  );
+  const [sleepFadeOutSec, setSleepFadeOutSec] = useState(
+    DEFAULT_TTS_SETTINGS.sleepFadeOutSec
+  );
+  const [semanticPauses, setSemanticPauses] = useState(
+    DEFAULT_TTS_SETTINGS.semanticPauses
+  );
+  const [autoLanguageVoice, setAutoLanguageVoice] = useState(
+    DEFAULT_TTS_SETTINGS.autoLanguageVoice
+  );
+  const [autoEnglishVoice, setAutoEnglishVoice] = useState(
+    DEFAULT_TTS_SETTINGS.autoEnglishVoice
+  );
+  const [autoJapaneseVoice, setAutoJapaneseVoice] = useState(
+    DEFAULT_TTS_SETTINGS.autoJapaneseVoice
+  );
+  const [dialogueVoiceEnabled, setDialogueVoiceEnabled] = useState(
+    DEFAULT_TTS_SETTINGS.dialogueVoiceEnabled
+  );
+  const [dialogueVoice, setDialogueVoice] = useState(
+    DEFAULT_TTS_SETTINGS.dialogueVoice
+  );
   const [pronunciationRules, setPronunciationRules] = useState<
     TtsPronunciationRule[]
   >(DEFAULT_TTS_SETTINGS.pronunciationRules);
+
+  // Per-book TTS overrides (null = inherit global)
+  const [bookPrefs, setBookPrefs] = useState<BookTtsPreferences>(
+    DEFAULT_BOOK_TTS_PREFERENCES
+  );
+  const [bookOverrideMode, setBookOverrideMode] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
   const [chapter, setChapter] = useState<ChapterData | null>(null);
@@ -215,6 +371,11 @@ export function TtsPlayerBar({
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+
+  // WordBoundary karaoke state
+  const [activeTimings, setActiveTimings] = useState<TtsWordBoundary[]>([]);
+  const [activeWordIndex, setActiveWordIndex] = useState(-1);
+  const [activeVoiceBadge, setActiveVoiceBadge] = useState("");
 
   const [sleepMode, setSleepMode] = useState<SleepMode>("off");
   const [sleepMinutesLeft, setSleepMinutesLeft] = useState<number | null>(null);
@@ -236,6 +397,7 @@ export function TtsPlayerBar({
     new Map()
   );
   const objectUrlByKeyRef = useRef<Map<string, string>>(new Map());
+  const silentWavUrlCacheRef = useRef<Map<number, string>>(new Map());
   const cacheGenerationRef = useRef(0);
   const chapterPrefetchRef = useRef<Map<string, Promise<ChapterData>>>(
     new Map()
@@ -243,8 +405,9 @@ export function TtsPlayerBar({
   const mountedRef = useRef(true);
   const playSessionRef = useRef(0);
   const pauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const loadedSpineRef = useRef<number | null>(null);
+  const loadedChapterKeyRef = useRef<string | null>(null);
   const lastSettingsVersionRef = useRef(settingsVersion);
+  const lastDialogueSplitRef = useRef<boolean | null>(null);
   const shouldAutoPlayOnChapterLoadRef = useRef(false);
   const shouldStartFromBeginningRef = useRef(false);
   const emptySkipCountRef = useRef(0);
@@ -255,9 +418,47 @@ export function TtsPlayerBar({
   const lastSyncedPageVersionRef = useRef(pageSyncVersion);
   const lastStartFromTsRef = useRef<number>(0);
   const pendingStartTextRef = useRef<string | null>(null);
+  const pausedAtRef = useRef<number | null>(null);
+  const preserveNoticeOnceRef = useRef(false);
+  const activeAppliedRateRef = useRef(1);
+  const isSilentBridgeRef = useRef(false);
+
+  // Derived effective settings (per-book overrides layered over global settings)
+  const hasBookOverrides =
+    bookPrefs.voice !== null ||
+    bookPrefs.rate !== null ||
+    bookPrefs.pitch !== null ||
+    bookPrefs.autoLanguageVoice !== null ||
+    bookPrefs.dialogueVoiceEnabled !== null ||
+    bookPrefs.dialogueVoice !== null;
+
+  const globalActiveVoice =
+    provider === "edge"
+      ? edgeVoice
+      : provider === "deepgram"
+      ? deepgramVoice
+      : openaiVoice;
+
+  const effectiveActiveVoice = isVoiceCompatibleWithProvider(
+    bookPrefs.voice,
+    provider
+  )
+    ? bookPrefs.voice
+    : globalActiveVoice;
+
+  const effectiveRate = bookPrefs.rate ?? rate;
+  const effectivePitch = bookPrefs.pitch ?? pitch;
+  const effectiveAutoLanguageVoice =
+    bookPrefs.autoLanguageVoice ?? autoLanguageVoice;
+  const effectiveDialogueVoiceEnabled =
+    bookPrefs.dialogueVoiceEnabled ?? dialogueVoiceEnabled;
+  const effectiveDialogueVoice = bookPrefs.dialogueVoice || dialogueVoice;
+  // Dialogue dual-voice splitting is Edge-only; avoid fragmenting paragraphs on other providers
+  const isEdgeDialogueActive =
+    provider === "edge" && effectiveDialogueVoiceEnabled;
 
   // Refs for callback props & non-restart playback settings (prevents parent re-renders
-  // or toggling sleep/pause/fallback/volume from tearing down or restarting active audio)
+  // or toggling sleep/pause/fallback/volume/speed from tearing down or restarting active audio)
   const getVisiblePageAnchorRef = useRef(getVisiblePageAnchor);
   getVisiblePageAnchorRef.current = getVisiblePageAnchor;
   const onSentenceChangeRef = useRef(onSentenceChange);
@@ -267,12 +468,22 @@ export function TtsPlayerBar({
   const onAdvanceChapterRef = useRef(onAdvanceChapter);
   onAdvanceChapterRef.current = onAdvanceChapter;
 
+  const providerRef = useRef(provider);
+  providerRef.current = provider;
+  const effectiveRateRef = useRef(effectiveRate);
+  effectiveRateRef.current = effectiveRate;
   const volumeRef = useRef(volume);
   volumeRef.current = volume;
   const sleepModeRef = useRef(sleepMode);
   sleepModeRef.current = sleepMode;
+  const sleepFadeOutSecRef = useRef(sleepFadeOutSec);
+  sleepFadeOutSecRef.current = sleepFadeOutSec;
   const sentencePauseMsRef = useRef(sentencePauseMs);
   sentencePauseMsRef.current = sentencePauseMs;
+  const semanticPausesRef = useRef(semanticPauses);
+  semanticPausesRef.current = semanticPauses;
+  const resumeBacktrackRef = useRef(resumeBacktrack);
+  resumeBacktrackRef.current = resumeBacktrack;
   const fallbackToBrowserRef = useRef(fallbackToBrowser);
   fallbackToBrowserRef.current = fallbackToBrowser;
   const cleanTextForSpeechRef = useRef(cleanTextForSpeech);
@@ -285,13 +496,8 @@ export function TtsPlayerBar({
   chapterRef.current = chapter;
   const chunkIndexRef = useRef(chunkIndex);
   chunkIndexRef.current = chunkIndex;
-
-  const activeVoice =
-    provider === "edge"
-      ? edgeVoice
-      : provider === "deepgram"
-      ? deepgramVoice
-      : openaiVoice;
+  const isEdgeDialogueActiveRef = useRef(isEdgeDialogueActive);
+  isEdgeDialogueActiveRef.current = isEdgeDialogueActive;
 
   const rulesSignature = useMemo(
     () =>
@@ -304,58 +510,184 @@ export function TtsPlayerBar({
     [cleanTextForSpeech, pronunciationRules]
   );
 
+  const resolveChunkVoice = useCallback(
+    (
+      text: string,
+      meta?: TtsChunkMeta | null
+    ): { voice: string; badge: string } => {
+      if (provider === "edge") {
+        return resolveVoiceForChunk({
+          text,
+          kind: meta?.kind,
+          narratorVoice: effectiveActiveVoice,
+          autoLanguageVoice: effectiveAutoLanguageVoice,
+          autoEnglishVoice,
+          autoJapaneseVoice,
+          dialogueVoiceEnabled: effectiveDialogueVoiceEnabled,
+          dialogueVoice: effectiveDialogueVoice,
+        });
+      }
+      return {
+        voice: effectiveActiveVoice,
+        badge: meta?.kind === "heading" ? "标题" : "",
+      };
+    },
+    [
+      provider,
+      effectiveActiveVoice,
+      effectiveAutoLanguageVoice,
+      autoEnglishVoice,
+      autoJapaneseVoice,
+      effectiveDialogueVoiceEnabled,
+      effectiveDialogueVoice,
+    ]
+  );
+
+  const getCurrentOutputVolume = useCallback(() => {
+    const base = Math.max(0, Math.min(1, volumeRef.current));
+    const deadline = sleepDeadlineRef.current;
+    const fadeMs = Math.max(0, sleepFadeOutSecRef.current) * 1000;
+    if (deadline && fadeMs > 0) {
+      const rem = deadline - Date.now();
+      if (rem <= 0) return 0;
+      if (rem < fadeMs) {
+        return Math.max(0, Math.min(1, base * (rem / fadeMs)));
+      }
+    }
+    return base;
+  }, []);
+
+  const getSilentWavUrl = useCallback((pauseMs: number): string => {
+    const bucketMs = Math.max(50, Math.min(1200, Math.round(pauseMs / 50) * 50));
+    const cached = silentWavUrlCacheRef.current.get(bucketMs);
+    if (cached) return cached;
+    const bytes = buildSilentWavBytes(bucketMs);
+    const url = URL.createObjectURL(
+      new Blob([new Uint8Array(bytes)], { type: "audio/wav" })
+    );
+    silentWavUrlCacheRef.current.set(bucketMs, url);
+    return url;
+  }, []);
+
+  const revokeSilentWavUrls = useCallback(() => {
+    for (const url of silentWavUrlCacheRef.current.values()) {
+      URL.revokeObjectURL(url);
+    }
+    silentWavUrlCacheRef.current.clear();
+  }, []);
+
   // Apply live volume change to active HTMLAudioElement without restarting playback
   useEffect(() => {
     if (audioRef.current) {
-      audioRef.current.volume = Math.max(0, Math.min(1, volume));
+      audioRef.current.volume = getCurrentOutputVolume();
     }
     if (previewAudioRef.current) {
       previewAudioRef.current.volume = Math.max(0, Math.min(1, volume));
     }
-  }, [volume]);
+  }, [volume, getCurrentOutputVolume]);
 
-  // Load saved TTS settings when opened or after SettingsModal closes
+  // Apply live speed change seamlessly to active cloud HTMLAudioElement without restarting or re-fetching
+  useEffect(() => {
+    if (provider === "browser") return;
+    const audio = audioRef.current;
+    if (!audio || isSilentBridgeRef.current) return;
+    const applied = activeAppliedRateRef.current || 1;
+    const playbackRate = Math.max(0.5, Math.min(2.5, effectiveRate / applied));
+    setAudioPreservesPitch(audio, true);
+    audio.defaultPlaybackRate = playbackRate;
+    audio.playbackRate = playbackRate;
+  }, [effectiveRate, provider]);
+
+  // Load saved global TTS settings + per-book TTS preferences when opened or SettingsModal closes
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    fetch("/api/settings", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((data: { tts?: TtsSettingsPublic }) => {
-        if (cancelled) return;
-        if (data.tts) {
-          setProvider(data.tts.provider);
-          setEdgeVoice(data.tts.edgeVoice);
-          setOpenaiVoice(data.tts.openaiVoice);
-          setDeepgramVoice(data.tts.deepgramVoice);
-          setRate(data.tts.rate);
-          setPitch(data.tts.pitch ?? DEFAULT_TTS_SETTINGS.pitch);
-          setDraftPitch(null);
-          setVolume(data.tts.volume ?? DEFAULT_TTS_SETTINGS.volume);
-          setSentencePauseMs(
-            data.tts.sentencePauseMs ?? DEFAULT_TTS_SETTINGS.sentencePauseMs
-          );
-          setFallbackToBrowser(
-            data.tts.fallbackToBrowser ?? DEFAULT_TTS_SETTINGS.fallbackToBrowser
-          );
-          setCleanTextForSpeech(
-            data.tts.cleanTextForSpeech ??
-              DEFAULT_TTS_SETTINGS.cleanTextForSpeech
-          );
-          setPronunciationRules(
-            Array.isArray(data.tts.pronunciationRules)
-              ? data.tts.pronunciationRules
-              : DEFAULT_TTS_SETTINGS.pronunciationRules
-          );
+    setSettingsLoaded(false);
+    Promise.all([
+      fetch("/api/settings", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : {}))
+        .catch(() => ({})),
+      fetch(`/api/books/${bookId}/tts-prefs`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : {}))
+        .catch(() => ({})),
+    ])
+      .then(
+        ([settingsData, prefsData]: [
+          { tts?: TtsSettingsPublic },
+          { prefs?: BookTtsPreferences },
+        ]) => {
+          if (cancelled) return;
+          if (settingsData.tts) {
+            const t = settingsData.tts;
+            setProvider(t.provider);
+            setEdgeVoice(t.edgeVoice);
+            setOpenaiVoice(t.openaiVoice);
+            setDeepgramVoice(t.deepgramVoice);
+            setRate(t.rate);
+            setPitch(t.pitch ?? DEFAULT_TTS_SETTINGS.pitch);
+            setDraftPitch(null);
+            setVolume(t.volume ?? DEFAULT_TTS_SETTINGS.volume);
+            setSentencePauseMs(
+              t.sentencePauseMs ?? DEFAULT_TTS_SETTINGS.sentencePauseMs
+            );
+            setFallbackToBrowser(
+              t.fallbackToBrowser ?? DEFAULT_TTS_SETTINGS.fallbackToBrowser
+            );
+            setCleanTextForSpeech(
+              t.cleanTextForSpeech ?? DEFAULT_TTS_SETTINGS.cleanTextForSpeech
+            );
+            setResumeBacktrack(
+              t.resumeBacktrack ?? DEFAULT_TTS_SETTINGS.resumeBacktrack
+            );
+            setSleepFadeOutSec(
+              t.sleepFadeOutSec ?? DEFAULT_TTS_SETTINGS.sleepFadeOutSec
+            );
+            setSemanticPauses(
+              t.semanticPauses ?? DEFAULT_TTS_SETTINGS.semanticPauses
+            );
+            setAutoLanguageVoice(
+              t.autoLanguageVoice ?? DEFAULT_TTS_SETTINGS.autoLanguageVoice
+            );
+            setAutoEnglishVoice(
+              t.autoEnglishVoice ?? DEFAULT_TTS_SETTINGS.autoEnglishVoice
+            );
+            setAutoJapaneseVoice(
+              t.autoJapaneseVoice ?? DEFAULT_TTS_SETTINGS.autoJapaneseVoice
+            );
+            setDialogueVoiceEnabled(
+              t.dialogueVoiceEnabled ??
+                DEFAULT_TTS_SETTINGS.dialogueVoiceEnabled
+            );
+            setDialogueVoice(
+              t.dialogueVoice ?? DEFAULT_TTS_SETTINGS.dialogueVoice
+            );
+            setPronunciationRules(
+              Array.isArray(t.pronunciationRules)
+                ? t.pronunciationRules
+                : DEFAULT_TTS_SETTINGS.pronunciationRules
+            );
+          }
+          const loadedPrefs: BookTtsPreferences = prefsData.prefs
+            ? { ...DEFAULT_BOOK_TTS_PREFERENCES, ...prefsData.prefs }
+            : { ...DEFAULT_BOOK_TTS_PREFERENCES };
+          setBookPrefs(loadedPrefs);
+          const anyOverride =
+            loadedPrefs.voice !== null ||
+            loadedPrefs.rate !== null ||
+            loadedPrefs.pitch !== null ||
+            loadedPrefs.autoLanguageVoice !== null ||
+            loadedPrefs.dialogueVoiceEnabled !== null ||
+            loadedPrefs.dialogueVoice !== null;
+          setBookOverrideMode(anyOverride);
         }
-      })
-      .catch(() => {})
+      )
       .finally(() => {
         if (!cancelled) setSettingsLoaded(true);
       });
     return () => {
       cancelled = true;
     };
-  }, [open, settingsVersion]);
+  }, [open, bookId, settingsVersion]);
 
   const stopPreview = useCallback(() => {
     previewSessionRef.current += 1;
@@ -420,39 +752,73 @@ export function TtsPlayerBar({
       navigator.mediaSession.setActionHandler("pause", null);
       navigator.mediaSession.setActionHandler("previoustrack", null);
       navigator.mediaSession.setActionHandler("nexttrack", null);
+      navigator.mediaSession.setActionHandler("seekbackward", null);
+      navigator.mediaSession.setActionHandler("seekforward", null);
     } catch {
       // ignore unsupported MediaSession handlers
     }
   }, []);
 
-  const stopPlayback = useCallback(() => {
-    playSessionRef.current += 1;
-    clearPauseTimer();
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.removeAttribute("src");
-      audioRef.current.load();
-    }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-    setPlaying(false);
-    setLoadingAudio(false);
-  }, [clearPauseTimer]);
+  const stopPlayback = useCallback(
+    (recordPauseTimestamp = true) => {
+      if (recordPauseTimestamp && playingRef.current) {
+        pausedAtRef.current = Date.now();
+      } else if (!recordPauseTimestamp) {
+        pausedAtRef.current = null;
+      }
+      playSessionRef.current += 1;
+      isSilentBridgeRef.current = false;
+      clearPauseTimer();
+      if (audioRef.current) {
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
+        audioRef.current.onloadedmetadata = null;
+        audioRef.current.pause();
+        audioRef.current.removeAttribute("src");
+        audioRef.current.load();
+        audioRef.current.volume = Math.max(0, Math.min(1, volumeRef.current));
+      }
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      setActiveTimings([]);
+      setActiveWordIndex(-1);
+      setPlaying(false);
+      setLoadingAudio(false);
+    },
+    [clearPauseTimer]
+  );
 
-  // Clear cached audio & reload chapter chunks when settings (e.g. textFilterRules) change
+  // Clear cached audio & reload chapter chunks when settings (e.g. textFilterRules, codeBlockMode) change
   useEffect(() => {
     if (!open) return;
     if (settingsVersion !== lastSettingsVersionRef.current) {
       lastSettingsVersionRef.current = settingsVersion;
       clearAudioCache(true);
       chapterPrefetchRef.current.clear();
-      if (loadedSpineRef.current !== null) {
-        loadedSpineRef.current = null;
+      if (loadedChapterKeyRef.current !== null) {
+        loadedChapterKeyRef.current = null;
         setChapterReloadNonce((n) => n + 1);
       }
     }
   }, [open, settingsVersion, clearAudioCache]);
+
+  // Reload chapter chunks if Edge dialogue splitting mode toggles while open
+  useEffect(() => {
+    if (!open || !settingsLoaded) return;
+    if (lastDialogueSplitRef.current === null) {
+      lastDialogueSplitRef.current = isEdgeDialogueActive;
+      return;
+    }
+    if (lastDialogueSplitRef.current !== isEdgeDialogueActive) {
+      lastDialogueSplitRef.current = isEdgeDialogueActive;
+      chapterPrefetchRef.current.clear();
+      if (loadedChapterKeyRef.current !== null) {
+        loadedChapterKeyRef.current = null;
+        setChapterReloadNonce((n) => n + 1);
+      }
+    }
+  }, [open, settingsLoaded, isEdgeDialogueActive]);
 
   // Clear audio cache if local pronunciation/clean rules change
   useEffect(() => {
@@ -474,6 +840,41 @@ export function TtsPlayerBar({
     onActiveSentenceChangeRef.current?.(active, chunkIndex, chapter.chunks.length);
   }, [open, playing, chapter, chunkIndex]);
 
+  // Track WordBoundary karaoke word index via requestAnimationFrame while playing
+  useEffect(() => {
+    if (!open || !playing || activeTimings.length === 0 || scrubChunkIndex !== null) {
+      setActiveWordIndex(-1);
+      return;
+    }
+    let rafId = 0;
+    let lastWordIdx = -1;
+
+    const tick = () => {
+      const audio = audioRef.current;
+      if (audio && !audio.paused && !isSilentBridgeRef.current) {
+        const posMs = audio.currentTime * 1000;
+        let idx = -1;
+        for (let i = 0; i < activeTimings.length; i++) {
+          if (activeTimings[i].offsetMs <= posMs + 35) {
+            idx = i;
+          } else {
+            break;
+          }
+        }
+        if (idx !== lastWordIdx) {
+          lastWordIdx = idx;
+          setActiveWordIndex(idx);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [open, playing, activeTimings, scrubChunkIndex]);
+
   // Scroll active sentence into view whenever queue drawer opens or chunk advances
   useEffect(() => {
     if (showQueueDrawer && queueActiveItemRef.current) {
@@ -487,18 +888,22 @@ export function TtsPlayerBar({
   // Reset state whenever player transitions to closed (isolated from callback prop changes)
   useEffect(() => {
     if (open) return;
-    stopPlayback();
+    stopPlayback(false);
     stopPreview();
     clearAudioCache(false);
+    revokeSilentWavUrls();
     chapterPrefetchRef.current.clear();
     resetMediaSession();
-    loadedSpineRef.current = null;
+    loadedChapterKeyRef.current = null;
+    lastDialogueSplitRef.current = null;
     shouldAutoPlayOnChapterLoadRef.current = false;
     shouldStartFromBeginningRef.current = false;
     emptySkipCountRef.current = 0;
     consecutiveEmptyChunkCountRef.current = 0;
     chapterSpokeAnyChunkRef.current = false;
     pendingStartTextRef.current = null;
+    pausedAtRef.current = null;
+    preserveNoticeOnceRef.current = false;
     setSettingsLoaded(false);
     setSleepMode("off");
     setSleepMinutesLeft(null);
@@ -510,30 +915,48 @@ export function TtsPlayerBar({
     setScrubChunkIndex(null);
     setDraftPitch(null);
     setNotice("");
+    setActiveVoiceBadge("");
     onActiveSentenceChangeRef.current?.(null, 0, 0);
-  }, [open, stopPlayback, stopPreview, clearAudioCache, resetMediaSession]);
+  }, [
+    open,
+    stopPlayback,
+    stopPreview,
+    clearAudioCache,
+    revokeSilentWavUrls,
+    resetMediaSession,
+  ]);
 
   // Unmount-only teardown (never fires on parent re-renders while open)
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      stopPlayback();
+      stopPlayback(false);
       stopPreview();
       clearAudioCache(false);
+      revokeSilentWavUrls();
       chapterPrefetchRef.current.clear();
       resetMediaSession();
       onActiveSentenceChangeRef.current?.(null, 0, 0);
     };
-  }, [stopPlayback, stopPreview, clearAudioCache, resetMediaSession]);
+  }, [
+    stopPlayback,
+    stopPreview,
+    clearAudioCache,
+    revokeSilentWavUrls,
+    resetMediaSession,
+  ]);
 
-  // Sleep timer tick (minutes or chapter countdown)
+  // Sleep timer tick (minutes with smooth fade-out, or chapter countdown)
   useEffect(() => {
     if (!open || sleepMode === "off") {
       sleepDeadlineRef.current = null;
       sleepChaptersLeftRef.current = null;
       setSleepMinutesLeft(null);
       setSleepChaptersLeft(null);
+      if (audioRef.current) {
+        audioRef.current.volume = Math.max(0, Math.min(1, volumeRef.current));
+      }
       return;
     }
     if (sleepMode === "chapter" || sleepMode === "3chapters") {
@@ -542,6 +965,9 @@ export function TtsPlayerBar({
       const count = sleepMode === "3chapters" ? 3 : 1;
       sleepChaptersLeftRef.current = count;
       setSleepChaptersLeft(count);
+      if (audioRef.current) {
+        audioRef.current.volume = Math.max(0, Math.min(1, volumeRef.current));
+      }
       return;
     }
     sleepChaptersLeftRef.current = null;
@@ -554,14 +980,30 @@ export function TtsPlayerBar({
       if (!sleepDeadlineRef.current) return;
       const remainingMs = sleepDeadlineRef.current - Date.now();
       if (remainingMs <= 0) {
-        stopPlayback();
+        stopPlayback(false);
+        sleepDeadlineRef.current = null;
         setSleepMode("off");
         setSleepMinutesLeft(null);
-        sleepDeadlineRef.current = null;
-      } else {
-        setSleepMinutesLeft(Math.ceil(remainingMs / 60_000));
+        setNotice("睡眠定时已到，已柔和停止听书");
+        return;
       }
-    }, 10_000);
+
+      setSleepMinutesLeft(Math.ceil(remainingMs / 60_000));
+      const fadeMs = Math.max(0, sleepFadeOutSecRef.current) * 1000;
+      if (
+        fadeMs > 0 &&
+        remainingMs <= fadeMs &&
+        audioRef.current &&
+        playingRef.current &&
+        !isSilentBridgeRef.current
+      ) {
+        const factor = Math.max(0.02, remainingMs / fadeMs);
+        audioRef.current.volume = Math.max(
+          0,
+          Math.min(1, volumeRef.current * factor)
+        );
+      }
+    }, 1000);
 
     return () => clearInterval(timer);
   }, [open, sleepMode, stopPlayback]);
@@ -571,10 +1013,12 @@ export function TtsPlayerBar({
     if (!open || !startFromText || !startFromText.text.trim()) return;
     if (startFromText.ts === lastStartFromTsRef.current) return;
     lastStartFromTsRef.current = startFromText.ts;
+    pausedAtRef.current = null;
 
+    const currentChapterKey = `${bookId}:${spineIndex}`;
     if (
       chapter &&
-      loadedSpineRef.current === spineIndex &&
+      loadedChapterKeyRef.current === currentChapterKey &&
       chapter.chunks.length > 0
     ) {
       const pageRatio = getVisiblePageAnchorRef.current?.().pageRatio ?? 0;
@@ -591,16 +1035,22 @@ export function TtsPlayerBar({
       pendingStartTextRef.current = startFromText.text;
       shouldAutoPlayOnChapterLoadRef.current = true;
     }
-  }, [open, startFromText, chapter, spineIndex]);
+  }, [open, bookId, startFromText, chapter, spineIndex]);
 
   const fetchChapterData = useCallback(
-    (targetBookId: string, targetSpine: number): Promise<ChapterData> => {
-      const key = `${targetBookId}:${targetSpine}`;
+    (
+      targetBookId: string,
+      targetSpine: number,
+      splitDialogue: boolean
+    ): Promise<ChapterData> => {
+      const key = `${targetBookId}:${targetSpine}:${splitDialogue ? 1 : 0}`;
       const existing = chapterPrefetchRef.current.get(key);
       if (existing) return existing;
 
       const promise = fetch(
-        `/api/books/${targetBookId}/chapter?spineIndex=${targetSpine}`,
+        `/api/books/${targetBookId}/chapter?spineIndex=${targetSpine}&dialogue=${
+          splitDialogue ? "1" : "0"
+        }`,
         { cache: "no-store" }
       )
         .then(async (r) => {
@@ -623,23 +1073,25 @@ export function TtsPlayerBar({
     []
   );
 
-  // Fetch chapter sentences whenever spineIndex or chapterReloadNonce changes while player is open
+  // Fetch chapter sentences whenever bookId, spineIndex, or chapterReloadNonce changes while player is open
   useEffect(() => {
-    if (!open) return;
-    if (loadedSpineRef.current === spineIndex && chapter) return;
+    if (!open || !settingsLoaded) return;
+    const targetChapterKey = `${bookId}:${spineIndex}`;
+    if (loadedChapterKeyRef.current === targetChapterKey && chapter) return;
 
     let cancelled = false;
     const wasPlaying = playingRef.current;
     setLoadingChapter(true);
     setError("");
     setNotice("");
-    stopPlayback();
+    pausedAtRef.current = null;
+    stopPlayback(false);
     clearAudioCache(false);
 
-    fetchChapterData(bookId, spineIndex)
+    fetchChapterData(bookId, spineIndex, isEdgeDialogueActiveRef.current)
       .then((data) => {
         if (cancelled) return;
-        loadedSpineRef.current = spineIndex;
+        loadedChapterKeyRef.current = targetChapterKey;
         setChapter(data);
         lastSyncedPageVersionRef.current = pageSyncVersion;
         consecutiveEmptyChunkCountRef.current = 0;
@@ -703,30 +1155,32 @@ export function TtsPlayerBar({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, bookId, spineIndex, chapterReloadNonce]);
+  }, [open, settingsLoaded, bookId, spineIndex, chapterReloadNonce]);
 
   // Re-align TTS chunk index when the user manually turns pages within the same chapter
   useEffect(() => {
     if (!open || !chapter || chapter.chunks.length === 0) return;
-    if (loadedSpineRef.current !== spineIndex) return;
+    if (loadedChapterKeyRef.current !== `${bookId}:${spineIndex}`) return;
     if (lastSyncedPageVersionRef.current === pageSyncVersion) return;
     lastSyncedPageVersionRef.current = pageSyncVersion;
+    pausedAtRef.current = null;
 
     if (!getVisiblePageAnchorRef.current) return;
     const { visibleText, pageRatio } = getVisiblePageAnchorRef.current();
     const matchedIdx = findBestChunkIndex(chapter.chunks, visibleText, pageRatio);
     setChunkIndex((prev) => (prev === matchedIdx ? prev : matchedIdx));
-  }, [open, chapter, spineIndex, pageSyncVersion]);
+  }, [open, bookId, chapter, spineIndex, pageSyncVersion]);
 
   const fetchAudioUrl = useCallback(
     (
       text: string,
       p: TtsProvider,
       voice: string,
-      speed: number,
       pitchHz: number
     ): Promise<FetchedAudioResult> => {
-      const key = `${p}|${voice}|${speed.toFixed(2)}|${pitchHz}|${rulesSignature}|${text}`;
+      // Cloud audio is synthesized & cached at canonical 1.0x (clientRateControl: true)
+      // so speed changes apply instantaneously via playbackRate without re-fetching.
+      const key = `${p}|${voice}|${pitchHz}|${rulesSignature}|${text}`;
       const existing = prefetchCacheRef.current.get(key);
       if (existing) {
         prefetchCacheRef.current.delete(key);
@@ -764,7 +1218,8 @@ export function TtsPlayerBar({
           text,
           provider: p,
           voice,
-          rate: speed,
+          rate: 1.0,
+          clientRateControl: true,
           pitch: pitchHz,
           cleanTextForSpeech: cleanTextForSpeechRef.current,
           pronunciationRules: pronunciationRulesRef.current,
@@ -772,7 +1227,13 @@ export function TtsPlayerBar({
       })
         .then(async (res) => {
           if (res.status === 204 || res.headers.get("X-TTS-Empty") === "1") {
-            return { url: null, appliedRate: speed, empty: true, cacheKey: key };
+            return {
+              url: null,
+              appliedRate: 1,
+              timings: [],
+              empty: true,
+              cacheKey: key,
+            };
           }
           if (!res.ok) {
             const data = await res.json().catch(() => ({}));
@@ -780,15 +1241,22 @@ export function TtsPlayerBar({
           }
           const headerRate = Number(res.headers.get("X-TTS-Audio-Rate"));
           const appliedRate =
-            Number.isFinite(headerRate) && headerRate > 0 ? headerRate : speed;
+            Number.isFinite(headerRate) && headerRate > 0 ? headerRate : 1;
+          const timings = decodeTimingsHeader(res.headers.get("X-TTS-Timings"));
           const blob = await res.blob();
           // Guard against cache invalidation / unmount while fetch was in flight
           if (!mountedRef.current || cacheGenerationRef.current !== generation) {
-            return { url: null, appliedRate, empty: false, cacheKey: key };
+            return {
+              url: null,
+              appliedRate,
+              timings: [],
+              empty: false,
+              cacheKey: key,
+            };
           }
           const url = URL.createObjectURL(blob);
           objectUrlByKeyRef.current.set(key, url);
-          return { url, appliedRate, cacheKey: key };
+          return { url, appliedRate, timings, cacheKey: key };
         })
         .catch((err) => {
           if (cacheGenerationRef.current === generation) {
@@ -827,10 +1295,11 @@ export function TtsPlayerBar({
           if (mode === "chapter" || mode === "3chapters") {
             const left = (sleepChaptersLeftRef.current ?? 1) - 1;
             if (left <= 0) {
-              stopPlayback();
+              stopPlayback(false);
               setSleepMode("off");
               setSleepChaptersLeft(null);
               sleepChaptersLeftRef.current = null;
+              setNotice("定时章节已播完，已暂停听书");
               return;
             }
             sleepChaptersLeftRef.current = left;
@@ -839,7 +1308,7 @@ export function TtsPlayerBar({
         } else {
           emptySkipCountRef.current += 1;
           if (emptySkipCountRef.current >= 10) {
-            stopPlayback();
+            stopPlayback(false);
             emptySkipCountRef.current = 0;
             setError("连续多章无可朗读正文，已停止听书");
             return;
@@ -851,12 +1320,53 @@ export function TtsPlayerBar({
           shouldStartFromBeginningRef.current = true;
           onAdvanceChapterRef.current(chap.nextHref, chap.nextSpineIndex);
         } else {
-          stopPlayback();
+          stopPlayback(false);
         }
       };
 
-      const pauseMs = sentencePauseMsRef.current;
-      if (!immediate && pauseMs > 0 && curIdx + 1 < chap.chunks.length) {
+      const pauseMs = computeSemanticPauseMs(
+        sentencePauseMsRef.current,
+        chap.chunkItems?.[curIdx],
+        semanticPausesRef.current
+      );
+
+      if (!immediate && pauseMs >= 40 && curIdx + 1 < chap.chunks.length) {
+        // Use a tiny silent WAV on the same <audio> element so iOS/Android lock-screen
+        // audio session stays continuously active instead of suffering setTimeout suspension.
+        if (providerRef.current !== "browser" && audioRef.current) {
+          const audio = audioRef.current;
+          const silentUrl = getSilentWavUrl(pauseMs);
+          let settled = false;
+          const finishBridge = (fallbackDelay: boolean) => {
+            if (settled || playSessionRef.current !== session) return;
+            settled = true;
+            isSilentBridgeRef.current = false;
+            audio.onended = null;
+            audio.onerror = null;
+            audio.onloadedmetadata = null;
+            if (fallbackDelay) {
+              clearPauseTimer();
+              pauseTimerRef.current = setTimeout(() => {
+                pauseTimerRef.current = null;
+                advance();
+              }, pauseMs);
+            } else {
+              advance();
+            }
+          };
+
+          isSilentBridgeRef.current = true;
+          setActiveWordIndex(-1);
+          audio.onloadedmetadata = null;
+          audio.defaultPlaybackRate = 1;
+          audio.playbackRate = 1;
+          audio.src = silentUrl;
+          audio.onended = () => finishBridge(false);
+          audio.onerror = () => finishBridge(false);
+          audio.play().catch(() => finishBridge(true));
+          return;
+        }
+
         clearPauseTimer();
         pauseTimerRef.current = setTimeout(() => {
           pauseTimerRef.current = null;
@@ -866,7 +1376,7 @@ export function TtsPlayerBar({
         advance();
       }
     },
-    [clearPauseTimer, stopPlayback]
+    [clearPauseTimer, getSilentWavUrl, stopPlayback]
   );
 
   const speakWithBrowser = useCallback(
@@ -900,18 +1410,25 @@ export function TtsPlayerBar({
 
       consecutiveEmptyChunkCountRef.current = 0;
       chapterSpokeAnyChunkRef.current = true;
+      setActiveTimings([]);
+      setActiveWordIndex(-1);
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(spoken);
       utterance.rate = speed;
       utterance.pitch = formatBrowserPitch(pitchHz);
-      utterance.volume = Math.max(0, Math.min(1, volumeRef.current));
-      const isChinese = /[\u4e00-\u9fa5]/.test(spoken);
-      utterance.lang = isChinese ? "zh-CN" : "en-US";
+      utterance.volume = getCurrentOutputVolume();
+      const detectedLang = detectSentenceLanguage(spoken);
+      const targetLang =
+        detectedLang === "ja"
+          ? "ja-JP"
+          : detectedLang === "en"
+          ? "en-US"
+          : "zh-CN";
+      utterance.lang = targetLang;
+      const langPrefix = detectedLang;
       const voices = window.speechSynthesis.getVoices();
       const matched = voices.find((v) =>
-        isChinese
-          ? v.lang.toLowerCase().startsWith("zh")
-          : v.lang.toLowerCase().startsWith("en")
+        v.lang.toLowerCase().startsWith(langPrefix)
       );
       if (matched) utterance.voice = matched;
 
@@ -933,10 +1450,14 @@ export function TtsPlayerBar({
 
       window.speechSynthesis.speak(utterance);
     },
-    [handleChunkFinished]
+    [getCurrentOutputVolume, handleChunkFinished]
   );
 
+  // Only restart core playback on speed change when using Web Speech API (browser)
+  const browserRateKey = provider === "browser" ? effectiveRate : 0;
+
   // Core playback effect: only re-runs on genuine playback/voice/sentence changes
+  // (never restarts on cloud speed changes, volume changes, or sleep timer toggles)
   useEffect(() => {
     if (
       !open ||
@@ -952,25 +1473,62 @@ export function TtsPlayerBar({
 
     stopPreview();
     clearPauseTimer();
+    isSilentBridgeRef.current = false;
     const session = ++playSessionRef.current;
+
+    // Immediately halt any previously playing audio or browser speech so fast skips,
+    // scrubs, or provider switches never produce overlapping voices while fetching.
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.onloadedmetadata = null;
+      audioRef.current.pause();
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
     setError("");
+    setActiveTimings([]);
+    setActiveWordIndex(-1);
     onSentenceChangeRef.current?.(text, chunkIndex, chapter.chunks.length);
 
+    const chunkMeta = chapter.chunkItems?.[chunkIndex] ?? null;
+    const resolvedCurrent = resolveChunkVoice(text, chunkMeta);
+    setActiveVoiceBadge(resolvedCurrent.badge);
+
     if (provider === "browser") {
-      setNotice("");
-      speakWithBrowser(text, session, rate, pitch, false);
+      if (preserveNoticeOnceRef.current) {
+        preserveNoticeOnceRef.current = false;
+      } else {
+        setNotice("");
+      }
+      speakWithBrowser(
+        text,
+        session,
+        effectiveRateRef.current,
+        effectivePitch,
+        false
+      );
       return;
     }
 
     setLoadingAudio(true);
 
-    // Prefetch next 2 chunks in current chapter
+    // Prefetch next 2 chunks in current chapter with per-chunk voice resolution
     for (const offset of [1, 2]) {
       const nextText = chapter.chunks[chunkIndex + offset];
       if (nextText) {
-        fetchAudioUrl(nextText, provider, activeVoice, rate, pitch).catch(
-          () => {}
+        const nextResolved = resolveChunkVoice(
+          nextText,
+          chapter.chunkItems?.[chunkIndex + offset]
         );
+        fetchAudioUrl(
+          nextText,
+          provider,
+          nextResolved.voice,
+          effectivePitch
+        ).catch(() => {});
       }
     }
 
@@ -979,23 +1537,38 @@ export function TtsPlayerBar({
       chunkIndex >= Math.max(0, chapter.chunks.length - 3) &&
       chapter.nextSpineIndex !== null
     ) {
-      fetchChapterData(bookId, chapter.nextSpineIndex)
+      fetchChapterData(
+        bookId,
+        chapter.nextSpineIndex,
+        isEdgeDialogueActiveRef.current
+      )
         .then((nextChap) => {
           const firstChunk = nextChap.chunks[0];
           if (firstChunk && playSessionRef.current === session) {
-            fetchAudioUrl(firstChunk, provider, activeVoice, rate, pitch).catch(
-              () => {}
+            const firstResolved = resolveChunkVoice(
+              firstChunk,
+              nextChap.chunkItems?.[0]
             );
+            fetchAudioUrl(
+              firstChunk,
+              provider,
+              firstResolved.voice,
+              effectivePitch
+            ).catch(() => {});
           }
         })
         .catch(() => {});
     }
 
-    fetchAudioUrl(text, provider, activeVoice, rate, pitch)
-      .then(({ url, appliedRate, empty, cacheKey }) => {
+    fetchAudioUrl(text, provider, resolvedCurrent.voice, effectivePitch)
+      .then(({ url, appliedRate, timings, empty, cacheKey }) => {
         if (playSessionRef.current !== session) return;
         setLoadingAudio(false);
-        setNotice("");
+        if (preserveNoticeOnceRef.current) {
+          preserveNoticeOnceRef.current = false;
+        } else {
+          setNotice("");
+        }
 
         if (empty) {
           consecutiveEmptyChunkCountRef.current += 1;
@@ -1011,16 +1584,34 @@ export function TtsPlayerBar({
 
         consecutiveEmptyChunkCountRef.current = 0;
         chapterSpokeAnyChunkRef.current = true;
+        activeAppliedRateRef.current = appliedRate > 0 ? appliedRate : 1;
+        setActiveTimings(timings);
+        setActiveWordIndex(-1);
+
         if (!audioRef.current) {
           audioRef.current = new Audio();
         }
         const audio = audioRef.current;
-        const playbackRate =
-          appliedRate > 0 ? Math.max(0.5, Math.min(2.5, rate / appliedRate)) : 1;
-        audio.defaultPlaybackRate = playbackRate;
-        audio.volume = Math.max(0, Math.min(1, volumeRef.current));
+        const applyCurrentPlaybackRate = () => {
+          if (playSessionRef.current !== session || isSilentBridgeRef.current) {
+            return;
+          }
+          const applied = activeAppliedRateRef.current || 1;
+          const nextRate = Math.max(
+            0.5,
+            Math.min(2.5, effectiveRateRef.current / applied)
+          );
+          setAudioPreservesPitch(audio, true);
+          audio.defaultPlaybackRate = nextRate;
+          audio.playbackRate = nextRate;
+        };
+
+        applyCurrentPlaybackRate();
+        audio.volume = getCurrentOutputVolume();
         audio.src = url;
-        audio.playbackRate = playbackRate;
+        applyCurrentPlaybackRate();
+        // Re-apply after metadata loads & play resolves (fixes iOS Safari playbackRate reset on src switch)
+        audio.onloadedmetadata = applyCurrentPlaybackRate;
         audio.onended = () => {
           if (playSessionRef.current !== session) return;
           handleChunkFinished(session, false);
@@ -1033,21 +1624,30 @@ export function TtsPlayerBar({
             typeof window !== "undefined" &&
             "speechSynthesis" in window
           ) {
-            speakWithBrowser(text, session, rate, pitch, true);
+            speakWithBrowser(
+              text,
+              session,
+              effectiveRateRef.current,
+              effectivePitch,
+              true
+            );
           } else {
             setError("音频播放失败");
             setPlaying(false);
           }
         };
-        audio.play().catch((err) => {
-          if (playSessionRef.current !== session) return;
-          setError(
-            err instanceof Error
-              ? `浏览器阻止自动播放，请点击播放按钮：${err.message}`
-              : "请点击播放按钮开始听书"
-          );
-          setPlaying(false);
-        });
+        audio
+          .play()
+          .then(applyCurrentPlaybackRate)
+          .catch((err) => {
+            if (playSessionRef.current !== session) return;
+            setError(
+              err instanceof Error
+                ? `浏览器阻止自动播放，请点击播放按钮：${err.message}`
+                : "请点击播放按钮开始听书"
+            );
+            setPlaying(false);
+          });
       })
       .catch((err) => {
         if (playSessionRef.current !== session) return;
@@ -1057,7 +1657,13 @@ export function TtsPlayerBar({
           typeof window !== "undefined" &&
           "speechSynthesis" in window
         ) {
-          speakWithBrowser(text, session, rate, pitch, true);
+          speakWithBrowser(
+            text,
+            session,
+            effectiveRateRef.current,
+            effectivePitch,
+            true
+          );
         } else {
           setError(err instanceof Error ? err.message : "语音合成失败");
           setPlaying(false);
@@ -1071,22 +1677,23 @@ export function TtsPlayerBar({
     chapter,
     chunkIndex,
     provider,
-    activeVoice,
-    rate,
-    pitch,
+    browserRateKey,
+    effectivePitch,
+    resolveChunkVoice,
     rulesSignature,
     stopPreview,
     clearPauseTimer,
     fetchAudioUrl,
     fetchChapterData,
     evictAudioKey,
+    getCurrentOutputVolume,
     handleChunkFinished,
     speakWithBrowser,
   ]);
 
   const handleTogglePlay = useCallback(() => {
     if (playingRef.current) {
-      stopPlayback();
+      stopPlayback(true);
     } else if (chapterRef.current && chapterRef.current.chunks.length === 0) {
       const chap = chapterRef.current;
       if (chap.nextHref && chap.nextSpineIndex !== null) {
@@ -1099,11 +1706,24 @@ export function TtsPlayerBar({
       }
     } else {
       stopPreview();
+      const pausedAt = pausedAtRef.current;
+      pausedAtRef.current = null;
+      if (
+        resumeBacktrackRef.current &&
+        pausedAt !== null &&
+        Date.now() - pausedAt >= RESUME_BACKTRACK_THRESHOLD_MS &&
+        chunkIndexRef.current > 0
+      ) {
+        preserveNoticeOnceRef.current = true;
+        setNotice("已自动回退 1 句衔接上下文");
+        setChunkIndex((idx) => Math.max(0, idx - 1));
+      }
       setPlaying(true);
     }
   }, [stopPlayback, stopPreview]);
 
   const handleSkipBack = useCallback(() => {
+    pausedAtRef.current = null;
     const chap = chapterRef.current;
     if (!chap) return;
     if (chunkIndexRef.current > 0) {
@@ -1116,6 +1736,7 @@ export function TtsPlayerBar({
   }, []);
 
   const handleSkipForward = useCallback(() => {
+    pausedAtRef.current = null;
     const chap = chapterRef.current;
     if (!chap) return;
     if (chunkIndexRef.current + 1 < chap.chunks.length) {
@@ -1156,11 +1777,19 @@ export function TtsPlayerBar({
       navigator.mediaSession.setActionHandler("play", () => {
         if (!playingRef.current) handleTogglePlay();
       });
-      navigator.mediaSession.setActionHandler("pause", () => stopPlayback());
+      navigator.mediaSession.setActionHandler("pause", () =>
+        stopPlayback(true)
+      );
       navigator.mediaSession.setActionHandler("previoustrack", () =>
         handleSkipBack()
       );
       navigator.mediaSession.setActionHandler("nexttrack", () =>
+        handleSkipForward()
+      );
+      navigator.mediaSession.setActionHandler("seekbackward", () =>
+        handleSkipBack()
+      );
+      navigator.mediaSession.setActionHandler("seekforward", () =>
         handleSkipForward()
       );
     } catch {
@@ -1188,15 +1817,30 @@ export function TtsPlayerBar({
     }).catch(() => {});
   }
 
+  function persistBookPrefsPatch(patch: Partial<BookTtsPreferences>) {
+    setBookPrefs((prev) => ({ ...prev, ...patch }));
+    fetch(`/api/books/${bookId}/tts-prefs`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  }
+
+  function handleResetBookPrefs() {
+    setBookOverrideMode(false);
+    setDraftPitch(null);
+    persistBookPrefsPatch({ ...DEFAULT_BOOK_TTS_PREFERENCES });
+  }
+
   async function handlePreviewVoice() {
     if (previewing) {
       stopPreview();
       return;
     }
-    stopPlayback();
+    stopPlayback(false);
     stopPreview();
     const previewSession = ++previewSessionRef.current;
-    const effectivePitch = draftPitch ?? pitch;
+    const previewPitch = draftPitch ?? effectivePitch;
     setPreviewing(true);
     setError("");
 
@@ -1208,8 +1852,8 @@ export function TtsPlayerBar({
       }
       previewUsingSpeechRef.current = true;
       const u = new SpeechSynthesisUtterance(PREVIEW_SAMPLE_TEXT);
-      u.rate = rate;
-      u.pitch = formatBrowserPitch(effectivePitch);
+      u.rate = effectiveRate;
+      u.pitch = formatBrowserPitch(previewPitch);
       u.volume = Math.max(0, Math.min(1, volumeRef.current));
       u.lang = "zh-CN";
       u.onend = () => {
@@ -1235,9 +1879,9 @@ export function TtsPlayerBar({
         body: JSON.stringify({
           text: PREVIEW_SAMPLE_TEXT,
           provider,
-          voice: activeVoice,
-          rate,
-          pitch: effectivePitch,
+          voice: effectiveActiveVoice,
+          rate: effectiveRate,
+          pitch: previewPitch,
           preview: true,
           cleanTextForSpeech: cleanTextForSpeechRef.current,
           pronunciationRules: pronunciationRulesRef.current,
@@ -1254,7 +1898,9 @@ export function TtsPlayerBar({
       }
       const headerRate = Number(res.headers.get("X-TTS-Audio-Rate"));
       const appliedRate =
-        Number.isFinite(headerRate) && headerRate > 0 ? headerRate : rate;
+        Number.isFinite(headerRate) && headerRate > 0
+          ? headerRate
+          : effectiveRate;
       const blob = await res.blob();
       if (previewSessionRef.current !== previewSession) return;
       const url = URL.createObjectURL(blob);
@@ -1264,7 +1910,10 @@ export function TtsPlayerBar({
       }
       const audio = previewAudioRef.current;
       const playbackRate =
-        appliedRate > 0 ? Math.max(0.5, Math.min(2.5, rate / appliedRate)) : 1;
+        appliedRate > 0
+          ? Math.max(0.5, Math.min(2.5, effectiveRate / appliedRate))
+          : 1;
+      setAudioPreservesPitch(audio, true);
       audio.defaultPlaybackRate = playbackRate;
       audio.volume = Math.max(0, Math.min(1, volumeRef.current));
       audio.src = url;
@@ -1284,10 +1933,19 @@ export function TtsPlayerBar({
   }
 
   function handleCycleSpeed() {
-    const idx = SPEED_OPTIONS.findIndex((s) => Math.abs(s - rate) < 0.05);
+    const idx = SPEED_OPTIONS.findIndex(
+      (s) => Math.abs(s - effectiveRate) < 0.05
+    );
     const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
-    setRate(next);
-    persistTtsPatch({ rate: next });
+    if (bookOverrideMode) {
+      persistBookPrefsPatch({ rate: next });
+    } else {
+      if (bookPrefs.rate !== null) {
+        persistBookPrefsPatch({ rate: null });
+      }
+      setRate(next);
+      persistTtsPatch({ rate: next });
+    }
   }
 
   function handleCycleSleep() {
@@ -1306,9 +1964,16 @@ export function TtsPlayerBar({
 
   function commitPitch(nextPitch: number) {
     setDraftPitch(null);
-    if (nextPitch !== pitch) {
-      setPitch(nextPitch);
-      persistTtsPatch({ pitch: nextPitch });
+    if (nextPitch !== effectivePitch) {
+      if (bookOverrideMode) {
+        persistBookPrefsPatch({ pitch: nextPitch });
+      } else {
+        if (bookPrefs.pitch !== null) {
+          persistBookPrefsPatch({ pitch: null });
+        }
+        setPitch(nextPitch);
+        persistTtsPatch({ pitch: nextPitch });
+      }
     }
   }
 
@@ -1316,28 +1981,37 @@ export function TtsPlayerBar({
     if (scrubChunkIndex === null) return;
     const nextIdx = scrubChunkIndex;
     setScrubChunkIndex(null);
+    pausedAtRef.current = null;
     if (nextIdx !== chunkIndex) {
       setChunkIndex(nextIdx);
     }
   }
 
   const displayedChunkIndex = scrubChunkIndex ?? chunkIndex;
-  const displayedPitch = draftPitch ?? pitch;
+  const displayedPitch = draftPitch ?? effectivePitch;
+  const currentSentence = chapter?.chunks[displayedChunkIndex] || "";
+
+  const karaokeRanges = useMemo(
+    () =>
+      scrubChunkIndex === null && playing && activeTimings.length > 0
+        ? alignTimingsToSentence(currentSentence, activeTimings)
+        : null,
+    [currentSentence, activeTimings, playing, scrubChunkIndex]
+  );
 
   const remainingDurationLabel = useMemo(() => {
     if (!chapter || chapter.chunks.length === 0) return "";
     const secs = estimateChunksDurationSeconds(
       chapter.chunks,
       displayedChunkIndex,
-      rate,
+      effectiveRate,
       sentencePauseMs
     );
     return formatDurationShort(secs);
-  }, [chapter, displayedChunkIndex, rate, sentencePauseMs]);
+  }, [chapter, displayedChunkIndex, effectiveRate, sentencePauseMs]);
 
   if (!open) return null;
 
-  const currentSentence = chapter?.chunks[displayedChunkIndex] || "";
   const totalChunks = chapter?.chunks.length || 0;
   const hasPrevChapter = Boolean(
     chapter?.prevHref && chapter.prevSpineIndex !== null
@@ -1386,11 +2060,13 @@ export function TtsPlayerBar({
             ) : (
               chapter?.chunks.map((c, idx) => {
                 const isActive = idx === chunkIndex;
+                const kind = chapter.chunkItems?.[idx]?.kind;
                 return (
                   <button
                     key={`${chapter.spineIndex}-${idx}`}
                     ref={isActive ? queueActiveItemRef : null}
                     onClick={() => {
+                      pausedAtRef.current = null;
                       setChunkIndex(idx);
                       setPlaying(true);
                     }}
@@ -1409,7 +2085,31 @@ export function TtsPlayerBar({
                     >
                       {idx + 1}
                     </span>
-                    <span className="line-clamp-2">{c}</span>
+                    <span className="line-clamp-2 flex-1">
+                      {kind === "heading" && (
+                        <span
+                          className={`inline-block mr-1.5 px-1 py-0 rounded text-[10px] ${
+                            isActive
+                              ? "bg-[var(--accent-contrast)]/20"
+                              : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          标题
+                        </span>
+                      )}
+                      {kind === "dialogue" && isEdgeDialogueActive && (
+                        <span
+                          className={`inline-block mr-1.5 px-1 py-0 rounded text-[10px] ${
+                            isActive
+                              ? "bg-[var(--accent-contrast)]/20"
+                              : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          对白
+                        </span>
+                      )}
+                      {c}
+                    </span>
                   </button>
                 );
               })
@@ -1420,9 +2120,33 @@ export function TtsPlayerBar({
 
       {/* Quick Voice, Engine & Sound Popover */}
       {showControlsPopover && (
-        <div className="p-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/85 max-h-[55vh] overflow-y-auto space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold">听书引擎与音效</span>
+        <div className="p-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-paper)]/85 max-h-[60vh] overflow-y-auto space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold">听书引擎与音效</span>
+              <button
+                onClick={() => setBookOverrideMode((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border transition-colors cursor-pointer ${
+                  bookOverrideMode
+                    ? "bg-[var(--accent)] border-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                    : "bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]"
+                }`}
+                title="开启后，在此处调整的音色、语速、音调与角色模式仅对本书生效"
+              >
+                <BookMarked className="w-3 h-3" />
+                {bookOverrideMode ? "仅调本书" : "单书独立"}
+              </button>
+              {hasBookOverrides && (
+                <button
+                  onClick={handleResetBookPrefs}
+                  className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:underline cursor-pointer"
+                  title="清除本书独立听书覆盖，恢复跟随全局设置"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  恢复全局
+                </button>
+              )}
+            </div>
             <button
               onClick={() => {
                 setShowControlsPopover(false);
@@ -1465,13 +2189,27 @@ export function TtsPlayerBar({
           <div className="flex items-center gap-2">
             {provider === "edge" && (
               <select
-                value={edgeVoice}
+                value={effectiveActiveVoice}
                 onChange={(e) => {
-                  setEdgeVoice(e.target.value);
-                  persistTtsPatch({ edgeVoice: e.target.value });
+                  const nextVoice = e.target.value;
+                  if (bookOverrideMode) {
+                    persistBookPrefsPatch({ voice: nextVoice });
+                  } else {
+                    if (isVoiceCompatibleWithProvider(bookPrefs.voice, "edge")) {
+                      persistBookPrefsPatch({ voice: null });
+                    }
+                    setEdgeVoice(nextVoice);
+                    persistTtsPatch({ edgeVoice: nextVoice });
+                  }
                 }}
                 className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
               >
+                {!EDGE_TTS_VOICES.some((v) => v.id === effectiveActiveVoice) &&
+                  effectiveActiveVoice && (
+                    <option value={effectiveActiveVoice}>
+                      自定义：{effectiveActiveVoice}
+                    </option>
+                  )}
                 {EDGE_TTS_VOICES.map((v) => (
                   <option key={v.id} value={v.id}>
                     {v.label}
@@ -1482,17 +2220,29 @@ export function TtsPlayerBar({
 
             {provider === "deepgram" && (
               <select
-                value={deepgramVoice}
+                value={effectiveActiveVoice}
                 onChange={(e) => {
-                  setDeepgramVoice(e.target.value);
-                  persistTtsPatch({ deepgramVoice: e.target.value });
+                  const nextVoice = e.target.value;
+                  if (bookOverrideMode) {
+                    persistBookPrefsPatch({ voice: nextVoice });
+                  } else {
+                    if (
+                      isVoiceCompatibleWithProvider(bookPrefs.voice, "deepgram")
+                    ) {
+                      persistBookPrefsPatch({ voice: null });
+                    }
+                    setDeepgramVoice(nextVoice);
+                    persistTtsPatch({ deepgramVoice: nextVoice });
+                  }
                 }}
                 className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
               >
-                {!DEEPGRAM_TTS_VOICES.some((v) => v.id === deepgramVoice) &&
-                  deepgramVoice && (
-                    <option value={deepgramVoice}>
-                      自定义：{deepgramVoice}
+                {!DEEPGRAM_TTS_VOICES.some(
+                  (v) => v.id === effectiveActiveVoice
+                ) &&
+                  effectiveActiveVoice && (
+                    <option value={effectiveActiveVoice}>
+                      自定义：{effectiveActiveVoice}
                     </option>
                   )}
                 <optgroup label="Aura-2（/v1/speak）">
@@ -1542,6 +2292,95 @@ export function TtsPlayerBar({
               )}
             </button>
           </div>
+
+          {/* Edge smart multi-language & dialogue dual-voice controls */}
+          {provider === "edge" && (
+            <div className="space-y-2 pt-0.5">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
+                <label className="inline-flex items-center gap-1.5 text-[var(--text-soft)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={effectiveAutoLanguageVoice}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      if (bookOverrideMode) {
+                        persistBookPrefsPatch({ autoLanguageVoice: checked });
+                      } else {
+                        if (bookPrefs.autoLanguageVoice !== null) {
+                          persistBookPrefsPatch({ autoLanguageVoice: null });
+                        }
+                        setAutoLanguageVoice(checked);
+                        persistTtsPatch({ autoLanguageVoice: checked });
+                      }
+                    }}
+                    className="accent-[var(--accent)]"
+                  />
+                  中/英/日语种自动切音色
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 text-[var(--text-soft)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={effectiveDialogueVoiceEnabled}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      if (bookOverrideMode) {
+                        persistBookPrefsPatch({
+                          dialogueVoiceEnabled: checked,
+                        });
+                      } else {
+                        if (bookPrefs.dialogueVoiceEnabled !== null) {
+                          persistBookPrefsPatch({ dialogueVoiceEnabled: null });
+                        }
+                        setDialogueVoiceEnabled(checked);
+                        persistTtsPatch({ dialogueVoiceEnabled: checked });
+                      }
+                    }}
+                    className="accent-[var(--accent)]"
+                  />
+                  旁白/对白双音色
+                </label>
+              </div>
+
+              {effectiveDialogueVoiceEnabled && (
+                <div className="flex items-center gap-2 text-[11px]">
+                  <span className="text-[var(--text-muted)] shrink-0">
+                    对白音色
+                  </span>
+                  <select
+                    value={effectiveDialogueVoice}
+                    onChange={(e) => {
+                      const nextVoice = e.target.value;
+                      if (bookOverrideMode) {
+                        persistBookPrefsPatch({ dialogueVoice: nextVoice });
+                      } else {
+                        if (bookPrefs.dialogueVoice !== null) {
+                          persistBookPrefsPatch({ dialogueVoice: null });
+                        }
+                        setDialogueVoice(nextVoice);
+                        persistTtsPatch({ dialogueVoice: nextVoice });
+                      }
+                    }}
+                    className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  >
+                    {!EDGE_TTS_VOICES.some(
+                      (v) => v.id === effectiveDialogueVoice
+                    ) &&
+                      effectiveDialogueVoice && (
+                        <option value={effectiveDialogueVoice}>
+                          自定义：{effectiveDialogueVoice}
+                        </option>
+                      )}
+                    {EDGE_TTS_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Volume & Pitch sliders */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -1611,7 +2450,7 @@ export function TtsPlayerBar({
             )}
           </div>
 
-          {/* Sentence Pause & Auto-Fallback */}
+          {/* Sentence Pause, Semantic Pause & Auto-Fallback */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
             <div className="flex items-center gap-1">
               <span className="text-[var(--text-muted)] mr-1">句间停顿</span>
@@ -1633,30 +2472,55 @@ export function TtsPlayerBar({
               ))}
             </div>
 
-            {provider !== "browser" && (
+            <div className="flex flex-wrap items-center gap-3">
               <label className="inline-flex items-center gap-1.5 text-[var(--text-soft)] cursor-pointer select-none">
                 <input
                   type="checkbox"
-                  checked={fallbackToBrowser}
+                  checked={semanticPauses}
                   onChange={(e) => {
-                    setFallbackToBrowser(e.target.checked);
-                    persistTtsPatch({ fallbackToBrowser: e.target.checked });
+                    setSemanticPauses(e.target.checked);
+                    persistTtsPatch({ semanticPauses: e.target.checked });
                   }}
                   className="accent-[var(--accent)]"
                 />
-                失败降级浏览器语音
+                标题/段尾加长停顿
               </label>
-            )}
+
+              {provider !== "browser" && (
+                <label className="inline-flex items-center gap-1.5 text-[var(--text-soft)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={fallbackToBrowser}
+                    onChange={(e) => {
+                      setFallbackToBrowser(e.target.checked);
+                      persistTtsPatch({ fallbackToBrowser: e.target.checked });
+                    }}
+                    className="accent-[var(--accent)]"
+                  />
+                  失败降级浏览器语音
+                </label>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Teleprompter / Current Sentence Caption + Progress Scrubber */}
+      {/* Teleprompter / Current Sentence Caption + WordBoundary Karaoke + Progress Scrubber */}
       <div className="px-3.5 sm:px-4 pt-2.5 pb-1.5">
         <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] mb-1">
-          <span className="inline-flex items-center gap-1 truncate">
+          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
             <Headphones className="w-3 h-3 text-[var(--text-ink)] shrink-0" />
             <span className="truncate">{chapter?.title || "准备朗读…"}</span>
+            {hasBookOverrides && (
+              <span className="shrink-0 px-1.5 py-0 rounded bg-[var(--bg-muted)] text-[10px] text-[var(--text-soft)]">
+                本书独立
+              </span>
+            )}
+            {playing && activeVoiceBadge && (
+              <span className="shrink-0 px-1.5 py-0 rounded bg-[var(--accent)] text-[var(--accent-contrast)] text-[10px] font-medium">
+                {activeVoiceBadge}
+              </span>
+            )}
           </span>
           <span className="shrink-0 tabular-nums flex items-center gap-2">
             {remainingDurationLabel && (
@@ -1687,10 +2551,49 @@ export function TtsPlayerBar({
           </div>
         ) : (
           <p className="text-xs sm:text-sm leading-relaxed line-clamp-2 min-h-[1.5rem]">
-            {currentSentence ||
-              (hasNextChapter
+            {!currentSentence
+              ? hasNextChapter
                 ? "本章为封面或空白页，点击播放自动跳至下一章"
-                : "本章暂无可朗读的文本内容")}
+                : "本章暂无可朗读的文本内容"
+              : karaokeRanges && activeWordIndex >= 0
+              ? (() => {
+                  const nodes: React.ReactNode[] = [];
+                  let cursor = 0;
+                  for (let i = 0; i < karaokeRanges.length; i++) {
+                    const r = karaokeRanges[i];
+                    if (r.start > cursor) {
+                      nodes.push(
+                        <span key={`g-${i}`}>
+                          {currentSentence.slice(cursor, r.start)}
+                        </span>
+                      );
+                    }
+                    const isCurrent = r.timingIndex === activeWordIndex;
+                    const isSpoken = r.timingIndex < activeWordIndex;
+                    nodes.push(
+                      <span
+                        key={`w-${i}`}
+                        className={
+                          isCurrent
+                            ? "bg-[var(--accent)] text-[var(--accent-contrast)] rounded px-0.5 transition-colors"
+                            : isSpoken
+                            ? "text-[var(--text-ink)]"
+                            : "text-[var(--text-soft)]"
+                        }
+                      >
+                        {currentSentence.slice(r.start, r.end)}
+                      </span>
+                    );
+                    cursor = r.end;
+                  }
+                  if (cursor < currentSentence.length) {
+                    nodes.push(
+                      <span key="tail">{currentSentence.slice(cursor)}</span>
+                    );
+                  }
+                  return nodes;
+                })()
+              : currentSentence}
           </p>
         )}
 
@@ -1748,9 +2651,9 @@ export function TtsPlayerBar({
           <button
             onClick={handleCycleSpeed}
             className="px-1.5 sm:px-2 py-1 rounded-lg text-[11px] sm:text-xs font-medium tabular-nums border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
-            title="切换语速"
+            title="实时无缝切换语速"
           >
-            {rate.toFixed(2).replace(/\.00$/, "")}x
+            {effectiveRate.toFixed(2).replace(/\.00$/, "")}x
           </button>
 
           <button
@@ -1828,7 +2731,7 @@ export function TtsPlayerBar({
 
         <button
           onClick={() => {
-            stopPlayback();
+            stopPlayback(false);
             stopPreview();
             onClose();
           }}

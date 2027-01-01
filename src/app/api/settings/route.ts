@@ -79,6 +79,15 @@ function toPublicTtsSettings(): TtsSettingsPublic {
     sentencePauseMs: tts.sentencePauseMs,
     fallbackToBrowser: tts.fallbackToBrowser,
     cleanTextForSpeech: tts.cleanTextForSpeech,
+    codeBlockMode: tts.codeBlockMode,
+    resumeBacktrack: tts.resumeBacktrack,
+    sleepFadeOutSec: tts.sleepFadeOutSec,
+    semanticPauses: tts.semanticPauses,
+    autoLanguageVoice: tts.autoLanguageVoice,
+    autoEnglishVoice: tts.autoEnglishVoice,
+    autoJapaneseVoice: tts.autoJapaneseVoice,
+    dialogueVoiceEnabled: tts.dialogueVoiceEnabled,
+    dialogueVoice: tts.dialogueVoice,
     pronunciationRules: tts.pronunciationRules,
   };
 }
@@ -427,6 +436,38 @@ export async function PUT(req: NextRequest) {
     }
     if (typeof body.tts.cleanTextForSpeech === "boolean") {
       patch.cleanTextForSpeech = body.tts.cleanTextForSpeech;
+    }
+    if (
+      body.tts.codeBlockMode === "skip" ||
+      body.tts.codeBlockMode === "announce" ||
+      body.tts.codeBlockMode === "read"
+    ) {
+      patch.codeBlockMode = body.tts.codeBlockMode;
+    }
+    if (typeof body.tts.resumeBacktrack === "boolean") {
+      patch.resumeBacktrack = body.tts.resumeBacktrack;
+    }
+    const sleepFadeOutSec = clampNum(body.tts.sleepFadeOutSec, 0, 60);
+    if (sleepFadeOutSec !== undefined) {
+      patch.sleepFadeOutSec = Math.round(sleepFadeOutSec);
+    }
+    if (typeof body.tts.semanticPauses === "boolean") {
+      patch.semanticPauses = body.tts.semanticPauses;
+    }
+    if (typeof body.tts.autoLanguageVoice === "boolean") {
+      patch.autoLanguageVoice = body.tts.autoLanguageVoice;
+    }
+    if (typeof body.tts.autoEnglishVoice === "string") {
+      patch.autoEnglishVoice = body.tts.autoEnglishVoice.trim().slice(0, 120);
+    }
+    if (typeof body.tts.autoJapaneseVoice === "string") {
+      patch.autoJapaneseVoice = body.tts.autoJapaneseVoice.trim().slice(0, 120);
+    }
+    if (typeof body.tts.dialogueVoiceEnabled === "boolean") {
+      patch.dialogueVoiceEnabled = body.tts.dialogueVoiceEnabled;
+    }
+    if (typeof body.tts.dialogueVoice === "string") {
+      patch.dialogueVoice = body.tts.dialogueVoice.trim().slice(0, 120);
     }
     if (Array.isArray(body.tts.pronunciationRules)) {
       patch.pronunciationRules = sanitizePronunciationRules(
