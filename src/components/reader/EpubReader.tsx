@@ -1439,6 +1439,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         }
 
         const sIdx = typeof start.index === "number" ? start.index : 0;
+        spineIndexRef.current = sIdx; // update ref synchronously; React state ref lags a render
         setSpineIndex(sIdx);
 
         if (
@@ -2451,10 +2452,25 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                 // Persist the corrected percentage immediately without requiring a page turn
                 // (heals positions saved before locations finished generating).
                 const prevAnchor = currentAnchorRef.current;
+                // Only reuse anchor fields (textQuote/blockIndex/spineIndex) when the
+                // anchor belongs to this exact CFI; never mix stale anchor with new CFI.
+                const prevSpine = prevAnchor?.spineIndex;
+                const consistentAnchor =
+                  prevAnchor &&
+                  (prevAnchor.cfi === activeCfi ||
+                    (typeof prevSpine === "number" && prevSpine === spineIndexRef.current))
+                    ? prevAnchor
+                    : null;
+                const healSpine =
+                  typeof prevAnchor?.spineIndex === "number" &&
+                  (consistentAnchor || prevAnchor.cfi === activeCfi)
+                    ? prevAnchor.spineIndex
+                    : spineIndexRef.current;
                 const nextAnchor: ReadingAnchor = {
+                  ...(consistentAnchor || {}),
                   version: 1,
                   format: "epub",
-                  ...(prevAnchor || {}),
+                  spineIndex: healSpine,
                   cfi: activeCfi,
                   totalProgression:
                     Math.round((exactPct / 100) * 10000) / 10000,
@@ -2464,7 +2480,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                   cfi: activeCfi,
                   percentage: exactPct,
                   chapter_title: chapterTitleRef.current,
-                  spine_index: spineIndexRef.current,
+                  spine_index: healSpine,
                   anchor: nextAnchor,
                 });
               }
