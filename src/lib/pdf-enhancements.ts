@@ -174,70 +174,72 @@ export function detectContentBoundsFromRgba(
     return { ...DEFAULT_PDF_CROP_BOX };
   }
 
-  // Evaluate each corner 3x3 patch independently and pick the 2nd-brightest corner
-  // so 1 dark corner (binding shadow / corner logo) doesn't poison paper estimation,
-  // while dark full-bleed covers still fail the luminance check.
-  const cornerCoords: Array<[number, number]> = [
-    [1, 1],
-    [width - 2, 1],
-    [1, height - 2],
-    [width - 2, height - 2],
-  ];
-  const corners: Array<{ r: number; g: number; b: number; lum: number }> = [];
-  for (const [cx, cy] of cornerCoords) {
-    let r = 0;
-    let g = 0;
-    let b = 0;
-    let n = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const x = clamp(cx + dx, 0, width - 1);
-        const y = clamp(cy + dy, 0, height - 1);
-        const idx = (y * width + x) * 4;
-        r += data[idx];
-        g += data[idx + 1];
-        b += data[idx + 2];
-        n++;
-      }
+  // Estimate paper color via per-channel median over a narrow border ring inset 3%
+  // inside the page. Real scans have outer cut-line shadows and corner shading that
+  // distort a tiny 3x3 corner sample; an inner border ring lands on clean paper.
+  const ringInset = Math.max(2, Math.floor(Math.min(width, height) * 0.03));
+  const rs: number[] = [];
+  const gs: number[] = [];
+  const bs: number[] = [];
+  const pushSample = (x: number, y: number) => {
+    const idx = (y * width + x) * 4;
+    rs.push(data[idx]);
+    gs.push(data[idx + 1]);
+    bs.push(data[idx + 2]);
+  };
+  const stepY = Math.max(1, Math.floor(height / 60));
+  const stepX = Math.max(1, Math.floor(width / 60));
+  for (let y = ringInset; y < height - ringInset; y += stepY) {
+    for (let k = 0; k < 3; k++) {
+      pushSample(Math.min(width - 1, ringInset + k), y);
+      pushSample(Math.max(0, width - ringInset - 1 - k), y);
     }
-    const mr = r / Math.max(1, n);
-    const mg = g / Math.max(1, n);
-    const mb = b / Math.max(1, n);
-    corners.push({
-      r: mr,
-      g: mg,
-      b: mb,
-      lum: 0.299 * mr + 0.587 * mg + 0.114 * mb,
-    });
   }
-  corners.sort((a, b) => a.lum - b.lum);
-  const bg = corners[2] ?? corners[corners.length - 1];
-  const bgR = bg.r;
-  const bgG = bg.g;
-  const bgB = bg.b;
+  for (let x = ringInset; x < width - ringInset; x += stepX) {
+    for (let k = 0; k < 3; k++) {
+      pushSample(x, Math.min(height - 1, ringInset + k));
+      pushSample(x, Math.max(0, height - ringInset - 1 - k));
+    }
+  }
+  const median = (values: number[]): number => {
+    if (!values.length) return 255;
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  };
+  const bgLum =
+    0.299 * median(rs) + 0.587 * median(gs) + 0.114 * median(bs);
 
-  // Don't auto-crop dark covers or full-bleed photos whose corners aren't light paper
-  if (bg.lum < 175) {
+  // Reject dark full-bleed covers (lum ~20-100), while still accepting aged tan/beige
+  // antique paper whose paper luminance is typically ~135-175.
+  if (bgLum < 115) {
     return { ...DEFAULT_PDF_CROP_BOX };
   }
 
-  const colorDiffThreshold = 24;
-  const minRowInk = Math.max(2, Math.floor(width * 0.004));
-  const minColInk = Math.max(2, Math.floor(height * 0.004));
-
+  // Ink detection via luminance drop from paper, not per-channel color distance:
+  // yellowed paper drifts in its blue channel by 30+ RGB units between page edges and
+  // the center, which otherwise misclassifies clean paper margins as ink.
   const isInk = (x: number, y: number): boolean => {
     const idx = (y * width + x) * 4;
     if (data[idx + 3] < 20) return false;
-    const dr = Math.abs(data[idx] - bgR);
-    const dg = Math.abs(data[idx + 1] - bgG);
-    const db = Math.abs(data[idx + 2] - bgB);
-    return dr + dg + db > colorDiffThreshold * 2.2 || Math.max(dr, dg, db) > colorDiffThreshold;
+    const lum =
+      0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    return bgLum - lum > 38;
   };
 
+  // Skip outer 3px (scanner cut-line shadow) and require a meaningful ink run per
+  // row/column so isolated dust specks or foxing spots don't stretch the bounds.
+  const edgeSkip = Math.min(3, Math.floor(Math.min(width, height) / 8));
+  const xStart = edgeSkip;
+  const xEnd = width - 1 - edgeSkip;
+  const yStart = edgeSkip;
+  const yEnd = height - 1 - edgeSkip;
+  const minRowInk = Math.max(4, Math.ceil((xEnd - xStart) * 0.04));
+  const minColInk = Math.max(4, Math.ceil((yEnd - yStart) * 0.02));
+
   let minY = -1;
-  for (let y = 0; y < height; y++) {
+  for (let y = yStart; y <= yEnd; y++) {
     let count = 0;
-    for (let x = 0; x < width; x++) {
+    for (let x = xStart; x <= xEnd; x++) {
       if (isInk(x, y) && ++count >= minRowInk) {
         minY = y;
         break;
@@ -249,10 +251,10 @@ export function detectContentBoundsFromRgba(
     return { ...DEFAULT_PDF_CROP_BOX };
   }
 
-  let maxY = height - 1;
-  for (let y = height - 1; y >= minY; y--) {
+  let maxY = yEnd;
+  for (let y = yEnd; y >= minY; y--) {
     let count = 0;
-    for (let x = 0; x < width; x++) {
+    for (let x = xStart; x <= xEnd; x++) {
       if (isInk(x, y) && ++count >= minRowInk) {
         maxY = y;
         break;
@@ -262,7 +264,7 @@ export function detectContentBoundsFromRgba(
   }
 
   let minX = -1;
-  for (let x = 0; x < width; x++) {
+  for (let x = xStart; x <= xEnd; x++) {
     let count = 0;
     for (let y = minY; y <= maxY; y++) {
       if (isInk(x, y) && ++count >= minColInk) {
@@ -276,8 +278,8 @@ export function detectContentBoundsFromRgba(
     return { ...DEFAULT_PDF_CROP_BOX };
   }
 
-  let maxX = width - 1;
-  for (let x = width - 1; x >= minX; x--) {
+  let maxX = xEnd;
+  for (let x = xEnd; x >= minX; x--) {
     let count = 0;
     for (let y = minY; y <= maxY; y++) {
       if (isInk(x, y) && ++count >= minColInk) {

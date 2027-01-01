@@ -205,6 +205,44 @@ async function run() {
     const coverCrop = detectContentBoundsFromRgba(makePage(20, 25, 40), w, h, 0.02);
     assert.deepEqual(coverCrop, { top: 0, right: 0, bottom: 0, left: 0 });
 
+    // Real-scan regression: aged tan paper (lum ~157 < old 175 cutoff) with grain noise,
+    // outer 1px cut-line shadow and blue-channel paper tint drift must NOT be treated as ink.
+    const agedNoisy = new Uint8ClampedArray(w * h * 4);
+    let grainSeed = 42;
+    const nextNoise = () => {
+      grainSeed = (grainSeed * 16807) % 2147483647;
+      return (grainSeed / 2147483647 - 0.5) * 22;
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const isOuterCutLine = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+        const blueDrift = Math.round((1 - Math.abs(x - w / 2) / (w / 2)) * 36);
+        const n = nextNoise();
+        agedNoisy[i] = (isOuterCutLine ? 138 : 178) + n;
+        agedNoisy[i + 1] = (isOuterCutLine ? 114 : 152) + n;
+        agedNoisy[i + 2] = (isOuterCutLine ? 90 : 120) + blueDrift + n;
+        agedNoisy[i + 3] = 255;
+      }
+    }
+    for (let y = 36; y < 164; y++) {
+      for (let x = 32; x < 168; x++) {
+        if (y % 6 < 2 && x % 4 < 3) {
+          const i = (y * w + x) * 4;
+          agedNoisy[i] = 24;
+          agedNoisy[i + 1] = 22;
+          agedNoisy[i + 2] = 20;
+        }
+      }
+    }
+    const agedCrop = detectContentBoundsFromRgba(agedNoisy, w, h, 0.02);
+    for (const edge of ["top", "right", "bottom", "left"]) {
+      assert.ok(
+        agedCrop[edge] >= 0.08 && agedCrop[edge] <= 0.2,
+        `Aged/noisy/tint-drift paper ${edge} crop should be ~0.12-0.16, got ${agedCrop[edge]}`
+      );
+    }
+
     const merged = unionCropBoxes([
       coverCrop,
       { top: 0.14, right: 0.18, bottom: 0.12, left: 0.16 },
