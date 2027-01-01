@@ -893,10 +893,17 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         rules["main, article, section"] = {
           "max-width": "none !important",
         };
-        rules['p, div, span:not([class^="inkleaf-tok-"]), li, blockquote'] = {
+        rules['p, div, li, blockquote'] = {
           color: `${t.fg} !important`,
           "font-family": `${font} !important`,
           "font-weight": `${weight} !important`,
+          "line-height": `${s.lineHeight} !important`,
+        };
+        // Do not force font-weight on spans: books often style bold via
+        // <span class="bold2"> / inline font-weight, which !important would erase.
+        rules['span:not([class^="inkleaf-tok-"])'] = {
+          color: `${t.fg} !important`,
+          "font-family": `${font} !important`,
           "line-height": `${s.lineHeight} !important`,
         };
         rules["p"] = {
