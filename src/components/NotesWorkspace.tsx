@@ -235,6 +235,7 @@ export function NotesWorkspace() {
 
   // Export menu & copy Markdown state
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [includeAiQa, setIncludeAiQa] = useState(true);
   const [copyingExport, setCopyingExport] = useState(false);
   const [copyExportStatus, setCopyExportStatus] = useState<
     "idle" | "copied" | "failed"
@@ -435,6 +436,8 @@ export function NotesWorkspace() {
     const params = new URLSearchParams();
     params.set("format", format);
     if (inline) params.set("inline", "1");
+    if (!includeAiQa) params.set("ai", "0");
+    else params.set("ai", "1");
 
     if (targetBookId !== "all" && !hasExtraFilters) {
       return `/api/books/${targetBookId}/export?${params.toString()}`;
@@ -969,6 +972,16 @@ export function NotesWorkspace() {
                         ? "导出当前筛选结果"
                         : "导出全库读书笔记"}
                   </div>
+                  <label className="flex items-center gap-2 px-3 py-2 text-xs hover:bg-[var(--bg-hover)] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeAiQa}
+                      onChange={(e) => setIncludeAiQa(e.target.checked)}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>Markdown 附带 AI 问答</span>
+                  </label>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
                   <a
                     role="menuitem"
                     href={buildExportUrl("md")}

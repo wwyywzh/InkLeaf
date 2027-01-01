@@ -351,9 +351,13 @@ export interface AiSettings {
   apiKey: string;
   model: string;
   systemPrompt: string;
+  /** 防剧透边界粒度：chapter=当前章整章可读；sentence=当前章仅开放到当前页最后一句 */
+  spoilerGranularity: SpoilerGranularity;
   profiles: AiModelProfile[];
   activeProfileId: string;
 }
+
+export type SpoilerGranularity = "chapter" | "sentence";
 
 export interface AiSettingsPublic {
   baseUrl: string;
@@ -361,8 +365,26 @@ export interface AiSettingsPublic {
   apiKeyPreview: string;
   model: string;
   systemPrompt: string;
+  spoilerGranularity: SpoilerGranularity;
   profiles: AiModelProfilePublic[];
   activeProfileId: string;
+}
+
+/** Retrieval coverage report attached to answers so "not in snippets" is not confused with "not in book" */
+export interface AiRetrievalCoverage {
+  scope: "book" | "chapter";
+  spoilerFree: boolean;
+  granularity: SpoilerGranularity;
+  boundaryApplied: "chapter" | "sentence" | "none";
+  totalChapters: number;
+  searchedChapters: number;
+  totalChunks: number;
+  selectedChunks: number;
+  maxPassages: number;
+  maxChars: number;
+  selectedChars: number;
+  truncated: boolean;
+  summary: string;
 }
 
 export interface AiCitation {
@@ -420,7 +442,44 @@ export interface AiMessage {
   completion_tokens?: number;
   total_tokens?: number;
   estimated_tokens?: boolean;
+  retrieval_coverage?: AiRetrievalCoverage | null;
   created_at: number;
+}
+
+export type VocabReviewRating = "again" | "hard" | "good" | "easy";
+
+export interface VocabularyItem {
+  id: string;
+  term: string;
+  normalized_term: string;
+  book_key: string;
+  book_id: string | null;
+  book_title: string;
+  chapter_title: string;
+  phonetic: string;
+  meaning: string;
+  translation: string;
+  context: string;
+  cfi_range: string;
+  anchor?: ReadingAnchor | null;
+  lookup_mode: string;
+  /** SM-2 style scheduling state */
+  ease: number;
+  interval_days: number;
+  repetitions: number;
+  lapses: number;
+  /** Epoch ms when the card becomes due (0/<=now means due now) */
+  due_at: number;
+  last_reviewed_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface VocabularyStats {
+  total: number;
+  due: number;
+  mastered: number;
+  reviewedToday: number;
 }
 
 export interface EpubChapter {
@@ -723,6 +782,7 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   model: "gpt-4o-mini",
   systemPrompt:
     "你是一位博学、克制且善于启发思考的电子书伴读助手。请结合书籍上下文，用清晰、自然的中文回答读者的问题。",
+  spoilerGranularity: "sentence",
   profiles: [
     {
       id: "default",
@@ -803,6 +863,7 @@ export interface BackupRestoreReport {
   restoredShelves: number;
   restoredTags: number;
   restoredSessions: number;
+  restoredVocab: number;
   restoredFonts: number;
   restoredSettings: boolean;
 }

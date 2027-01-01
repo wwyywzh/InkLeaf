@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookA,
+  BookmarkPlus,
   Check,
   Copy,
   Globe,
@@ -17,12 +18,17 @@ import type {
   BilingualTargetLang,
   LookupMode,
   LookupResult,
+  ReadingAnchor,
 } from "@/lib/types";
 
 interface LookupPopoverProps {
   query: string;
   context?: string;
   bookTitle?: string;
+  bookId?: string;
+  chapterTitle?: string;
+  cfiRange?: string;
+  anchor?: ReadingAnchor | null;
   initialMode?: LookupMode;
   onClose: () => void;
   onSaveAsNote?: (noteText: string) => void;
@@ -49,6 +55,10 @@ export function LookupPopover({
   query,
   context = "",
   bookTitle = "",
+  bookId,
+  chapterTitle,
+  cfiRange,
+  anchor,
   initialMode = "dictionary",
   onClose,
   onSaveAsNote,
@@ -60,6 +70,10 @@ export function LookupPopover({
   const [error, setError] = useState("");
   const [result, setResult] = useState<LookupResult | null>(null);
   const [copied, setCopied] = useState(false);
+  const [vocabStatus, setVocabStatus] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [vocabError, setVocabError] = useState("");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const reqSeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -67,6 +81,11 @@ export function LookupPopover({
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode, query]);
+
+  useEffect(() => {
+    setVocabStatus("idle");
+    setVocabError("");
+  }, [query, mode]);
 
   const runLookup = useCallback(
     async (
@@ -175,6 +194,41 @@ export function LookupPopover({
     setCopied(true);
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
+  }
+
+  async function handleSaveToVocab() {
+    if (!result || vocabStatus === "saving") return;
+    const meaning = buildFormattedResultText().trim();
+    if (!meaning) return;
+    setVocabStatus("saving");
+    setVocabError("");
+    try {
+      const res = await fetch("/api/vocabulary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          term: (result.query || query).trim(),
+          phonetic: result.phonetic || "",
+          meaning,
+          translation: result.translation || "",
+          context: context && context !== query ? context.slice(0, 1200) : "",
+          bookId: bookId || undefined,
+          bookTitle,
+          chapterTitle: chapterTitle || "",
+          cfiRange: cfiRange || "",
+          anchor: anchor || undefined,
+          lookupMode: result.mode || mode,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || `保存失败 (HTTP ${res.status})`);
+      }
+      setVocabStatus("saved");
+    } catch (err) {
+      setVocabStatus("error");
+      setVocabError(err instanceof Error ? err.message : "保存生词失败");
+    }
   }
 
   return (
@@ -344,36 +398,74 @@ export function LookupPopover({
 
         {/* Footer Actions */}
         {result && result.source !== "fallback" && (
-          <div className="px-4 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-paper)]/50 flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs cursor-pointer"
-            >
-              {copied ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  已复制
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  复制结果
-                </>
-              )}
-            </button>
-            {onSaveAsNote && (
+          <div className="px-4 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-paper)]/50 space-y-1.5">
+            {vocabStatus === "error" && (
+              <p className="text-[11px] text-red-500 text-right">
+                {vocabError}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  const formatted = buildFormattedResultText();
-                  if (formatted) onSaveAsNote(formatted);
-                }}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-medium cursor-pointer"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs cursor-pointer"
               >
-                <NotebookPen className="w-3.5 h-3.5" />
-                存为划线笔记
+                {copied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    已复制
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    复制结果
+                  </>
+                )}
               </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveToVocab()}
+                disabled={vocabStatus === "saving"}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-60 ${
+                  vocabStatus === "saved"
+                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                    : "border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                {vocabStatus === "saving" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : vocabStatus === "saved" ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                )}
+                {vocabStatus === "saved"
+                  ? "已加入生词本"
+                  : vocabStatus === "saving"
+                  ? "保存中…"
+                  : "加入生词本"}
+              </button>
+              {onSaveAsNote && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const formatted = buildFormattedResultText();
+                    if (formatted) onSaveAsNote(formatted);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-medium cursor-pointer"
+                >
+                  <NotebookPen className="w-3.5 h-3.5" />
+                  存为划线笔记
+                </button>
+              )}
+            </div>
+            {vocabStatus === "saved" && (
+              <div className="text-[11px] text-right text-[var(--text-muted)]">
+                已收入生词本，
+                <a href="/vocab" className="underline hover:text-[var(--text-ink)]">
+                  前往复习卡片
+                </a>
+              </div>
             )}
           </div>
         )}

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
-import { getBookById, listBookmarks, listHighlights } from "@/lib/db";
+import { getBookById, listAllAiMessages, listBookmarks, listHighlights } from "@/lib/db";
 import {
   encodeRfc5987Value,
   formatBookNotesExport,
@@ -34,11 +34,16 @@ export async function GET(
 
     const highlights = listHighlights(id);
     const bookmarks = listBookmarks(id);
+    const includeAi = req.nextUrl.searchParams.get("ai") !== "0";
+    const aiMessages =
+      format === "md" && includeAi ? listAllAiMessages(id) : [];
     const { content, contentType, extension } = formatBookNotesExport({
       book,
       highlights,
       bookmarks,
       format,
+      aiMessages,
+      includeAi,
     });
 
     const inline = req.nextUrl.searchParams.get("inline") === "1";

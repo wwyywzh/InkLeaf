@@ -359,6 +359,9 @@ export function SettingsWorkspace({
   const [activeAiProfileId, setActiveAiProfileId] = useState("default");
   const [editingAiProfileId, setEditingAiProfileId] = useState("default");
   const [systemPrompt, setSystemPrompt] = useState("");
+  const [aiSpoilerGranularity, setAiSpoilerGranularity] = useState<
+    "sentence" | "chapter"
+  >("sentence");
   const [globalAiUsage, setGlobalAiUsage] = useState<AiUsageStats | null>(null);
 
   // TTS settings
@@ -705,6 +708,9 @@ export function SettingsWorkspace({
       mapped.some((p) => p.id === prev) ? prev : activeId
     );
     setSystemPrompt(ai.systemPrompt);
+    setAiSpoilerGranularity(
+      ai.spoilerGranularity === "chapter" ? "chapter" : "sentence"
+    );
   }
 
   useEffect(() => {
@@ -1047,6 +1053,7 @@ export function SettingsWorkspace({
         },
         ai: {
           systemPrompt,
+          spoilerGranularity: aiSpoilerGranularity,
           activeProfileId: activeAiProfileId,
           profiles: aiProfiles.map((p) => ({
             id: p.id,
@@ -4011,6 +4018,38 @@ export function SettingsWorkspace({
                           onChange={(e) => setSystemPrompt(e.target.value)}
                           className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs sm:text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)] resize-y"
                         />
+                        <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                          <div className="text-xs font-semibold">
+                            防剧透边界粒度
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(
+                              [
+                                {
+                                  id: "sentence" as const,
+                                  label: "当前页末句（推荐）",
+                                },
+                                { id: "chapter" as const, label: "整章开放" },
+                              ]
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => setAiSpoilerGranularity(opt.id)}
+                                className={`px-2 py-1.5 rounded-lg border text-[11px] transition-colors cursor-pointer ${
+                                  aiSpoilerGranularity === opt.id
+                                    ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-ink)] font-medium"
+                                    : "border-[var(--border-subtle)] text-[var(--text-soft)] hover:bg-[var(--bg-hover)]"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                            开启严防剧透时，句级边界仅开放当前章已读到当前页最后一句的内容；整章模式允许检索当前章全文。阅读器 AI 抽屉内也可随时切换。
+                          </p>
+                        </div>
                       </div>
 
                       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-2.5">

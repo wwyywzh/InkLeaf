@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import path from "node:path";
+import crypto from "node:crypto";
 import { requireAuth } from "@/lib/api-guard";
 import {
   BOOKS_DIR,
@@ -18,7 +19,7 @@ import {
   extractCitedRefs,
   retrieveBookPassages,
 } from "@/lib/book-rag";
-import { AiCitation, AiMode } from "@/lib/types";
+import { AiCitation, AiMode, AiRetrievalCoverage, SpoilerGranularity } from "@/lib/types";
 
 export const runtime = "nodejs";
 
@@ -39,7 +40,11 @@ function truncateText(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars)}\n...(已截断)`;
 }
 
-function buildCitationInstruction(hasPassages: boolean, spoilerFree: boolean): string {
+function buildCitationInstruction(
+  hasPassages: boolean,
+  spoilerFree: boolean,
+  coverage?: AiRetrievalCoverage | null
+): string {
   const rules: string[] = [];
   if (hasPassages) {
     rules.push(
@@ -48,7 +53,16 @@ function buildCitationInstruction(hasPassages: boolean, spoilerFree: boolean): s
   }
   if (spoilerFree) {
     rules.push(
-      "【防剧透铁律】严禁透露、暗示或推断超出当前已读范围的任何后续情节、反转或人物结局。如果问题涉及尚未读到的内容，请明确告知读者当前已读范围内尚未提及。"
+      "【防剧透铁律】严禁透露、暗示或推断超出当前已读范围的任何后续情节、反转或人物结局。如果问题涉及尚未读到的内容，只可简洁回答“在当前已读范围内尚未提及/无法确认”。【拒答不得否定式泄密】在拒答、提醒、猜测或补充中，严禁说出、引用、列举、暗示或以否定形式提及任何被隐藏的后续事实（例如不得出现“其实…”“并非…”“后面会出现…”这类表述）。"
+    );
+  }
+  if (coverage) {
+    rules.push(
+      `【检索覆盖说明】${coverage.summary}。未被选取的原文片段没有提供给你：若所提供片段不足以回答，请明确说明“在本次检索到的原文片段中未找到相关依据（可能未被检索命中）”，不要直接断言全书或已读范围完全没有提及；${
+        spoilerFree
+          ? "只有当问题询问超出当前阅读进度的后文时，才回答“在当前已读范围内尚未提及”。"
+          : "仅在确实检索到明确依据时才作肯定回答。"
+      }`
     );
   }
   return rules.join("\n");
@@ -133,6 +147,12 @@ export async function POST(req: NextRequest) {
   const spoilerFree = body.spoilerFree !== false; // Strict spoiler-free ON by default
   const requestedScope: "book" | "chapter" =
     body.scope === "chapter" ? "chapter" : "book";
+  const spoilerGranularity: SpoilerGranularity =
+    body.spoilerGranularity === "chapter" || body.spoilerGranularity === "sentence"
+      ? body.spoilerGranularity
+      : aiSettings.spoilerGranularity;
+  const visibleText: string =
+    typeof body.visibleText === "string" ? body.visibleText.trim().slice(0, 6000) : "";
   const requestedSessionId =
     typeof body.sessionId === "string" && body.sessionId.trim()
       ? body.sessionId.trim()
@@ -150,21 +170,35 @@ export async function POST(req: NextRequest) {
 
   const activeSession = ensureActiveAiSession(book.id, requestedSessionId);
 
-  // Check summary cache for chapter_summary (scoped by model + chapter + spoilerFree)
+  // Check summary cache for chapter_summary (scoped by model + chapter + spoiler boundary)
+  const boundaryFingerprint =
+    spoilerFree && spoilerGranularity === "sentence"
+      ? crypto
+          .createHash("sha256")
+          .update(visibleText.replace(/\s+/g, " "))
+          .digest("hex")
+          .slice(0, 16)
+      : "full";
   const summaryCacheKey =
     mode === "chapter_summary"
-      ? `${book.id}:ch:${spineIndex}:${model}:${spoilerFree ? "sf" : "all"}`
+      ? `${book.id}:ch:${spineIndex}:${model}:${
+          spoilerFree ? `sf:${spoilerGranularity}:${boundaryFingerprint}` : "all"
+        }`
       : null;
   if (summaryCacheKey && !forceRefresh) {
     const cachedRaw = getCachedAiSummary(summaryCacheKey);
     if (cachedRaw) {
       let cachedText = cachedRaw;
       let cachedCitations: AiCitation[] = [];
+      let cachedCoverage: AiRetrievalCoverage | null = null;
       try {
         const parsed = JSON.parse(cachedRaw);
         if (parsed && typeof parsed.content === "string") {
           cachedText = parsed.content;
           if (Array.isArray(parsed.citations)) cachedCitations = parsed.citations;
+          if (parsed.coverage && typeof parsed.coverage === "object") {
+            cachedCoverage = parsed.coverage as AiRetrievalCoverage;
+          }
         }
       } catch {
         // Legacy plain-text cache entry
@@ -193,6 +227,7 @@ export async function POST(req: NextRequest) {
         completion_tokens: 0,
         total_tokens: 0,
         estimated_tokens: false,
+        retrieval_coverage: cachedCoverage,
       });
       const bookUsage = getAiUsageStats(book.id);
 
@@ -218,6 +253,7 @@ export async function POST(req: NextRequest) {
                     total_tokens: 0,
                     estimated: false,
                   },
+                  coverage: cachedCoverage,
                   bookUsage,
                   cached: true,
                 },
@@ -242,17 +278,22 @@ export async function POST(req: NextRequest) {
   const isPdf =
     book.format === "pdf" || book.file_path.toLowerCase().endsWith(".pdf");
 
+  const isLocalAction =
+    mode === "explain" || mode === "translate" || mode === "simplify";
+
   const needsRetrieval =
-    mode === "chat" ||
-    mode === "chapter_summary" ||
-    mode === "recap" ||
-    mode === "characters" ||
-    mode === "quiz" ||
-    mode === "glossary";
+    !isLocalAction &&
+    (mode === "chat" ||
+      mode === "chapter_summary" ||
+      mode === "recap" ||
+      mode === "characters" ||
+      mode === "quiz" ||
+      mode === "glossary");
 
   let formattedContext = "";
   let retrievedCitations: AiCitation[] = [];
   let readScopeLabel = "";
+  let coverage: AiRetrievalCoverage | null = null;
 
   if (needsRetrieval) {
     try {
@@ -294,11 +335,14 @@ export async function POST(req: NextRequest) {
             ? 11500
             : 9000,
         biasMode,
+        visibleText,
+        spoilerGranularity,
       });
 
       formattedContext = retrieval.formattedContext;
       retrievedCitations = retrieval.citations;
       readScopeLabel = retrieval.readScopeLabel;
+      coverage = retrieval.coverage;
     } catch (err) {
       console.warn("Could not retrieve book passages for AI:", err);
     }
@@ -321,24 +365,32 @@ export async function POST(req: NextRequest) {
   // Build prompt based on mode
   let userDisplayPrompt = userQuestion;
   let promptForModel = userQuestion;
-  const citeRules = buildCitationInstruction(
-    retrievedCitations.length > 0,
-    spoilerFree
-  );
+  const citeRules = isLocalAction
+    ? ""
+    : buildCitationInstruction(
+        retrievedCitations.length > 0,
+        spoilerFree,
+        coverage
+      );
+  const localSpoilerRule = spoilerFree
+    ? "请勿剧透后续未读内容；回答中也不要提及、引用、暗示或以否定形式带出任何后文事实。"
+    : "";
 
   if (mode === "explain") {
     userDisplayPrompt = `解释选段：「${truncateText(selectedText, 80)}」`;
     promptForModel = `我正在阅读《${book.title}》（作者：${book.author}）${
       chapterTitle ? `的「${chapterTitle}」` : ""
-    }。请结合上下文，清晰解释下面这段文字中的概念、背景、隐喻或人物关系：\n\n「${selectedText}」\n\n${
-      spoilerFree ? "请勿剧透后续未读内容。" : ""
+    }。请直接、清晰地解释下面这段文字中的概念、背景、隐喻或人物关系，不要复述任务：\n\n「${selectedText}」${
+      localSpoilerRule ? `\n\n${localSpoilerRule}` : ""
     }`;
   } else if (mode === "translate") {
     userDisplayPrompt = `翻译选段：「${truncateText(selectedText, 80)}」`;
-    promptForModel = `请将《${book.title}》中的下面这段文字准确、自然地翻译为中文（如果原文已是中文，则翻译为地道英文），保留原作语气：\n\n「${selectedText}」`;
+    promptForModel = `请将《${book.title}》中的下面这段文字准确、自然地翻译为中文（如果原文已是中文，则翻译为地道英文），保留原作语气，直接输出译文，不要解释或复述原文：\n\n「${selectedText}」`;
   } else if (mode === "simplify") {
     userDisplayPrompt = `提炼选段：「${truncateText(selectedText, 80)}」`;
-    promptForModel = `请用通俗易懂的要点提炼《${book.title}》中下面这段话的核心意思：\n\n「${selectedText}」`;
+    promptForModel = `请用通俗易懂的要点提炼下面这段话的核心意思，直接给出要点，不要复述原文：\n\n「${selectedText}」${
+      localSpoilerRule ? `\n\n${localSpoilerRule}` : ""
+    }`;
   } else if (mode === "chapter_summary") {
     userDisplayPrompt = `总结本章${chapterTitle ? `：${chapterTitle}` : ""}`;
     promptForModel = `请总结《${book.title}》（作者：${book.author}）当前章节「${
@@ -434,8 +486,12 @@ export async function POST(req: NextRequest) {
       model,
       messages,
       stream: true,
-      temperature: mode === "quiz" ? 0.5 : 0.7,
+      temperature: mode === "quiz" ? 0.5 : isLocalAction ? 0.4 : 0.7,
     };
+    // Keep local selection actions (translate/explain/simplify) intentionally lean
+    if (isLocalAction) {
+      payload.max_tokens = 1500;
+    }
     if (includeUsage) {
       payload.stream_options = { include_usage: true };
     }
@@ -597,6 +653,7 @@ export async function POST(req: NextRequest) {
             completion_tokens: completionTokens,
             total_tokens: totalTokens,
             estimated_tokens: !hasExactUsage,
+            retrieval_coverage: coverage,
           });
 
           if (summaryCacheKey && formattedContext.trim().length > 0) {
@@ -606,6 +663,7 @@ export async function POST(req: NextRequest) {
               JSON.stringify({
                 content: fullReply,
                 citations: finalCitations,
+                coverage,
               })
             );
           }
@@ -627,6 +685,8 @@ export async function POST(req: NextRequest) {
                   },
                   bookUsage,
                   readScopeLabel,
+                  coverage,
+                  localAction: isLocalAction,
                 },
               })}\n\n`
             )

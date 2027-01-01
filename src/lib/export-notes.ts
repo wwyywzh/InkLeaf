@@ -1,4 +1,5 @@
 import {
+  AiMessage,
   Book,
   Bookmark,
   Highlight,
@@ -40,6 +41,326 @@ function formatBlockquote(text: string): string {
     .split(/\r?\n/)
     .map((line) => `> ${line}`)
     .join("\n");
+}
+
+/** Collapse whitespace & case so the same quoted passage matches across highlights and AI context. */
+function normalizeQuoteKey(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** Escape Markdown syntax inside a blockquote quote so the quoted source renders literally. */
+function escapeMarkdownInQuoteLine(line: string): string {
+  let out = line.replace(/\\/g, "\\\\");
+  out = out.replace(/([`*_[\]<>#|~])/g, "\\$1");
+  out = out.replace(/^(\s*)([-+])(\s)/, "$1\\$2$3");
+  out = out.replace(/^(\s*)(\d+)([.)])(\s)/, "$1$2\\$3$4");
+  return out;
+}
+
+function formatEscapedBlockquote(text: string): string {
+  return text
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => `> ${escapeMarkdownInQuoteLine(line)}`)
+    .join("\n");
+}
+
+/**
+ * Prepare note / AI Markdown for embedding under a chapter heading:
+ * - demote ATX headings so none rises above the chapter heading (never deeper than ######)
+ * - namespace footnote labels/references to avoid collisions between multiple answers
+ * - leave fenced code blocks untouched
+ */
+export function transformEmbeddedMarkdown(
+  raw: string,
+  minHeadingLevel: number,
+  footnotePrefix = ""
+): string {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+
+  const fenceState = (line: string, cur: { active: boolean; char: string; len: number }) => {
+    const m = line.match(/^\s*(`{3,}|~{3,})/);
+    if (!m) return;
+    if (!cur.active) {
+      cur.active = true;
+      cur.char = m[1][0];
+      cur.len = m[1].length;
+    } else if (
+      m[1][0] === cur.char &&
+      m[1].length >= cur.len &&
+      /^\s*(`{3,}|~{3,})\s*$/.test(line)
+    ) {
+      cur.active = false;
+      cur.char = "";
+      cur.len = 0;
+    }
+  };
+
+  let minLevel = 7;
+  const scanFence = { active: false, char: "", len: 0 };
+  for (const line of lines) {
+    if (/^\s*(`{3,}|~{3,})/.test(line)) {
+      fenceState(line, scanFence);
+      continue;
+    }
+    if (scanFence.active) continue;
+    const h = line.match(/^(#{1,6})(\s+)/);
+    if (h) minLevel = Math.min(minLevel, h[1].length);
+  }
+  const delta = minLevel <= 6 ? Math.max(0, minHeadingLevel - minLevel) : 0;
+
+  const out: string[] = [];
+  const outFence = { active: false, char: "", len: 0 };
+  for (const line of lines) {
+    if (/^\s*(`{3,}|~{3,})/.test(line)) {
+      fenceState(line, outFence);
+      out.push(line);
+      continue;
+    }
+    if (outFence.active) {
+      out.push(line);
+      continue;
+    }
+    let next = line;
+    const hm = next.match(/^(#{1,6})(\s+.*)$/);
+    if (hm) {
+      const level = Math.min(6, hm[1].length + delta);
+      next = `${"#".repeat(level)}${hm[2]}`;
+    }
+    if (footnotePrefix) {
+      next = next.replace(/\[\^([^\]\s]+)\]/g, (_m, id: string) => `[^${footnotePrefix}${id}]`);
+    }
+    out.push(next);
+  }
+  return out.join("\n");
+}
+
+export interface AiQaPair {
+  question: string;
+  answer: string;
+  mode: string;
+  model?: string;
+  created_at: number;
+  chapter_title: string;
+  context_text: string;
+}
+
+/** Pair each user message that carries quoted context with the following assistant reply in the same session. */
+function buildAiQaPairs(messages: AiMessage[]): AiQaPair[] {
+  const ordered = [...messages].sort((a, b) => a.created_at - b.created_at);
+  const pairs: AiQaPair[] = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const m = ordered[i];
+    if (m.role !== "user") continue;
+    const ctx = (m.context_text || "").trim();
+    if (!ctx) continue;
+    let answer: AiMessage | undefined;
+    for (let j = i + 1; j < ordered.length; j++) {
+      const n = ordered[j];
+      if (n.book_id !== m.book_id) continue;
+      if ((n.session_id || "") !== (m.session_id || "")) continue;
+      if (n.role === "user") break;
+      if (n.role === "assistant" && n.content.trim()) {
+        answer = n;
+        break;
+      }
+    }
+    if (!answer) continue;
+    pairs.push({
+      question: m.content.trim(),
+      answer: answer.content.trim(),
+      mode: m.mode || "chat",
+      model: answer.model || m.model,
+      created_at: m.created_at,
+      chapter_title: m.chapter_title || "",
+      context_text: ctx,
+    });
+  }
+  return pairs;
+}
+
+interface ExportQuoteGroup {
+  key: string;
+  text: string;
+  chapterTitle: string;
+  hasHighlight: boolean;
+  minOrder: number;
+  blockOrder: number;
+  progressionOrder: number;
+  createdOrder: number;
+  highlights: Highlight[];
+  aiPairs: AiQaPair[];
+}
+
+function highlightLocationOrder(h: Highlight): number {
+  return h.anchor?.spineIndex ?? h.anchor?.page ?? Number.MAX_SAFE_INTEGER;
+}
+
+function buildBookQuoteGroups(
+  highlights: Highlight[],
+  aiMessages: AiMessage[]
+): ExportQuoteGroup[] {
+  const groups = new Map<string, ExportQuoteGroup>();
+  const chapterOrder = new Map<string, number>();
+
+  for (const h of sortHighlightsByLocation(highlights)) {
+    const chapter = sanitizeInline(h.chapter_title || "") || "未分章节";
+    const chapterLoc = chapter === "未分章节" ? Number.MAX_SAFE_INTEGER : highlightLocationOrder(h);
+    const prevChapterOrder = chapterOrder.get(chapter);
+    if (prevChapterOrder === undefined || chapterLoc < prevChapterOrder) {
+      chapterOrder.set(chapter, chapterLoc);
+    }
+    const key = `${chapter}\u0000${normalizeQuoteKey(h.text)}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        key,
+        text: h.text,
+        chapterTitle: chapter,
+        hasHighlight: true,
+        minOrder: highlightLocationOrder(h),
+        blockOrder: h.anchor?.blockIndex ?? Number.MAX_SAFE_INTEGER,
+        progressionOrder:
+          h.anchor?.progression ??
+          h.anchor?.totalProgression ??
+          Number.MAX_SAFE_INTEGER,
+        createdOrder: h.created_at,
+        highlights: [],
+        aiPairs: [],
+      };
+      groups.set(key, g);
+    }
+    g.highlights.push(h);
+    g.createdOrder = Math.min(g.createdOrder, h.created_at);
+    if (h.created_at && h.created_at < g.createdOrder) g.createdOrder = h.created_at;
+  }
+
+  for (const pair of buildAiQaPairs(aiMessages)) {
+    const chapter =
+      sanitizeInline(pair.chapter_title || "") ||
+      "未分章节";
+    const normText = normalizeQuoteKey(pair.context_text);
+    const key = `${chapter}\u0000${normText}`;
+    let g = groups.get(key);
+    if (!g) {
+      // If the AI question's chapter title was omitted but a highlight with the same quote exists, attach to it
+      const anyChapterMatch = Array.from(groups.values()).find(
+        (cand) =>
+          normalizeQuoteKey(cand.text) === normText &&
+          (chapter === "未分章节" || cand.chapterTitle === chapter)
+      );
+      if (anyChapterMatch) {
+        anyChapterMatch.aiPairs.push(pair);
+        anyChapterMatch.createdOrder = Math.min(
+          anyChapterMatch.createdOrder,
+          pair.created_at
+        );
+        continue;
+      }
+      g = {
+        key,
+        text: pair.context_text,
+        chapterTitle: chapter,
+        hasHighlight: false,
+        minOrder: Number.MAX_SAFE_INTEGER,
+        blockOrder: Number.MAX_SAFE_INTEGER,
+        progressionOrder: Number.MAX_SAFE_INTEGER,
+        createdOrder: pair.created_at,
+        highlights: [],
+        aiPairs: [],
+      };
+      groups.set(key, g);
+      if (!chapterOrder.has(chapter)) {
+        chapterOrder.set(chapter, Number.MAX_SAFE_INTEGER);
+      }
+    }
+    g.aiPairs.push(pair);
+    g.createdOrder = Math.min(g.createdOrder, pair.created_at);
+  }
+
+  return Array.from(groups.values()).sort((a, b) => {
+    const ca = chapterOrder.get(a.chapterTitle) ?? Number.MAX_SAFE_INTEGER;
+    const cb = chapterOrder.get(b.chapterTitle) ?? Number.MAX_SAFE_INTEGER;
+    if (ca !== cb) return ca - cb;
+    if (a.chapterTitle !== b.chapterTitle) {
+      if (a.chapterTitle === "未分章节") return 1;
+      if (b.chapterTitle === "未分章节") return -1;
+      return a.chapterTitle.localeCompare(b.chapterTitle, "zh-Hans-CN");
+    }
+    if (a.hasHighlight !== b.hasHighlight) return a.hasHighlight ? -1 : 1;
+    if (a.minOrder !== b.minOrder) return a.minOrder - b.minOrder;
+    if (a.blockOrder !== b.blockOrder) return a.blockOrder - b.blockOrder;
+    if (a.progressionOrder !== b.progressionOrder) {
+      return a.progressionOrder - b.progressionOrder;
+    }
+    return a.createdOrder - b.createdOrder;
+  });
+}
+
+function renderQuoteGroupsMarkdown(
+  groups: ExportQuoteGroup[],
+  lines: string[]
+): void {
+  let currentChapter = "";
+  let embeddedSeq = 0;
+  for (const group of groups) {
+    if (group.chapterTitle !== currentChapter) {
+      if (currentChapter) lines.push("");
+      currentChapter = group.chapterTitle;
+      lines.push(`### ${currentChapter}`);
+      lines.push("");
+    }
+    lines.push(formatEscapedBlockquote(group.text));
+    lines.push("");
+
+    const sortedHighlights = [...group.highlights].sort((a, b) => a.created_at - b.created_at);
+    let noteIndex = 0;
+    for (const h of sortedHighlights) {
+      const note = h.note.trim();
+      if (!note) continue;
+      noteIndex += 1;
+      embeddedSeq += 1;
+      const transformed = transformEmbeddedMarkdown(
+        note,
+        Math.min(6, 4),
+        `n${embeddedSeq}-`
+      );
+      lines.push(`**笔记**：${transformed}`);
+      lines.push("");
+    }
+    if (sortedHighlights.length > 0) {
+      const colors: string[] = [];
+      for (const h of sortedHighlights) {
+        const label = COLOR_LABEL[h.color] || h.color;
+        if (!colors.includes(label)) colors.push(label);
+      }
+      const earliest = Math.min(...sortedHighlights.map((h) => h.created_at));
+      lines.push(
+        `<sub>标记：${colors.join("、")} · 记录于 ${formatDate(earliest)}${
+          sortedHighlights.length > 1 ? ` · 合并 ${sortedHighlights.length} 条同名摘录` : ""
+        }</sub>`
+      );
+      lines.push("");
+    }
+
+    if (group.aiPairs.length > 0) {
+      lines.push("**AI 问答**");
+      lines.push("");
+      group.aiPairs.forEach((pair, idx) => {
+        embeddedSeq += 1;
+        lines.push(`**问**：${sanitizeInline(pair.question)}`);
+        lines.push("");
+        lines.push(
+          `*以下回答由 AI 生成${pair.model ? `（${pair.model}）` : ""}*`
+        );
+        lines.push("");
+        lines.push(
+          transformEmbeddedMarkdown(pair.answer, 4, `ai${embeddedSeq}-${idx + 1}-`)
+        );
+        lines.push("");
+      });
+    }
+  }
 }
 
 function sortHighlightsByLocation<T extends Highlight>(highlights: T[]): T[] {
@@ -151,8 +472,10 @@ export function formatBookNotesMarkdown(input: {
   book: Book;
   highlights: Highlight[];
   bookmarks: Bookmark[];
+  aiMessages?: AiMessage[];
 }): string {
   const { book, highlights, bookmarks } = input;
+  const aiMessages = input.aiMessages || [];
   const lines: string[] = [];
 
   lines.push(`# ${sanitizeInline(book.title) || "未命名书籍"}`);
@@ -180,37 +503,11 @@ export function formatBookNotesMarkdown(input: {
     return lines.join("\n");
   }
 
-  if (highlights.length > 0) {
-    const ordered = sortHighlightsByLocation(highlights);
-    const groups = new Map<string, Highlight[]>();
-    for (const h of ordered) {
-      const key = sanitizeInline(h.chapter_title || "") || "未分章节";
-      const list = groups.get(key) || [];
-      list.push(h);
-      groups.set(key, list);
-    }
-
+  if (highlights.length > 0 || aiMessages.length > 0) {
+    const groups = buildBookQuoteGroups(highlights, aiMessages);
     lines.push("## 划线与笔记");
     lines.push("");
-
-    for (const [chapter, items] of groups) {
-      lines.push(`### ${chapter}`);
-      lines.push("");
-      for (const h of items) {
-        lines.push(formatBlockquote(h.text));
-        lines.push("");
-        if (h.note.trim()) {
-          lines.push(`**笔记**：${h.note.trim()}`);
-          lines.push("");
-        }
-        const metaParts = [
-          `标记：${COLOR_LABEL[h.color] || h.color}`,
-          `记录于 ${formatDate(h.created_at)}`,
-        ];
-        lines.push(`<sub>${metaParts.join(" · ")}</sub>`);
-        lines.push("");
-      }
-    }
+    renderQuoteGroupsMarkdown(groups, lines);
   }
 
   if (bookmarks.length > 0) {
@@ -352,6 +649,8 @@ export function formatBookNotesExport(input: {
   highlights: Highlight[];
   bookmarks: Bookmark[];
   format: NotesExportFormat;
+  aiMessages?: AiMessage[];
+  includeAi?: boolean;
 }): { content: string; contentType: string; extension: string } {
   const meta = getExportMeta(input.format);
   if (input.format === "json") {
@@ -360,7 +659,15 @@ export function formatBookNotesExport(input: {
   if (input.format === "csv") {
     return { content: formatBookNotesCsv(input), ...meta };
   }
-  return { content: formatBookNotesMarkdown(input), ...meta };
+  return {
+    content: formatBookNotesMarkdown({
+      book: input.book,
+      highlights: input.highlights,
+      bookmarks: input.bookmarks,
+      aiMessages: input.includeAi === false ? [] : input.aiMessages,
+    }),
+    ...meta,
+  };
 }
 
 export interface LibraryNotesBundle {
@@ -424,7 +731,10 @@ export function buildLibraryNotesBundles(input: {
   return sortable.map((item) => item.bundle);
 }
 
-export function formatLibraryNotesMarkdown(bundles: LibraryNotesBundle[]): string {
+export function formatLibraryNotesMarkdown(
+  bundles: LibraryNotesBundle[],
+  aiMessages: AiMessage[] = []
+): string {
   const totalHighlights = bundles.reduce((sum, b) => sum + b.highlights.length, 0);
   const totalNotes = bundles.reduce(
     (sum, b) => sum + b.highlights.filter((h) => h.note.trim().length > 0).length,
@@ -462,32 +772,11 @@ export function formatLibraryNotesMarkdown(bundles: LibraryNotesBundle[]): strin
     );
     lines.push("");
 
-    if (highlights.length > 0) {
-      const groups = new Map<string, Highlight[]>();
-      for (const h of highlights) {
-        const key = sanitizeInline(h.chapter_title || "") || "未分章节";
-        const list = groups.get(key) || [];
-        list.push(h);
-        groups.set(key, list);
-      }
-      for (const [chapter, items] of groups) {
-        lines.push(`### ${chapter}`);
-        lines.push("");
-        for (const h of items) {
-          lines.push(formatBlockquote(h.text));
-          lines.push("");
-          if (h.note.trim()) {
-            lines.push(`**笔记**：${h.note.trim()}`);
-            lines.push("");
-          }
-          lines.push(
-            `<sub>标记：${COLOR_LABEL[h.color] || h.color} · 记录于 ${formatDate(
-              h.created_at
-            )}</sub>`
-          );
-          lines.push("");
-        }
-      }
+    const bookAiMessages = aiMessages.filter((m) => m.book_id === book.id);
+    if (highlights.length > 0 || bookAiMessages.length > 0) {
+      const groups = buildBookQuoteGroups(highlights, bookAiMessages);
+      renderQuoteGroupsMarkdown(groups, lines);
+      lines.push("");
     }
 
     if (bookmarks.length > 0) {
@@ -615,6 +904,8 @@ export function formatLibraryNotesExport(input: {
   bookmarks: Bookmark[];
   includeBookmarks?: boolean;
   format: NotesExportFormat;
+  aiMessages?: AiMessage[];
+  includeAi?: boolean;
 }): { content: string; contentType: string; extension: string } {
   const bundles = buildLibraryNotesBundles(input);
   const meta = getExportMeta(input.format);
@@ -624,5 +915,11 @@ export function formatLibraryNotesExport(input: {
   if (input.format === "csv") {
     return { content: formatLibraryNotesCsv(bundles), ...meta };
   }
-  return { content: formatLibraryNotesMarkdown(bundles), ...meta };
+  return {
+    content: formatLibraryNotesMarkdown(
+      bundles,
+      input.includeAi === false ? [] : input.aiMessages || []
+    ),
+    ...meta,
+  };
 }

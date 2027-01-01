@@ -899,6 +899,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     query: string;
     context?: string;
     initialMode: LookupMode;
+    cfiRange?: string;
+    anchor?: ReadingAnchor | null;
+    chapterTitle?: string;
   } | null>(null);
   const [ttsActiveInfo, setTtsActiveInfo] = useState<PdfTtsHighlightInfo | null>(
     null
@@ -3750,7 +3753,13 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                   onClick={() => {
                     setLookupState({
                       query: selection.text,
+                      context: selection.anchor?.textQuote
+                        ? `${selection.anchor.textQuote.prefix || ""}${selection.text}${selection.anchor.textQuote.suffix || ""}`
+                        : undefined,
                       initialMode: "dictionary",
+                      cfiRange: selection.cfiRange,
+                      anchor: selection.anchor ?? null,
+                      chapterTitle: currentSectionTitle || `第 ${selection.page} 页`,
                     });
                   }}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
@@ -4241,6 +4250,10 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           query={lookupState.query}
           context={lookupState.context}
           bookTitle={bookMeta?.title || ""}
+          bookId={bookId}
+          chapterTitle={lookupState.chapterTitle}
+          cfiRange={lookupState.cfiRange}
+          anchor={lookupState.anchor ?? null}
           initialMode={lookupState.initialMode}
           onClose={() => setLookupState(null)}
           onSaveAsNote={

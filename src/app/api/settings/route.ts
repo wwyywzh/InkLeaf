@@ -47,6 +47,7 @@ function toPublicAiSettings(): AiSettingsPublic {
     apiKeyPreview: maskApiKey(ai.apiKey),
     model: ai.model,
     systemPrompt: ai.systemPrompt,
+    spoilerGranularity: ai.spoilerGranularity,
     profiles: ai.profiles.map((p) => ({
       id: p.id,
       name: p.name,
@@ -362,6 +363,12 @@ export async function PUT(req: NextRequest) {
     if (typeof body.ai.model === "string") patch.model = body.ai.model;
     if (typeof body.ai.systemPrompt === "string")
       patch.systemPrompt = body.ai.systemPrompt;
+    if (
+      body.ai.spoilerGranularity === "chapter" ||
+      body.ai.spoilerGranularity === "sentence"
+    ) {
+      patch.spoilerGranularity = body.ai.spoilerGranularity;
+    }
     if (typeof body.ai.activeProfileId === "string") {
       patch.activeProfileId = body.ai.activeProfileId;
     }

@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-guard";
-import { getBookById, listAllBookmarks, listAllHighlights, listBooks } from "@/lib/db";
+import {
+  getBookById,
+  listAllAiMessages,
+  listAllBookmarks,
+  listAllHighlights,
+  listBooks,
+} from "@/lib/db";
 import {
   encodeRfc5987Value,
   formatLibraryNotesExport,
@@ -52,6 +58,11 @@ export async function GET(req: NextRequest) {
     const books = targetBook ? [targetBook] : listBooks();
     const highlights = listAllHighlights({ q, bookId, color, hasNote });
     const bookmarks = isFiltered ? [] : listAllBookmarks(bookId);
+    const includeAi = sp.get("ai") !== "0";
+    const aiMessages =
+      format === "md" && includeAi && !isFiltered
+        ? listAllAiMessages(targetBook?.id)
+        : [];
 
     const { content, contentType, extension } = formatLibraryNotesExport({
       books,
@@ -59,6 +70,8 @@ export async function GET(req: NextRequest) {
       bookmarks,
       includeBookmarks: !isFiltered,
       format,
+      aiMessages,
+      includeAi,
     });
 
     const inline = sp.get("inline") === "1";

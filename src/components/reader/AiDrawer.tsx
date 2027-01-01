@@ -55,6 +55,7 @@ interface AiDrawerProps {
   onOpenSettings: () => void;
   onNavigateToCitation?: (citation: AiCitation) => void;
   settingsVersion?: number;
+  getVisibleText?: () => string;
 }
 
 function formatCompactTokens(n: number): string {
@@ -121,6 +122,7 @@ export function AiDrawer({
   onOpenSettings,
   onNavigateToCitation,
   settingsVersion = 0,
+  getVisibleText,
 }: AiDrawerProps) {
   const [messages, setMessages] = useState<AiMessage[]>([]);
   const [sessions, setSessions] = useState<AiSession[]>([]);
@@ -138,6 +140,9 @@ export function AiDrawer({
   // Phase 8 controls
   const [retrievalScope, setRetrievalScope] = useState<"book" | "chapter">("book");
   const [spoilerFree, setSpoilerFree] = useState(true);
+  const [spoilerGranularity, setSpoilerGranularity] = useState<
+    "sentence" | "chapter"
+  >("sentence");
   const [subPanel, setSubPanel] = useState<"none" | "sessions" | "usage" | "export">(
     "none"
   );
@@ -174,6 +179,12 @@ export function AiDrawer({
             ? prev
             : data.ai.activeProfileId || list[0]?.id || ""
         );
+        if (
+          data.ai.spoilerGranularity === "chapter" ||
+          data.ai.spoilerGranularity === "sentence"
+        ) {
+          setSpoilerGranularity(data.ai.spoilerGranularity);
+        }
       }
     } catch {
       // ignore offline
@@ -475,6 +486,9 @@ export function AiDrawer({
           spineIndex,
           scope: retrievalScope,
           spoilerFree,
+          spoilerGranularity,
+          visibleText:
+            typeof getVisibleText === "function" ? getVisibleText() || "" : "",
         }),
       });
 
@@ -538,6 +552,10 @@ export function AiDrawer({
                         completion_tokens: meta.usage?.completion_tokens ?? 0,
                         total_tokens: meta.usage?.total_tokens ?? 0,
                         estimated_tokens: Boolean(meta.usage?.estimated),
+                        retrieval_coverage:
+                          meta.coverage !== undefined
+                            ? meta.coverage
+                            : m.retrieval_coverage ?? null,
                       }
                     : m
                 )
@@ -1201,6 +1219,14 @@ export function AiDrawer({
                         ) : null}
                       </div>
                     )}
+                  {msg.role === "assistant" && msg.retrieval_coverage && (
+                    <div
+                      className="mt-0.5 px-1 text-[10px] text-[var(--text-muted)] truncate max-w-[92%]"
+                      title={msg.retrieval_coverage.summary}
+                    >
+                      {msg.retrieval_coverage.summary}
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -1254,27 +1280,54 @@ export function AiDrawer({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSpoilerFree((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors cursor-pointer ${
-                spoilerFree
-                  ? "border-[var(--border-strong)] bg-[var(--accent-soft)] text-[var(--text-ink)] font-medium"
-                  : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-ink)]"
-              }`}
-              title={
-                spoilerFree
-                  ? "已开启严防剧透：仅检索当前阅读进度之前的内容"
-                  : "防剧透已关闭：允许检索全书所有章节"
-              }
-            >
-              {spoilerFree ? (
-                <Shield className="w-3 h-3" />
-              ) : (
-                <ShieldOff className="w-3 h-3" />
+            <div className="flex items-center gap-1">
+              {spoilerFree && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next =
+                      spoilerGranularity === "sentence" ? "chapter" : "sentence";
+                    setSpoilerGranularity(next);
+                    fetch("/api/settings", {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        ai: { spoilerGranularity: next },
+                      }),
+                    }).catch(() => {});
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] hover:text-[var(--text-ink)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title={
+                    spoilerGranularity === "sentence"
+                      ? "防剧透边界：精确到当前页最后一句（点击切换为整章）"
+                      : "防剧透边界：当前章整章可读（点击切换为当前页末句）"
+                  }
+                >
+                  {spoilerGranularity === "sentence" ? "按句" : "按章"}
+                </button>
               )}
-              {spoilerFree ? "严防剧透" : "全书无限制"}
-            </button>
+              <button
+                type="button"
+                onClick={() => setSpoilerFree((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors cursor-pointer ${
+                  spoilerFree
+                    ? "border-[var(--border-strong)] bg-[var(--accent-soft)] text-[var(--text-ink)] font-medium"
+                    : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-ink)]"
+                }`}
+                title={
+                  spoilerFree
+                    ? "已开启严防剧透：仅检索当前阅读进度之前的内容"
+                    : "防剧透已关闭：允许检索全书所有章节"
+                }
+              >
+                {spoilerFree ? (
+                  <Shield className="w-3 h-3" />
+                ) : (
+                  <ShieldOff className="w-3 h-3" />
+                )}
+                {spoilerFree ? "严防剧透" : "全书无限制"}
+              </button>
+            </div>
           </div>
 
           {quoteText && (

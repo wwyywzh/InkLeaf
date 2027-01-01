@@ -419,6 +419,7 @@ export function exportSettingsBackup(opts: { includeSecrets?: boolean } = {}) {
       apiKey: includeSecrets ? dbAiTopKey : "",
       model: ai.model,
       systemPrompt: ai.systemPrompt,
+      spoilerGranularity: ai.spoilerGranularity,
       activeProfileId: ai.activeProfileId,
       profiles: ai.profiles.map((p) => ({
         id: p.id,
@@ -566,6 +567,9 @@ export function importSettingsBackup(
     if (aiBaseUrl !== undefined) patch.baseUrl = aiBaseUrl;
     if (typeof a.model === "string") patch.model = a.model.slice(0, 120);
     if (typeof a.systemPrompt === "string") patch.systemPrompt = a.systemPrompt.slice(0, 4000);
+    if (a.spoilerGranularity === "chapter" || a.spoilerGranularity === "sentence") {
+      patch.spoilerGranularity = a.spoilerGranularity;
+    }
     if (typeof a.apiKey === "string" && a.apiKey.trim()) {
       patch.apiKey = a.apiKey.trim();
     }
@@ -745,6 +749,7 @@ export async function exportLibraryZip(opts: {
   const aiMessages = db.prepare(`SELECT * FROM ai_messages`).all();
   const aiSummaries = db.prepare(`SELECT * FROM ai_summaries`).all();
   const chapterTranslations = db.prepare(`SELECT * FROM chapter_translations`).all();
+  const vocabulary = db.prepare(`SELECT * FROM vocabulary`).all();
   const settingsBundle = exportSettingsBackup({ includeSecrets });
 
   const includedBookFiles: string[] = [];
@@ -807,6 +812,7 @@ export async function exportLibraryZip(opts: {
     ai_messages: aiMessages,
     ai_summaries: aiSummaries,
     chapter_translations: chapterTranslations,
+    vocabulary,
     settings: settingsBundle,
   };
 
@@ -824,6 +830,7 @@ export async function exportLibraryZip(opts: {
       aiSessions: aiSessions.length,
       aiMessages: aiMessages.length,
       chapterTranslations: chapterTranslations.length,
+      vocabulary: (vocabulary as unknown[]).length,
       fonts: includedFontFiles.length,
     },
     files: {
@@ -1030,6 +1037,7 @@ export async function importLibraryZip(
       restoredShelves: 0,
       restoredTags: 0,
       restoredSessions: 0,
+      restoredVocab: 0,
       restoredFonts,
       restoredSettings: false,
     };
@@ -1395,9 +1403,10 @@ export async function importLibraryZip(
       const insertAiMsgStmt = db.prepare(`
         INSERT OR IGNORE INTO ai_messages (
           id, book_id, role, content, context_text, chapter_title, created_at,
-          session_id, model, mode, citations_json, prompt_tokens, completion_tokens, total_tokens, estimated_tokens
+          session_id, model, mode, citations_json, prompt_tokens, completion_tokens, total_tokens, estimated_tokens,
+          retrieval_coverage_json
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const m of Array.isArray(data.ai_messages)
         ? (data.ai_messages as Array<Record<string, unknown>>)
@@ -1421,7 +1430,8 @@ export async function importLibraryZip(
           Math.max(0, Math.floor(Number(m.prompt_tokens) || 0)),
           Math.max(0, Math.floor(Number(m.completion_tokens) || 0)),
           Math.max(0, Math.floor(Number(m.total_tokens) || 0)),
-          m.estimated_tokens ? 1 : 0
+          m.estimated_tokens ? 1 : 0,
+          typeof m.retrieval_coverage_json === "string" ? m.retrieval_coverage_json : ""
         );
       }
 
@@ -1469,6 +1479,58 @@ export async function importLibraryZip(
           tr.translated_text,
           Number(tr.updated_at) || now
         );
+      }
+
+      // Vocabulary notebook + spaced-repetition schedule
+      const insertVocabStmt = db.prepare(`
+        INSERT OR IGNORE INTO vocabulary (
+          id, term, normalized_term, book_key, book_id, book_title, chapter_title,
+          phonetic, meaning, translation, context, cfi_range, anchor_json, lookup_mode,
+          ease, interval_days, repetitions, lapses, due_at, last_reviewed_at,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const v of Array.isArray(data.vocabulary)
+        ? (data.vocabulary as Array<Record<string, unknown>>)
+        : []) {
+        const id = typeof v.id === "string" ? v.id.trim() : "";
+        const term = typeof v.term === "string" ? v.term.trim() : "";
+        if (!id || !term) continue;
+        const mappedBook = bookIdMap.get(String(v.book_id || "")) || null;
+        const normalized =
+          typeof v.normalized_term === "string" && v.normalized_term.trim()
+            ? v.normalized_term.trim()
+            : term.toLowerCase();
+        const bookKey =
+          typeof v.book_key === "string"
+            ? v.book_key
+            : mappedBook || "";
+        const createdAt = Number(v.created_at) || now;
+        const info = insertVocabStmt.run(
+          id,
+          term,
+          normalized,
+          mappedBook ? mappedBook : bookKey,
+          mappedBook,
+          String(v.book_title || "").slice(0, 200),
+          String(v.chapter_title || "").slice(0, 200),
+          String(v.phonetic || "").slice(0, 120),
+          String(v.meaning || "").slice(0, 4000),
+          String(v.translation || "").slice(0, 4000),
+          String(v.context || "").slice(0, 1200),
+          String(v.cfi_range || "").slice(0, 500),
+          typeof v.anchor_json === "string" ? v.anchor_json : null,
+          String(v.lookup_mode || "dictionary").slice(0, 32),
+          Math.max(1.3, Number(v.ease) || 2.5),
+          Math.max(0, Math.floor(Number(v.interval_days) || 0)),
+          Math.max(0, Math.floor(Number(v.repetitions) || 0)),
+          Math.max(0, Math.floor(Number(v.lapses) || 0)),
+          Number(v.due_at) || createdAt,
+          v.last_reviewed_at != null ? Number(v.last_reviewed_at) : null,
+          createdAt,
+          Number(v.updated_at) || createdAt
+        );
+        if (info.changes > 0) report.restoredVocab++;
       }
     });
 

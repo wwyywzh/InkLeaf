@@ -6,6 +6,7 @@ import {
   AiCitation,
   AiMessage,
   AiModelProfile,
+  AiRetrievalCoverage,
   AiSession,
   AiSettings,
   AiUsageModelBreakdown,
@@ -33,10 +34,20 @@ import {
   ReadingProgress,
   ReadingStatus,
   Shelf,
+  SpoilerGranularity,
   Tag,
   TtsCodeBlockMode,
   TtsSettings,
+  VocabReviewRating,
+  VocabularyItem,
+  VocabularyStats,
 } from "./types";
+import {
+  isVocabMastered,
+  normalizeVocabTerm,
+  scheduleVocabReview,
+  startOfLocalDayMs,
+} from "./srs";
 import { parseAnchorJson, sanitizeAnchor, serializeAnchor } from "./anchors";
 import {
   computeKoreaderPartialMd5FromFile,
@@ -258,6 +269,34 @@ export function getDb(): Database.Database {
       PRIMARY KEY (book_id, spine_index, target_lang, para_hash)
     );
     CREATE INDEX IF NOT EXISTS idx_chapter_translations_lookup ON chapter_translations(book_id, spine_index, target_lang);
+
+    CREATE TABLE IF NOT EXISTS vocabulary (
+      id TEXT PRIMARY KEY,
+      term TEXT NOT NULL,
+      normalized_term TEXT NOT NULL,
+      book_key TEXT NOT NULL DEFAULT '',
+      book_id TEXT REFERENCES books(id) ON DELETE SET NULL,
+      book_title TEXT NOT NULL DEFAULT '',
+      chapter_title TEXT NOT NULL DEFAULT '',
+      phonetic TEXT NOT NULL DEFAULT '',
+      meaning TEXT NOT NULL DEFAULT '',
+      translation TEXT NOT NULL DEFAULT '',
+      context TEXT NOT NULL DEFAULT '',
+      cfi_range TEXT NOT NULL DEFAULT '',
+      anchor_json TEXT,
+      lookup_mode TEXT NOT NULL DEFAULT 'dictionary',
+      ease REAL NOT NULL DEFAULT 2.5,
+      interval_days INTEGER NOT NULL DEFAULT 0,
+      repetitions INTEGER NOT NULL DEFAULT 0,
+      lapses INTEGER NOT NULL DEFAULT 0,
+      due_at INTEGER NOT NULL DEFAULT 0,
+      last_reviewed_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_vocabulary_unique_term ON vocabulary(normalized_term, book_key);
+    CREATE INDEX IF NOT EXISTS idx_vocabulary_due ON vocabulary(due_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_vocabulary_book ON vocabulary(book_id);
   `);
 
   const ensureColumn = (
@@ -300,6 +339,7 @@ export function getDb(): Database.Database {
   ensureColumn("ai_messages", "completion_tokens", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn("ai_messages", "total_tokens", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn("ai_messages", "estimated_tokens", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("ai_messages", "retrieval_coverage_json", "TEXT NOT NULL DEFAULT ''");
   db.exec(
     `CREATE INDEX IF NOT EXISTS idx_ai_messages_session ON ai_messages(book_id, session_id, created_at ASC);`
   );
@@ -1761,6 +1801,7 @@ interface RawAiMessageRow {
   completion_tokens: number | null;
   total_tokens: number | null;
   estimated_tokens: number | null;
+  retrieval_coverage_json: string | null;
   created_at: number;
 }
 
@@ -1776,8 +1817,24 @@ function parseCitationsJson(raw: string | null | undefined): AiCitation[] | unde
   }
 }
 
+function parseCoverageJson(
+  raw: string | null | undefined
+): AiRetrievalCoverage | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && typeof parsed.summary === "string") {
+      return parsed as AiRetrievalCoverage;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function hydrateAiMessageRow(row: RawAiMessageRow): AiMessage {
   const citations = parseCitationsJson(row.citations_json);
+  const coverage = parseCoverageJson(row.retrieval_coverage_json);
   return {
     id: row.id,
     book_id: row.book_id,
@@ -1793,6 +1850,7 @@ function hydrateAiMessageRow(row: RawAiMessageRow): AiMessage {
     completion_tokens: Number(row.completion_tokens || 0),
     total_tokens: Number(row.total_tokens || 0),
     estimated_tokens: Boolean(row.estimated_tokens),
+    ...(coverage ? { retrieval_coverage: coverage } : {}),
     created_at: row.created_at,
   };
 }
@@ -2050,6 +2108,22 @@ export function listAiMessages(
   return rows.map(hydrateAiMessageRow);
 }
 
+export function listAllAiMessages(bookId?: string): AiMessage[] {
+  const db = getDb();
+  const rows = (
+    bookId
+      ? db
+          .prepare(
+            `SELECT * FROM ai_messages WHERE book_id = ? ORDER BY created_at ASC, rowid ASC`
+          )
+          .all(bookId)
+      : db
+          .prepare(`SELECT * FROM ai_messages ORDER BY book_id ASC, created_at ASC, rowid ASC`)
+          .all()
+  ) as RawAiMessageRow[];
+  return rows.map(hydrateAiMessageRow);
+}
+
 export function insertAiMessage(input: {
   book_id: string;
   session_id?: string;
@@ -2064,6 +2138,7 @@ export function insertAiMessage(input: {
   completion_tokens?: number;
   total_tokens?: number;
   estimated_tokens?: boolean;
+  retrieval_coverage?: AiRetrievalCoverage | null;
 }): AiMessage {
   const db = getDb();
   const id = crypto.randomUUID();
@@ -2074,6 +2149,9 @@ export function insertAiMessage(input: {
     input.citations && input.citations.length > 0
       ? JSON.stringify(input.citations)
       : "";
+  const coverageJson = input.retrieval_coverage
+    ? JSON.stringify(input.retrieval_coverage)
+    : "";
   const promptTokens = Math.max(0, Math.floor(Number(input.prompt_tokens || 0)));
   const completionTokens = Math.max(
     0,
@@ -2090,9 +2168,9 @@ export function insertAiMessage(input: {
     INSERT INTO ai_messages (
       id, book_id, session_id, role, content, context_text, chapter_title,
       model, mode, citations_json, prompt_tokens, completion_tokens, total_tokens,
-      estimated_tokens, created_at
+      estimated_tokens, retrieval_coverage_json, created_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `
   ).run(
     id,
@@ -2109,6 +2187,7 @@ export function insertAiMessage(input: {
     completionTokens,
     totalTokens,
     estimatedFlag,
+    coverageJson,
     now
   );
 
@@ -2151,6 +2230,9 @@ export function insertAiMessage(input: {
     completion_tokens: completionTokens,
     total_tokens: totalTokens,
     estimated_tokens: Boolean(input.estimated_tokens),
+    ...(input.retrieval_coverage
+      ? { retrieval_coverage: input.retrieval_coverage }
+      : {}),
     created_at: now,
   };
 }
@@ -2413,6 +2495,8 @@ export function getAiSettings(): AiSettings {
     apiKey: activeProfile.apiKey || (activeProfile.id === "default" ? fallbackApiKey : ""),
     model: activeProfile.model || fallbackModel,
     systemPrompt: saved.systemPrompt || DEFAULT_AI_SETTINGS.systemPrompt,
+    spoilerGranularity:
+      saved.spoilerGranularity === "chapter" ? "chapter" : "sentence",
     profiles,
     activeProfileId: activeProfile.id,
   };
@@ -2521,6 +2605,10 @@ export function saveAiSettings(
       patch.systemPrompt !== undefined
         ? patch.systemPrompt.trim() || DEFAULT_AI_SETTINGS.systemPrompt
         : current.systemPrompt,
+    spoilerGranularity:
+      patch.spoilerGranularity === "chapter" || patch.spoilerGranularity === "sentence"
+        ? patch.spoilerGranularity
+        : current.spoilerGranularity,
     profiles: nextProfiles,
     activeProfileId: nextActiveId,
   };
@@ -3293,3 +3381,332 @@ export function saveBookPdfPreferences(
 
 
 
+
+// ─── Phase 13: Vocabulary Notebook & Spaced Repetition ──────────────
+
+interface RawVocabularyRow {
+  id: string;
+  term: string;
+  normalized_term: string;
+  book_key: string;
+  book_id: string | null;
+  book_title: string;
+  chapter_title: string;
+  phonetic: string;
+  meaning: string;
+  translation: string;
+  context: string;
+  cfi_range: string;
+  anchor_json: string | null;
+  lookup_mode: string;
+  ease: number;
+  interval_days: number;
+  repetitions: number;
+  lapses: number;
+  due_at: number;
+  last_reviewed_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function hydrateVocabularyRow(row: RawVocabularyRow): VocabularyItem {
+  const anchor = parseAnchorJson(row.anchor_json ?? undefined);
+  return {
+    id: row.id,
+    term: row.term,
+    normalized_term: row.normalized_term,
+    book_key: row.book_key || "",
+    book_id: row.book_id ?? null,
+    book_title: row.book_title || "",
+    chapter_title: row.chapter_title || "",
+    phonetic: row.phonetic || "",
+    meaning: row.meaning || "",
+    translation: row.translation || "",
+    context: row.context || "",
+    cfi_range: row.cfi_range || "",
+    ...(anchor ? { anchor } : {}),
+    lookup_mode: row.lookup_mode || "dictionary",
+    ease: Number(row.ease || 2.5),
+    interval_days: Number(row.interval_days || 0),
+    repetitions: Number(row.repetitions || 0),
+    lapses: Number(row.lapses || 0),
+    due_at: Number(row.due_at || 0),
+    last_reviewed_at: row.last_reviewed_at ?? null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export function getVocabularyById(id: string): VocabularyItem | null {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT * FROM vocabulary WHERE id = ?`)
+    .get(id) as RawVocabularyRow | undefined;
+  return row ? hydrateVocabularyRow(row) : null;
+}
+
+export function listVocabulary(options?: {
+  q?: string;
+  bookId?: string;
+  filter?: "all" | "due" | "mastered";
+  dueBefore?: number;
+}): VocabularyItem[] {
+  const db = getDb();
+  const rows = db
+    .prepare(`SELECT * FROM vocabulary ORDER BY due_at ASC, updated_at DESC`)
+    .all() as RawVocabularyRow[];
+  const now = options?.dueBefore ?? Date.now();
+  const q = options?.q?.trim().toLowerCase() || "";
+  const filter = options?.filter || "all";
+  return rows
+    .map(hydrateVocabularyRow)
+    .filter((item) => {
+      if (options?.bookId && item.book_id !== options.bookId) return false;
+      if (filter === "due" && item.due_at > now) return false;
+      if (filter === "mastered" && !isVocabMastered(item)) return false;
+      if (!q) return true;
+      return (
+        item.term.toLowerCase().includes(q) ||
+        item.meaning.toLowerCase().includes(q) ||
+        item.translation.toLowerCase().includes(q) ||
+        item.context.toLowerCase().includes(q) ||
+        item.book_title.toLowerCase().includes(q) ||
+        item.chapter_title.toLowerCase().includes(q)
+      );
+    });
+}
+
+export function getVocabularyStats(now = Date.now()): VocabularyStats {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT due_at, repetitions, interval_days, last_reviewed_at FROM vocabulary`
+    )
+    .all() as Array<{
+    due_at: number;
+    repetitions: number;
+    interval_days: number;
+    last_reviewed_at: number | null;
+  }>;
+  const dayStart = startOfLocalDayMs(now);
+  let due = 0;
+  let mastered = 0;
+  let reviewedToday = 0;
+  for (const row of rows) {
+    if (Number(row.due_at || 0) <= now) due += 1;
+    if (isVocabMastered(row)) mastered += 1;
+    if (row.last_reviewed_at != null && row.last_reviewed_at >= dayStart) {
+      reviewedToday += 1;
+    }
+  }
+  return { total: rows.length, due, mastered, reviewedToday };
+}
+
+export function upsertVocabulary(input: {
+  term: string;
+  phonetic?: string;
+  meaning?: string;
+  translation?: string;
+  context?: string;
+  bookId?: string | null;
+  bookTitle?: string;
+  chapterTitle?: string;
+  cfiRange?: string;
+  anchor?: ReadingAnchor | null;
+  lookupMode?: string;
+}): { item: VocabularyItem; created: boolean } {
+  const db = getDb();
+  const term = input.term.replace(/\s+/g, " ").trim().slice(0, 160);
+  const normalized = normalizeVocabTerm(term);
+  const bookKey = input.bookId ? input.bookId.trim() : "";
+  const now = Date.now();
+  const existing = db
+    .prepare(
+      `SELECT * FROM vocabulary WHERE normalized_term = ? AND book_key = ? LIMIT 1`
+    )
+    .get(normalized, bookKey) as RawVocabularyRow | undefined;
+
+  if (existing) {
+    const nextPhonetic =
+      input.phonetic !== undefined ? input.phonetic.slice(0, 120) : existing.phonetic;
+    const nextMeaning =
+      input.meaning !== undefined && input.meaning.trim().length > 0
+        ? input.meaning.slice(0, 4000)
+        : existing.meaning;
+    const nextTranslation =
+      input.translation !== undefined && input.translation.trim().length > 0
+        ? input.translation.slice(0, 4000)
+        : existing.translation;
+    const nextContext =
+      input.context !== undefined && input.context.trim().length > 0
+        ? input.context.slice(0, 1200)
+        : existing.context;
+    const nextBookTitle =
+      input.bookTitle && input.bookTitle.trim()
+        ? input.bookTitle.slice(0, 200)
+        : existing.book_title;
+    const nextChapter =
+      input.chapterTitle && input.chapterTitle.trim()
+        ? input.chapterTitle.slice(0, 200)
+        : existing.chapter_title;
+    const nextCfi =
+      input.cfiRange && input.cfiRange.trim() ? input.cfiRange : existing.cfi_range;
+    const anchorJson =
+      input.anchor != null
+        ? serializeAnchor(sanitizeAnchor(input.anchor))
+        : existing.anchor_json;
+    const nextMode =
+      input.lookupMode && input.lookupMode.trim()
+        ? input.lookupMode.slice(0, 32)
+        : existing.lookup_mode;
+
+    db.prepare(
+      `UPDATE vocabulary SET
+        term = ?, phonetic = ?, meaning = ?, translation = ?, context = ?,
+        book_title = ?, chapter_title = ?, cfi_range = ?, anchor_json = ?,
+        lookup_mode = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      existing.term,
+      nextPhonetic,
+      nextMeaning,
+      nextTranslation,
+      nextContext,
+      nextBookTitle,
+      nextChapter,
+      nextCfi,
+      anchorJson,
+      nextMode,
+      now,
+      existing.id
+    );
+    return {
+      item: getVocabularyById(existing.id)!,
+      created: false,
+    };
+  }
+
+  const id = crypto.randomUUID();
+  const anchorJson =
+    input.anchor != null ? serializeAnchor(sanitizeAnchor(input.anchor)) : null;
+  db.prepare(
+    `INSERT INTO vocabulary (
+      id, term, normalized_term, book_key, book_id, book_title, chapter_title,
+      phonetic, meaning, translation, context, cfi_range, anchor_json, lookup_mode,
+      ease, interval_days, repetitions, lapses, due_at, last_reviewed_at,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2.5, 0, 0, 0, ?, NULL, ?, ?)`
+  ).run(
+    id,
+    term,
+    normalized,
+    bookKey,
+    input.bookId || null,
+    (input.bookTitle || "").slice(0, 200),
+    (input.chapterTitle || "").slice(0, 200),
+    (input.phonetic || "").slice(0, 120),
+    (input.meaning || "").slice(0, 4000),
+    (input.translation || "").slice(0, 4000),
+    (input.context || "").slice(0, 1200),
+    (input.cfiRange || "").slice(0, 500),
+    anchorJson,
+    (input.lookupMode || "dictionary").slice(0, 32),
+    now,
+    now,
+    now
+  );
+  return {
+    item: getVocabularyById(id)!,
+    created: true,
+  };
+}
+
+export function updateVocabulary(
+  id: string,
+  patch: {
+    term?: string;
+    phonetic?: string;
+    meaning?: string;
+    translation?: string;
+    context?: string;
+  }
+): VocabularyItem | null {
+  const db = getDb();
+  const existing = getVocabularyById(id);
+  if (!existing) return null;
+  const now = Date.now();
+  let nextTerm = existing.term;
+  let nextNormalized = existing.normalized_term;
+  if (patch.term !== undefined) {
+    nextTerm = patch.term.replace(/\s+/g, " ").trim().slice(0, 160);
+    if (!nextTerm) throw new Error("EMPTY_TERM");
+    nextNormalized = normalizeVocabTerm(nextTerm);
+    const dup = db
+      .prepare(
+        `SELECT id FROM vocabulary WHERE normalized_term = ? AND book_key = ? AND id != ? LIMIT 1`
+      )
+      .get(nextNormalized, existing.book_key, id) as { id: string } | undefined;
+    if (dup) throw new Error("DUPLICATE_TERM");
+  }
+  db.prepare(
+    `UPDATE vocabulary SET
+      term = ?, normalized_term = ?, phonetic = ?, meaning = ?,
+      translation = ?, context = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    nextTerm,
+    nextNormalized,
+    patch.phonetic !== undefined ? patch.phonetic.slice(0, 120) : existing.phonetic,
+    patch.meaning !== undefined ? patch.meaning.slice(0, 4000) : existing.meaning,
+    patch.translation !== undefined
+      ? patch.translation.slice(0, 4000)
+      : existing.translation,
+    patch.context !== undefined ? patch.context.slice(0, 1200) : existing.context,
+    now,
+    id
+  );
+  return getVocabularyById(id);
+}
+
+export function reviewVocabulary(
+  id: string,
+  rating: VocabReviewRating,
+  now = Date.now()
+): VocabularyItem | null {
+  const db = getDb();
+  const existing = getVocabularyById(id);
+  if (!existing) return null;
+  const next = scheduleVocabReview(
+    {
+      ease: existing.ease,
+      interval_days: existing.interval_days,
+      repetitions: existing.repetitions,
+      lapses: existing.lapses,
+      due_at: existing.due_at,
+    },
+    rating,
+    now
+  );
+  db.prepare(
+    `UPDATE vocabulary SET
+      ease = ?, interval_days = ?, repetitions = ?, lapses = ?,
+      due_at = ?, last_reviewed_at = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(
+    next.ease,
+    next.interval_days,
+    next.repetitions,
+    next.lapses,
+    next.due_at,
+    now,
+    now,
+    id
+  );
+  return getVocabularyById(id);
+}
+
+export function deleteVocabulary(id: string): boolean {
+  const db = getDb();
+  const res = db.prepare(`DELETE FROM vocabulary WHERE id = ?`).run(id);
+  return res.changes > 0;
+}

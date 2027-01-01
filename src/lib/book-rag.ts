@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { getBookPdfPassword, getPdfOcrPagesMap } from "./db";
 import { extractEpubChapters } from "./epub-parser";
 import { extractPdfPageRange, extractPdfPages } from "./pdf-parser";
-import { AiCitation, Book, EpubChapter, ReadingAnchor } from "./types";
+import { AiCitation, AiRetrievalCoverage, Book, EpubChapter, ReadingAnchor, SpoilerGranularity } from "./types";
 
 const CJK_CHAR_RE =
   /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
@@ -315,6 +315,127 @@ export interface RetrieveBookPassagesResult {
   readScopeLabel: string;
   totalChapters: number;
   searchedChapterCount: number;
+  coverage: AiRetrievalCoverage;
+}
+
+function collapseNonWhitespace(text: string): string {
+  return text.replace(/\s+/g, "");
+}
+
+function sliceByNonWhitespaceCount(text: string, maxNonWs: number): string {
+  if (maxNonWs <= 0) return "";
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (!/\s/.test(text[i])) count += 1;
+    if (count > maxNonWs) return text.slice(0, i);
+  }
+  return text;
+}
+
+/**
+ * Locate where the reader's currently visible page ends inside the chapter's
+ * normalized (whitespace-free) text. Returns the non-whitespace offset of the
+ * end of the visible text, or null when it cannot be matched reliably.
+ */
+function locateVisibleBoundaryEnd(
+  chapterText: string,
+  visibleText: string
+): number | null {
+  const normChapter = collapseNonWhitespace(chapterText);
+  const normVisible = collapseNonWhitespace(visibleText);
+  if (!normVisible || normVisible.length < 4) return null;
+  const probes: string[] = [normVisible];
+  for (const len of [240, 160, 100, 60, 32, 16]) {
+    if (normVisible.length > len) probes.push(normVisible.slice(-len));
+  }
+  for (const probe of probes) {
+    if (probe.length < 4) continue;
+    const idx = normChapter.lastIndexOf(probe);
+    if (idx >= 0) return idx + probe.length;
+  }
+  return null;
+}
+
+function trimChunkToNonWsLimit(raw: string, maxNonWs: number): string {
+  const sliced = sliceByNonWhitespaceCount(raw, maxNonWs).trim();
+  if (!sliced) return "";
+  // Prefer ending at the last complete sentence/clause near the page boundary
+  let lastEnd = -1;
+  const candidates = ["。", "！", "？", "；", "…", ". ", "! ", "? ", "; "];
+  for (const term of candidates) {
+    const idx = sliced.lastIndexOf(term);
+    if (idx >= 0) {
+      const end = term.endsWith(" ") ? idx + term.length - 1 : idx + 1;
+      if (end > lastEnd) lastEnd = end;
+    }
+  }
+  if (lastEnd >= Math.max(8, Math.floor(sliced.length * 0.45))) {
+    return sliced.slice(0, lastEnd).trim();
+  }
+  return sliced;
+}
+
+function trimChunksToVisibleBoundary(
+  chapter: EpubChapter,
+  chunks: RawChunk[],
+  visibleText: string
+): RawChunk[] | null {
+  const boundaryEnd = locateVisibleBoundaryEnd(chapter.text || "", visibleText);
+  if (boundaryEnd == null) return null;
+  const out: RawChunk[] = [];
+  let cursor = 0;
+  for (const chunk of chunks) {
+    const normLen = collapseNonWhitespace(chunk.text).length;
+    const start = cursor;
+    const end = cursor + normLen;
+    cursor = end;
+    if (end <= boundaryEnd) {
+      out.push(chunk);
+      continue;
+    }
+    if (start >= boundaryEnd) break;
+    const allowed = boundaryEnd - start;
+    const clipped = trimChunkToNonWsLimit(chunk.text, allowed);
+    if (clipped.length >= 8 && collapseNonWhitespace(clipped).length >= 6) {
+      out.push({
+        ...chunk,
+        text: clipped,
+        quoteExact: extractCleanQuote(clipped),
+        tokens: tokenizeForRetrieval(clipped),
+      });
+    }
+    break;
+  }
+  return out;
+}
+
+function buildCoverageSummary(params: {
+  readScopeLabel: string;
+  unitLabel: string;
+  searchedChapters: number;
+  totalChapters: number;
+  totalChunks: number;
+  selectedChunks: number;
+  selectedChars: number;
+  maxPassages: number;
+  maxChars: number;
+  boundaryApplied: "chapter" | "sentence" | "none";
+}): string {
+  const parts: string[] = [];
+  parts.push(`检索覆盖：${params.readScopeLabel}`);
+  parts.push(
+    `扫描 ${params.searchedChapters}/${Math.max(params.totalChapters, params.searchedChapters)} ${params.unitLabel}（候选片段 ${params.totalChunks} 个）`
+  );
+  parts.push(
+    `选取 ${params.selectedChunks} 段 / ${params.selectedChars} 字（上限 ${params.maxPassages} 段 / ${params.maxChars} 字）`
+  );
+  if (params.totalChunks > params.selectedChunks) {
+    parts.push("其余候选片段未提供");
+  }
+  if (params.boundaryApplied === "sentence") {
+    parts.push("当前章仅开放至当前页末句");
+  }
+  return parts.join("；");
 }
 
 export async function retrieveBookPassages(params: {
@@ -327,6 +448,9 @@ export async function retrieveBookPassages(params: {
   maxPassages?: number;
   maxChars?: number;
   biasMode?: "qa" | "summary" | "recap" | "characters" | "glossary" | "quiz";
+  /** Visible text of the reader's current page (used for sentence-level spoiler boundary) */
+  visibleText?: string;
+  spoilerGranularity?: SpoilerGranularity;
 }): Promise<RetrieveBookPassagesResult> {
   const {
     book,
@@ -338,6 +462,8 @@ export async function retrieveBookPassages(params: {
     maxPassages = 8,
     maxChars = 9500,
     biasMode = "qa",
+    visibleText = "",
+    spoilerGranularity = "sentence",
   } = params;
 
   const isPdf =
@@ -351,6 +477,21 @@ export async function retrieveBookPassages(params: {
       readScopeLabel: "",
       totalChapters: 0,
       searchedChapterCount: 0,
+      coverage: {
+        scope,
+        spoilerFree,
+        granularity: spoilerGranularity,
+        boundaryApplied: spoilerFree ? "chapter" : "none",
+        totalChapters: 0,
+        searchedChapters: 0,
+        totalChunks: 0,
+        selectedChunks: 0,
+        maxPassages,
+        maxChars,
+        selectedChars: 0,
+        truncated: false,
+        summary: "未能读取书籍文件，未执行检索",
+      },
     };
   }
 
@@ -412,19 +553,51 @@ export async function retrieveBookPassages(params: {
 
   const unitLabel = isPdf ? "页" : "章";
   const clampedBound = Math.min(Math.max(1, totalChapters), safeSpine + 1);
-  const readScopeLabel =
-    scope === "chapter"
-      ? `当前第 ${clampedBound} ${unitLabel}`
-      : spoilerFree
-      ? `已读范围（第 1 – ${clampedBound} ${unitLabel}，严防剧透）`
-      : `全书范围（共 ${totalChapters} ${unitLabel}）`;
 
+  let boundaryApplied: "chapter" | "sentence" | "none" = spoilerFree
+    ? "chapter"
+    : "none";
   const chunks: RawChunk[] = [];
   for (const ch of eligibleChapters) {
-    chunks.push(...chunkChapterText(ch, isPdf));
+    let chChunks = chunkChapterText(ch, isPdf);
+    if (
+      spoilerFree &&
+      !isPdf &&
+      spoilerGranularity === "sentence" &&
+      ch.index === safeSpine &&
+      visibleText.trim().length >= 4
+    ) {
+      const clipped = trimChunksToVisibleBoundary(ch, chChunks, visibleText);
+      if (clipped !== null) {
+        chChunks = clipped;
+        boundaryApplied = "sentence";
+      }
+    }
+    chunks.push(...chChunks);
   }
 
+  const sentenceBoundaryNote =
+    boundaryApplied === "sentence" ? "（当前章仅至当前页末句）" : "";
+  const readScopeLabel =
+    scope === "chapter"
+      ? `当前第 ${clampedBound} ${unitLabel}${sentenceBoundaryNote}`
+      : spoilerFree
+      ? `已读范围（第 1 – ${clampedBound} ${unitLabel}，严防剧透${sentenceBoundaryNote}）`
+      : `全书范围（共 ${totalChapters} ${unitLabel}）`;
+
   if (chunks.length === 0) {
+    const emptySummary = buildCoverageSummary({
+      readScopeLabel,
+      unitLabel,
+      searchedChapters: eligibleChapters.length,
+      totalChapters,
+      totalChunks: 0,
+      selectedChunks: 0,
+      selectedChars: 0,
+      maxPassages,
+      maxChars,
+      boundaryApplied,
+    });
     return {
       passages: [],
       citations: [],
@@ -432,6 +605,21 @@ export async function retrieveBookPassages(params: {
       readScopeLabel,
       totalChapters,
       searchedChapterCount: eligibleChapters.length,
+      coverage: {
+        scope,
+        spoilerFree,
+        granularity: spoilerGranularity,
+        boundaryApplied,
+        totalChapters,
+        searchedChapters: eligibleChapters.length,
+        totalChunks: 0,
+        selectedChunks: 0,
+        maxPassages,
+        maxChars,
+        selectedChars: 0,
+        truncated: false,
+        summary: emptySummary,
+      },
     };
   }
 
@@ -598,6 +786,34 @@ export async function retrieveBookPassages(params: {
     )
     .join("\n\n");
 
+  const selectedChars = selectedChunks.reduce((sum, c) => sum + c.text.length, 0);
+  const coverage: AiRetrievalCoverage = {
+    scope,
+    spoilerFree,
+    granularity: spoilerGranularity,
+    boundaryApplied,
+    totalChapters,
+    searchedChapters: eligibleChapters.length,
+    totalChunks: chunks.length,
+    selectedChunks: selectedChunks.length,
+    maxPassages,
+    maxChars,
+    selectedChars,
+    truncated: chunks.length > selectedChunks.length,
+    summary: buildCoverageSummary({
+      readScopeLabel,
+      unitLabel,
+      searchedChapters: eligibleChapters.length,
+      totalChapters,
+      totalChunks: chunks.length,
+      selectedChunks: selectedChunks.length,
+      selectedChars,
+      maxPassages,
+      maxChars,
+      boundaryApplied,
+    }),
+  };
+
   return {
     passages,
     citations: passages.map((p) => p.citation),
@@ -605,6 +821,7 @@ export async function retrieveBookPassages(params: {
     readScopeLabel,
     totalChapters,
     searchedChapterCount: eligibleChapters.length,
+    coverage,
   };
 }
 

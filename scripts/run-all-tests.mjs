@@ -14,6 +14,7 @@ const SUITES = [
   { name: "phase12", script: "scripts/verify-phase12.mjs" },
   { name: "tts", script: "scripts/verify-tts.mjs" },
   { name: "fixes", script: "scripts/verify-fixes.mjs" },
+  { name: "phase13", script: "scripts/verify-phase13.mjs" },
 ];
 
 function runSuite(suite) {

@@ -535,6 +535,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     query: string;
     context?: string;
     initialMode: LookupMode;
+    cfiRange?: string;
+    anchor?: ReadingAnchor | null;
+    chapterTitle?: string;
   } | null>(null);
   const [ttsStartFromText, setTtsStartFromText] = useState<{
     text: string;
@@ -4006,6 +4009,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                         ? `${selection.anchor.textQuote.prefix || ""}${selection.text}${selection.anchor.textQuote.suffix || ""}`
                         : undefined,
                       initialMode: "dictionary",
+                      cfiRange: selection.cfiRange,
+                      anchor: selection.anchor ?? null,
+                      chapterTitle: chapterTitleRef.current || chapterTitle,
                     });
                   }}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--text-ink)] hover:bg-[var(--bg-muted)] text-xs transition-colors cursor-pointer"
@@ -4268,6 +4274,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         onPendingActionConsumed={() => setPendingAiAction(null)}
         onOpenSettings={() => openSettingsAt("ai")}
         settingsVersion={settingsVersion}
+        getVisibleText={() => getVisiblePageAnchor().visibleText}
         onNavigateToCitation={(citation) => {
           handleNavigate("", citation.anchor);
           if (typeof window !== "undefined" && window.innerWidth < 1024) {
@@ -4309,6 +4316,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           query={lookupState.query}
           context={lookupState.context}
           bookTitle={bookMeta?.title || ""}
+          bookId={bookId}
+          chapterTitle={lookupState.chapterTitle || chapterTitle}
+          cfiRange={lookupState.cfiRange}
+          anchor={lookupState.anchor ?? null}
           initialMode={lookupState.initialMode}
           onClose={() => setLookupState(null)}
           onSaveAsNote={

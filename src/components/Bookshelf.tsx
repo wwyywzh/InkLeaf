@@ -1287,6 +1287,16 @@ export function Bookshelf() {
             </Link>
 
             <Link
+              href="/vocab"
+              aria-label="生词本与复习卡片"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors"
+              title="生词本与复习卡片"
+            >
+              <BookMarked className="w-3.5 h-3.5 text-[var(--text-soft)]" />
+              <span className="hidden sm:inline">生词</span>
+            </Link>
+
+            <Link
               href="/opds"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors"
               title="OPDS 书库集成"
