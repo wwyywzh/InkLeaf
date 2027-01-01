@@ -392,6 +392,98 @@ function applyHighlightsToTextLayer(
   }
 }
 
+interface PdfTtsHighlightInfo {
+  sentence: string;
+  chunkIndex: number;
+  totalChunks: number;
+}
+
+function applyTtsHighlightToTextLayer(
+  container: HTMLElement,
+  ttsInfo: PdfTtsHighlightInfo | null,
+  scrollIntoView: boolean,
+  onBeforeScroll?: () => void
+) {
+  const spans = Array.from(container.querySelectorAll("span"));
+  for (const sp of spans) {
+    sp.removeAttribute("data-pdf-tts");
+  }
+  if (!ttsInfo?.sentence || spans.length === 0) return;
+
+  const normSentence = normalizeForMatch(ttsInfo.sentence);
+  if (normSentence.length < 2) return;
+
+  let fullNorm = "";
+  const spanRanges: Array<{ el: HTMLSpanElement; start: number; end: number }> = [];
+  for (const sp of spans) {
+    const norm = normalizeForMatch(sp.textContent || "");
+    if (!norm) continue;
+    const start = fullNorm.length;
+    fullNorm += norm;
+    spanRanges.push({ el: sp, start, end: fullNorm.length });
+  }
+  if (!fullNorm) return;
+
+  const expectedPos =
+    ttsInfo.totalChunks > 0
+      ? (ttsInfo.chunkIndex / ttsInfo.totalChunks) * fullNorm.length
+      : 0;
+
+  const findClosest = (needle: string): number => {
+    if (!needle) return -1;
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    let from = 0;
+    while (from < fullNorm.length) {
+      const idx = fullNorm.indexOf(needle, from);
+      if (idx === -1) break;
+      const dist = Math.abs(idx - expectedPos);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = idx;
+      }
+      from = idx + Math.max(1, Math.floor(needle.length / 2));
+    }
+    return bestIdx;
+  };
+
+  let matchIdx = findClosest(normSentence);
+  let matchLen = normSentence.length;
+
+  if (matchIdx === -1 && normSentence.length >= 12) {
+    const probe = normSentence.slice(0, Math.min(24, normSentence.length));
+    matchIdx = findClosest(probe);
+    if (matchIdx !== -1) {
+      matchLen = Math.min(normSentence.length, fullNorm.length - matchIdx);
+    }
+  }
+  if (matchIdx === -1 && normSentence.length >= 6) {
+    const probe = normSentence.slice(0, Math.min(12, normSentence.length));
+    matchIdx = findClosest(probe);
+    if (matchIdx !== -1) {
+      matchLen = Math.min(normSentence.length, fullNorm.length - matchIdx);
+    }
+  }
+  if (matchIdx === -1) return;
+
+  const matchEnd = matchIdx + matchLen;
+  let firstMatched: HTMLSpanElement | null = null;
+  for (const sr of spanRanges) {
+    if (sr.end > matchIdx && sr.start < matchEnd) {
+      sr.el.setAttribute("data-pdf-tts", "1");
+      if (!firstMatched) firstMatched = sr.el;
+    }
+  }
+  if (scrollIntoView && firstMatched) {
+    try {
+      onBeforeScroll?.();
+      firstMatched.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    } catch {
+      // ignore scroll errors
+    }
+  }
+}
+
 function buildWindowSet(centerPage: number, numPages: number, radius = SCROLL_RENDER_RADIUS): Set<number> {
   const next = new Set<number>();
   if (numPages <= 0) return next;
@@ -409,6 +501,9 @@ interface PdfPageCanvasProps {
   cropBox: PdfCropBox;
   pageTheme: ResolvedPdfPageTheme;
   highlights: Highlight[];
+  ttsInfo?: PdfTtsHighlightInfo | null;
+  scrollTtsIntoView?: boolean;
+  onBeforeTtsScroll?: () => void;
   isVisible: boolean;
   onTextSelected: (
     pageNum: number,
@@ -426,6 +521,9 @@ function PdfPageCanvas({
   cropBox,
   pageTheme,
   highlights,
+  ttsInfo = null,
+  scrollTtsIntoView = false,
+  onBeforeTtsScroll,
   isVisible,
   onTextSelected,
   onPageTextChars,
@@ -666,6 +764,18 @@ function PdfPageCanvas({
     }
   }, [pageHighlights, textLayerReady]);
 
+  // Re-apply live TTS active sentence highlight on this page's TextLayer
+  useEffect(() => {
+    if (textLayerRef.current && textLayerReady) {
+      applyTtsHighlightToTextLayer(
+        textLayerRef.current,
+        ttsInfo,
+        scrollTtsIntoView,
+        onBeforeTtsScroll
+      );
+    }
+  }, [ttsInfo, scrollTtsIntoView, onBeforeTtsScroll, textLayerReady]);
+
   function handleSelectionEnd() {
     const sel = window.getSelection();
     const text = sel?.toString().trim() || "";
@@ -778,6 +888,13 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const [navTab, setNavTab] = useState<NavTab>("toc");
   const [aiOpen, setAiOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
+  const [ttsActiveInfo, setTtsActiveInfo] = useState<PdfTtsHighlightInfo | null>(
+    null
+  );
+  const [ttsStartFromText, setTtsStartFromText] = useState<{
+    text: string;
+    ts: number;
+  } | null>(null);
   const [displayPanelOpen, setDisplayPanelOpen] = useState(false);
   const [enhancePanelOpen, setEnhancePanelOpen] = useState(false);
   const [pdfPrefs, setPdfPrefs] = useState<PdfBookPreferences>(
@@ -1573,6 +1690,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
       setOcrTextsByPage({});
       setOcrLoading(false);
       setScannedPages({});
+      setTtsActiveInfo(null);
+      setTtsStartFromText(null);
 
       try {
         const [metaRes, settingsRes] = await Promise.all([
@@ -2615,6 +2734,33 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     []
   );
 
+  const handleBeforeTtsScroll = useCallback(() => {
+    suppressObserverSyncUntilRef.current = Date.now() + 800;
+  }, []);
+
+  const handleActiveTtsSentence = useCallback(
+    (sentence: string | null, chunkIndex: number, totalChunks: number) => {
+      if (!sentence) {
+        setTtsActiveInfo(null);
+      } else {
+        setTtsActiveInfo({ sentence, chunkIndex, totalChunks });
+      }
+    },
+    []
+  );
+
+  const handleCloseTts = useCallback(() => {
+    setTtsOpen(false);
+    setTtsActiveInfo(null);
+  }, []);
+
+  const handleTtsAdvanceChapter = useCallback(
+    (_href: string, nextIdx: number) => {
+      goToPage(nextIdx + 1);
+    },
+    [goToPage]
+  );
+
   if (authLocked) {
     return (
       <AuthGate
@@ -3145,7 +3291,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           )}
 
         {/* Mobile Compact Zoom Pill (column-relative) */}
-        {!loading && !error && barsVisible && pdfPrefs.reflowMode !== "reflow" && (
+        {!loading && !error && barsVisible && !ttsOpen && pdfPrefs.reflowMode !== "reflow" && (
           <div className="md:hidden absolute right-3 bottom-24 z-30 flex items-center gap-0.5 px-1 py-0.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-card)]/95 shadow-lg text-[var(--text-ink)]">
             <button
               onClick={(e) => {
@@ -3380,6 +3526,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                       cropBox={activeCropBox}
                       pageTheme={resolvedPageTheme}
                       highlights={highlights}
+                      ttsInfo={ttsActiveInfo}
+                      scrollTtsIntoView={false}
                       isVisible={true}
                       onTextSelected={handleTextSelected}
                       onPageTextChars={handlePageTextChars}
@@ -3428,6 +3576,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                         cropBox={activeCropBox}
                         pageTheme={resolvedPageTheme}
                         highlights={highlights}
+                        ttsInfo={sp === currentPage ? ttsActiveInfo : null}
+                        scrollTtsIntoView={false}
                         isVisible={true}
                         onTextSelected={handleTextSelected}
                         onPageTextChars={handlePageTextChars}
@@ -3444,6 +3594,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                     cropBox={activeCropBox}
                     pageTheme={resolvedPageTheme}
                     highlights={highlights}
+                    ttsInfo={ttsActiveInfo}
+                    scrollTtsIntoView={false}
                     isVisible={true}
                     onTextSelected={handleTextSelected}
                     onPageTextChars={handlePageTextChars}
@@ -3460,6 +3612,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                       cropBox={activeCropBox}
                       pageTheme={resolvedPageTheme}
                       highlights={highlights}
+                      ttsInfo={p === currentPage ? ttsActiveInfo : null}
+                      scrollTtsIntoView={true}
+                      onBeforeTtsScroll={handleBeforeTtsScroll}
                       isVisible={visibleScrollPages.has(p)}
                       onTextSelected={handleTextSelected}
                       onPageTextChars={handlePageTextChars}
@@ -3527,6 +3682,29 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
                   书摘卡
+                </button>
+                <button
+                  onClick={() => {
+                    const targetPage = selection.page;
+                    const text = selection.text;
+                    if (targetPage !== currentPage) {
+                      goToPage(targetPage);
+                    }
+                    setTtsStartFromText({ text, ts: Date.now() });
+                    setTtsOpen(true);
+                    setSelection(null);
+                    setSelectionNoteOpen(false);
+                    try {
+                      window.getSelection()?.removeAllRanges();
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title="从当前选中句子开始听书"
+                >
+                  <Headphones className="w-3.5 h-3.5" />
+                  从此听书
                 </button>
               </div>
 
@@ -3638,7 +3816,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         {/* TTS Player Bar (reads current PDF page text & auto-advances pages) */}
         <TtsPlayerBar
           open={ttsOpen}
-          onClose={() => setTtsOpen(false)}
+          onClose={handleCloseTts}
           bookId={bookId}
           bookTitle={bookMeta?.title || ""}
           bookAuthor={bookMeta?.author || ""}
@@ -3646,9 +3824,9 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           spineIndex={Math.max(0, currentPage - 1)}
           settingsVersion={settingsVersion}
           pageSyncVersion={pageSyncVersion}
-          onAdvanceChapter={(_href, nextIdx) => {
-            goToPage(nextIdx + 1);
-          }}
+          startFromText={ttsStartFromText}
+          onActiveSentenceChange={handleActiveTtsSentence}
+          onAdvanceChapter={handleTtsAdvanceChapter}
           onOpenSettings={() => openSettingsAt("tts")}
         />
 

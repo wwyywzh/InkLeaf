@@ -485,6 +485,14 @@ export interface OpdsFeed {
 
 export type TtsProvider = "edge" | "openai" | "deepgram" | "browser";
 
+export interface TtsPronunciationRule {
+  id: string;
+  pattern: string;
+  replacement: string;
+  isRegex?: boolean;
+  enabled: boolean;
+}
+
 export interface TtsSettings {
   provider: TtsProvider;
   edgeVoice: string;
@@ -495,7 +503,19 @@ export interface TtsSettings {
   deepgramBaseUrl: string;
   deepgramApiKey: string;
   deepgramVoice: string;
-  rate: number; // 0.75 - 2.0
+  rate: number; // 0.5 - 2.5
+  /** Pitch offset in Hz (-20 .. +20) for Edge TTS / proportional pitch for Browser TTS */
+  pitch: number;
+  /** Playback volume (0.2 .. 1.0) */
+  volume: number;
+  /** Pause between consecutive sentences in ms (0 .. 1200) */
+  sentencePauseMs: number;
+  /** Automatically fall back to browser offline TTS if remote engine fails */
+  fallbackToBrowser: boolean;
+  /** Clean URLs, footnote brackets, dividers, and filter-hidden lines before speaking */
+  cleanTextForSpeech: boolean;
+  /** Custom pronunciation substitution lexicon (applied to spoken text only) */
+  pronunciationRules: TtsPronunciationRule[];
 }
 
 export interface TtsSettingsPublic {
@@ -511,6 +531,12 @@ export interface TtsSettingsPublic {
   deepgramApiKeyPreview: string;
   deepgramVoice: string;
   rate: number;
+  pitch: number;
+  volume: number;
+  sentencePauseMs: number;
+  fallbackToBrowser: boolean;
+  cleanTextForSpeech: boolean;
+  pronunciationRules: TtsPronunciationRule[];
 }
 
 export const EDGE_TTS_VOICES = [
@@ -518,10 +544,17 @@ export const EDGE_TTS_VOICES = [
   { id: "zh-CN-YunxiNeural", label: "云希（中文男声 · 阳光叙事）" },
   { id: "zh-CN-YunjianNeural", label: "云健（中文男声 · 沉稳播音）" },
   { id: "zh-CN-XiaoyiNeural", label: "晓伊（中文女声 · 温柔清亮）" },
+  { id: "zh-CN-XiaochenNeural", label: "晓辰（中文女声 · 亲切休闲）" },
   { id: "zh-CN-YunyangNeural", label: "云扬（中文男声 · 新闻解说）" },
+  { id: "zh-CN-YunzeNeural", label: "云泽（中文男声 · 纪录片旁白）" },
+  { id: "zh-CN-liaoning-XiaobeiNeural", label: "晓北（东北女声 · 幽默生动）" },
   { id: "zh-TW-HsiaoChenNeural", label: "曉臻（繁體中文女聲）" },
+  { id: "zh-TW-YunJheNeural", label: "雲哲（繁體中文男聲）" },
+  { id: "zh-HK-HiuMaanNeural", label: "曉曼（粵語女聲）" },
   { id: "en-US-AriaNeural", label: "Aria (English Female)" },
   { id: "en-US-GuyNeural", label: "Guy (English Male)" },
+  { id: "en-US-JennyNeural", label: "Jenny (English Female · Conversational)" },
+  { id: "ja-JP-NanamiNeural", label: "Nanami（日本語女性）" },
 ] as const;
 
 export const DEEPGRAM_TTS_VOICES = [
@@ -556,6 +589,12 @@ export const DEFAULT_TTS_SETTINGS: TtsSettings = {
   deepgramApiKey: "",
   deepgramVoice: "aura-2-thalia-en",
   rate: 1.0,
+  pitch: 0,
+  volume: 1.0,
+  sentencePauseMs: 200,
+  fallbackToBrowser: true,
+  cleanTextForSpeech: true,
+  pronunciationRules: [],
 };
 
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {

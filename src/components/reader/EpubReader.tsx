@@ -495,6 +495,10 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
+  const [ttsStartFromText, setTtsStartFromText] = useState<{
+    text: string;
+    ts: number;
+  } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSectionId>("reading");
@@ -566,6 +570,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const highlightsRef = useRef(highlights);
   const appliedHighlightCfisRef = useRef<Set<string>>(new Set());
   const pendingMarkCfiRef = useRef<string | null>(null);
+  const ttsMarkCfiRef = useRef<string | null>(null);
   const navPinnedRef = useRef(navPinned);
   const navHistoryRef = useRef(navHistory);
   const modalOpenRef = useRef(false);
@@ -613,14 +618,40 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     const rendition = renditionRef.current;
     const prevPending = pendingMarkCfiRef.current;
     if (prevPending && rendition) {
-      try {
-        rendition.annotations.remove(prevPending, "underline");
-      } catch {
-        // ignore
+      if (prevPending !== ttsMarkCfiRef.current) {
+        try {
+          rendition.annotations.remove(prevPending, "underline");
+        } catch {
+          // ignore
+        }
       }
       pendingMarkCfiRef.current = null;
     }
   }, []);
+
+  const clearTtsHighlightMark = useCallback(() => {
+    const rendition = renditionRef.current;
+    const prevTts = ttsMarkCfiRef.current;
+    if (prevTts && rendition) {
+      if (prevTts !== pendingMarkCfiRef.current) {
+        try {
+          rendition.annotations.remove(prevTts, "underline");
+        } catch {
+          // ignore
+        }
+      }
+      ttsMarkCfiRef.current = null;
+    }
+  }, []);
+
+  const activeTtsSentenceRef = useRef<{
+    sentence: string;
+    chunkIndex: number;
+    totalChunks: number;
+  } | null>(null);
+  const activeTtsHandlerRef = useRef<
+    (sentence: string | null, chunkIndex: number, totalChunks: number) => void
+  >(() => {});
 
   // Paint a temporary underline mark (separate type from permanent "highlight" so it never collides)
   // while the selection bar / note composer is open
@@ -630,6 +661,16 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
     if (selection?.cfiRange && rendition) {
       setSelectionError("");
+      // If selecting the exact sentence currently underlined by TTS, remove TTS mark first
+      // so epub.js does not overwrite its hash entry and orphan an SVG element in the DOM
+      if (ttsMarkCfiRef.current === selection.cfiRange) {
+        try {
+          rendition.annotations.remove(ttsMarkCfiRef.current, "underline");
+        } catch {
+          // ignore
+        }
+        ttsMarkCfiRef.current = null;
+      }
       try {
         rendition.annotations.underline(
           selection.cfiRange,
@@ -1200,6 +1241,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       viewerRef.current.innerHTML = "";
       appliedHighlightCfisRef.current.clear();
       pendingMarkCfiRef.current = null;
+      ttsMarkCfiRef.current = null;
       setSelection(null);
 
       const isScrolled = s.flow === "scrolled";
@@ -1391,6 +1433,18 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             textFilterRules: curS.textFilterRules,
             chineseConversion: curS.chineseConversion || "none",
           });
+          if (activeTtsSentenceRef.current) {
+            const snap = activeTtsSentenceRef.current;
+            setTimeout(() => {
+              if (activeTtsSentenceRef.current === snap) {
+                activeTtsHandlerRef.current(
+                  snap.sentence,
+                  snap.chunkIndex,
+                  snap.totalChunks
+                );
+              }
+            }, 80);
+          }
           if (useCustom || builtinUrls.length > 0) {
             scheduleFontReadyReflow(doc, rendition);
           }
@@ -2937,33 +2991,41 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     return { visibleText, pageRatio };
   }, []);
 
-  // Turn the reader page to keep up with the sentence currently being spoken by TTS
-  const syncPageToSentence = useCallback(
-    (sentence: string, chunkIndex: number, totalChunks: number) => {
+  const locateSentenceCfi = useCallback(
+    (
+      sentence: string,
+      chunkIndex: number,
+      totalChunks: number
+    ): { startCfi: string; rangeCfi: string } | null => {
       const rendition = renditionRef.current as unknown as {
-        location?: { start?: { cfi?: string }; end?: { cfi?: string } };
-        epubcfi?: { compare: (a: string, b: string) => number };
         getContents?: () => Array<{
           document?: Document;
           cfiFromRange?: (range: Range) => string;
         }>;
-        display?: (target: string) => Promise<void>;
       } | null;
 
-      if (!rendition?.getContents || !rendition.display) return;
+      if (!rendition?.getContents) return null;
       const content = rendition.getContents()[0];
       const doc = content?.document;
-      if (!doc?.body || !content.cfiFromRange) return;
+      if (!doc?.body || !content.cfiFromRange) return null;
 
       const normSentence = sentence.replace(/\s+/g, "");
-      if (normSentence.length < 4) return;
+      if (normSentence.length < 2) return null;
 
-      // Build normalized text map across text nodes in current chapter
+      // Build normalized text map across visible text nodes in current chapter
       const nodes: Array<{ node: Text; start: number; offsets: number[] }> = [];
       let fullNorm = "";
       const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
       let cur: Node | null;
       while ((cur = walker.nextNode())) {
+        const parentEl = cur.parentElement;
+        if (
+          parentEl?.closest(
+            '[data-inkleaf-filter-hidden="1"], [data-inkleaf-filter-match="1"]'
+          )
+        ) {
+          continue;
+        }
         const raw = cur.textContent || "";
         if (!raw) continue;
         const offsets: number[] = [];
@@ -2978,9 +3040,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           nodes.push({ node: cur as Text, start, offsets });
         }
       }
-      if (!fullNorm) return;
+      if (!fullNorm) return null;
 
-      // Find all occurrences of probe and choose the one closest to expected chapter ratio
       const probe = normSentence.slice(0, Math.min(24, normSentence.length));
       const fallbackProbe = normSentence.slice(
         0,
@@ -3011,46 +3072,150 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       if (matchIdx === -1 && fallbackProbe !== probe) {
         matchIdx = findClosest(fallbackProbe);
       }
-      if (matchIdx === -1) return;
+      if (matchIdx === -1) return null;
 
-      // Map normalized offset back to DOM (TextNode, offset)
-      const entry = nodes.find(
+      const startEntry = nodes.find(
         (n) => matchIdx >= n.start && matchIdx < n.start + n.offsets.length
       );
-      if (!entry) return;
+      if (!startEntry) return null;
+
+      const endNormIdx = Math.min(
+        fullNorm.length - 1,
+        matchIdx + normSentence.length - 1
+      );
+      const endEntry =
+        nodes.find(
+          (n) => endNormIdx >= n.start && endNormIdx < n.start + n.offsets.length
+        ) ?? startEntry;
 
       try {
-        const range = doc.createRange();
-        const localOffset = entry.offsets[matchIdx - entry.start];
-        range.setStart(entry.node, localOffset);
-        range.setEnd(
-          entry.node,
-          Math.min(entry.node.length, localOffset + 1)
+        const startOffset = startEntry.offsets[matchIdx - startEntry.start];
+        const pointRange = doc.createRange();
+        pointRange.setStart(startEntry.node, startOffset);
+        pointRange.setEnd(
+          startEntry.node,
+          Math.min(startEntry.node.length, startOffset + 1)
         );
-        const sentenceCfi = content.cfiFromRange(range);
-        if (!sentenceCfi) return;
+        const startCfi = content.cfiFromRange(pointRange);
+        if (!startCfi) return null;
 
-        // Only turn the page if sentenceCfi is outside the currently displayed page range
+        let rangeCfi = startCfi;
+        try {
+          const endOffset = endEntry.offsets[endNormIdx - endEntry.start];
+          const fullRange = doc.createRange();
+          fullRange.setStart(startEntry.node, startOffset);
+          fullRange.setEnd(
+            endEntry.node,
+            Math.min(endEntry.node.length, endOffset + 1)
+          );
+          const computed = content.cfiFromRange(fullRange);
+          if (computed) rangeCfi = computed;
+        } catch {
+          // fallback to point CFI
+        }
+
+        return { startCfi, rangeCfi };
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  // Turn the reader page to keep up with the sentence currently being spoken by TTS
+  const syncPageToSentence = useCallback(
+    (sentence: string, chunkIndex: number, totalChunks: number) => {
+      const rendition = renditionRef.current as unknown as {
+        location?: { start?: { cfi?: string }; end?: { cfi?: string } };
+        epubcfi?: { compare: (a: string, b: string) => number };
+        display?: (target: string) => Promise<void>;
+      } | null;
+
+      if (!rendition?.display) return;
+      const located = locateSentenceCfi(sentence, chunkIndex, totalChunks);
+      if (!located) return;
+
+      try {
         const loc = rendition.location;
         if (
           loc?.start?.cfi &&
           loc?.end?.cfi &&
           rendition.epubcfi?.compare
         ) {
-          const cmpStart = rendition.epubcfi.compare(sentenceCfi, loc.start.cfi);
-          const cmpEnd = rendition.epubcfi.compare(sentenceCfi, loc.end.cfi);
+          const cmpStart = rendition.epubcfi.compare(
+            located.startCfi,
+            loc.start.cfi
+          );
+          const cmpEnd = rendition.epubcfi.compare(
+            located.startCfi,
+            loc.end.cfi
+          );
           if (cmpStart >= 0 && cmpEnd <= 0) {
             return; // Already visible on screen
           }
         }
 
         ttsDrivingUntilRef.current = Date.now() + 1400;
-        rendition.display(sentenceCfi).catch(() => {});
+        rendition.display(located.startCfi).catch(() => {});
       } catch {
         // ignore CFI comparison/display errors
       }
     },
-    []
+    [locateSentenceCfi]
+  );
+
+  // Highlight the actively spoken TTS sentence inside the EPUB rendition
+  const handleActiveTtsSentence = useCallback(
+    (sentence: string | null, chunkIndex: number, totalChunks: number) => {
+      clearTtsHighlightMark();
+      if (!sentence) {
+        activeTtsSentenceRef.current = null;
+        return;
+      }
+      activeTtsSentenceRef.current = { sentence, chunkIndex, totalChunks };
+
+      const rendition = renditionRef.current;
+      if (!rendition) return;
+      const located = locateSentenceCfi(sentence, chunkIndex, totalChunks);
+      if (!located?.rangeCfi) return;
+      if (located.rangeCfi === pendingMarkCfiRef.current) return;
+
+      try {
+        rendition.annotations.underline(
+          located.rangeCfi,
+          {},
+          undefined,
+          "inkleaf-tts-hl",
+          {
+            stroke: "rgba(59, 130, 246, 0.9)",
+            "stroke-width": "2px",
+            fill: "rgba(59, 130, 246, 0.18)",
+            "fill-opacity": "1",
+          }
+        );
+        ttsMarkCfiRef.current = located.rangeCfi;
+      } catch {
+        // ignore annotation errors
+      }
+    },
+    [clearTtsHighlightMark, locateSentenceCfi]
+  );
+  activeTtsHandlerRef.current = handleActiveTtsSentence;
+
+  const handleCloseTts = useCallback(() => {
+    setTtsOpen(false);
+    activeTtsSentenceRef.current = null;
+    clearTtsHighlightMark();
+  }, [clearTtsHighlightMark]);
+
+  const handleTtsAdvanceChapter = useCallback(
+    (href: string, nextIdx: number) => {
+      clearTtsHighlightMark();
+      ttsDrivingUntilRef.current = Date.now() + 1800;
+      setSpineIndex(nextIdx);
+      renditionRef.current?.display(href);
+    },
+    [clearTtsHighlightMark]
   );
 
   if (authLocked) {
@@ -3565,6 +3730,21 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                   <ImageIcon className="w-3 h-3" />
                   书摘卡
                 </button>
+                <button
+                  onClick={() => {
+                    const text = selection.text;
+                    setTtsStartFromText({ text, ts: Date.now() });
+                    setTtsOpen(true);
+                    setSelection(null);
+                    setSelectionNoteOpen(false);
+                    clearIframeSelection();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--text-ink)] hover:bg-[var(--bg-muted)] text-xs transition-colors cursor-pointer"
+                  title="从当前选中句子开始听书"
+                >
+                  <Headphones className="w-3 h-3" />
+                  从此听书
+                </button>
               </div>
 
               {/* AI quick actions */}
@@ -3640,7 +3820,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         {/* TTS Player docked inside reader column so pinned sidebar never overlaps it */}
         <TtsPlayerBar
           open={ttsOpen}
-          onClose={() => setTtsOpen(false)}
+          onClose={handleCloseTts}
           bookId={bookId}
           bookTitle={bookMeta?.title || ""}
           bookAuthor={bookMeta?.author || ""}
@@ -3648,13 +3828,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           spineIndex={spineIndex}
           settingsVersion={settingsVersion}
           pageSyncVersion={pageSyncVersion}
+          startFromText={ttsStartFromText}
           getVisiblePageAnchor={getVisiblePageAnchor}
           onSentenceChange={syncPageToSentence}
-          onAdvanceChapter={(href, nextIdx) => {
-            ttsDrivingUntilRef.current = Date.now() + 1800;
-            setSpineIndex(nextIdx);
-            renditionRef.current?.display(href);
-          }}
+          onActiveSentenceChange={handleActiveTtsSentence}
+          onAdvanceChapter={handleTtsAdvanceChapter}
           onOpenSettings={() => openSettingsAt("tts")}
         />
 

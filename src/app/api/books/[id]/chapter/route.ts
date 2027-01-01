@@ -7,77 +7,13 @@ import {
   getBookById,
   getBookPdfPassword,
   getPdfOcrPagesMap,
+  getReaderSettings,
 } from "@/lib/db";
 import { extractEpubChapters } from "@/lib/epub-parser";
 import { extractPdfPageRange } from "@/lib/pdf-parser";
+import { splitIntoTtsChunks } from "@/lib/tts-preprocess";
 
 export const runtime = "nodejs";
-
-/**
- * Splits chapter text into natural, speakable chunks (~60-180 chars)
- * aligned to paragraph and sentence boundaries.
- */
-function splitIntoTtsChunks(rawText: string, maxLen = 170): string[] {
-  const paragraphs = rawText
-    .split(/\n+/)
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0);
-
-  const chunks: string[] = [];
-
-  for (const para of paragraphs) {
-    if (para.length <= maxLen) {
-      chunks.push(para);
-      continue;
-    }
-
-    // Split on Chinese & English sentence delimiters while keeping punctuation
-    const sentences = para
-      .split(/(?<=[。！？；…!?;])\s*/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    let buf = "";
-    for (const sentence of sentences) {
-      if (sentence.length > maxLen) {
-        if (buf) {
-          chunks.push(buf);
-          buf = "";
-        }
-        // Further split overly long sentences on commas or fixed length
-        const subParts = sentence.split(/(?<=[，,、：:])\s*/).filter(Boolean);
-        let subBuf = "";
-        for (const part of subParts) {
-          if ((subBuf + part).length <= maxLen) {
-            subBuf += part;
-          } else {
-            if (subBuf) chunks.push(subBuf);
-            if (part.length > maxLen) {
-              for (let i = 0; i < part.length; i += maxLen) {
-                chunks.push(part.slice(i, i + maxLen));
-              }
-              subBuf = "";
-            } else {
-              subBuf = part;
-            }
-          }
-        }
-        if (subBuf) chunks.push(subBuf);
-        continue;
-      }
-
-      if ((buf ? buf.length + 1 : 0) + sentence.length <= maxLen) {
-        buf = buf ? `${buf} ${sentence}` : sentence;
-      } else {
-        if (buf) chunks.push(buf);
-        buf = sentence;
-      }
-    }
-    if (buf) chunks.push(buf);
-  }
-
-  return chunks;
-}
 
 export async function GET(
   req: NextRequest,
@@ -104,6 +40,7 @@ export async function GET(
 
   const isPdf =
     book.format === "pdf" || book.file_path.toLowerCase().endsWith(".pdf");
+  const textFilterRules = getReaderSettings().textFilterRules;
 
   try {
     if (isPdf) {
@@ -123,7 +60,7 @@ export async function GET(
         );
       }
       const current = pages[0];
-      const chunks = splitIntoTtsChunks(current.text);
+      const chunks = splitIntoTtsChunks(current.text, 170, textFilterRules);
       const prevIdx = current.index > 0 ? current.index - 1 : null;
       const nextIdx = current.index < totalPages - 1 ? current.index + 1 : null;
       return NextResponse.json({
@@ -148,7 +85,7 @@ export async function GET(
     if (pos === -1) pos = chapters.findIndex((c) => c.index > spineIndex);
     if (pos === -1) pos = chapters.length - 1;
     const current = chapters[pos];
-    const chunks = splitIntoTtsChunks(current.text);
+    const chunks = splitIntoTtsChunks(current.text, 170, textFilterRules);
 
     return NextResponse.json({
       spineIndex: current.index,

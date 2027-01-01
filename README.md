@@ -43,8 +43,9 @@
 - **会话管理与学习模式**：支持多会话新建/切换/归档、对话导出（Markdown / JSON）、精确 + 估算 Token 用量统计；内置**本章总结**、**防剧透前情提要**、**角色关系图谱**、**章节测验**、**术语表**等学习工具。
 
 ### 7. 听书（四引擎 TTS 朗读）
-- **四引擎自由切换**：**Edge 免费神经语音**、**OpenAI 兼容 `/v1/audio/speech`**（兼容云端及本地 Kokoro-FastAPI / CosyVoice）、**Deepgram TTS**（Aura-2 `/v1/speak` 与 Flux `/v2/speak`）以及**浏览器原生 TTS**。
-- **进度统一与音频兼容**：从当前阅读可见位置起读、自动切章同步进度、按句切分后台预加载、支持 0.5x–2.5x 语速与睡眠定时、锁屏 Media Session 线控；自动嗅探服务端返回音频字节头（WAV / OGG / FLAC / MP3 / MP4）设置准确 `Content-Type`。
+- **四引擎与 15 种神经音色**：**Edge 免费神经语音**（15 种精选中文/粤语/台湾/英文神经音色）、**OpenAI 兼容 `/v1/audio/speech`**（兼容云端及本地 Kokoro-FastAPI / CosyVoice）、**Deepgram TTS**（Aura-2 `/v1/speak` 与 Flux `/v2/speak`）以及**浏览器原生 TTS**，支持云端失败自动降级浏览器离线语音。
+- **精细化朗读控制与进度同步**：EPUB 与 PDF 均支持**正文实时句子高亮跟随**与划词「**从此听书**」；提供本章朗读进度条、预计剩余听书时长、可展开的**本章朗读队列**点击跳读、跨章预加载、语速（0.5x–2.5x）/ 音调（-20Hz～+20Hz）/ 音量 / 句间自然停顿调节、扩展睡眠定时（15/30/45/60 分、本章止、3 章止）以及锁屏 Media Session 线控。
+- **智能语音预处理、发音词典与持久化缓存**：自动联动正文过滤规则并跳过网址、脚注编号与装饰分割线（仅净化朗读音频，不改写原文）；内置自定义**发音替换词典**（支持普通词与安全正则）及设置页一键试听；服务端采用内存 + 磁盘持久化 LRU 缓存（`${DATA_DIR}/tts-cache/`），重启服务后仍可秒开回听，并自动嗅探音频字节头（WAV / OGG / FLAC / MP3 / MP4）。
 
 ### 8. OPDS 双向集成
 - **OPDS 客户端（`/opds`）**：支持多个 OPDS 1.2 (Atom XML) / OPDS 2.0 (JSON) 书源（如 Calibre-Web、Komga、Standard Ebooks，支持 Basic Auth），兼容 URL 编码的 `%7BsearchTerms%7D` 搜索模板及 Calibre-Web 空搜索 404 返回，一键导入 EPUB / PDF / MOBI。
@@ -72,7 +73,7 @@ npm run start
 docker compose up -d --build
 ```
 
-所有书籍、封面、自定义字体、阅读进度与笔记均持久化在宿主机 `./data` 目录中（`reader.db`、`books/`、`covers/`、`fonts/`）。
+所有书籍、封面、自定义字体、阅读进度、笔记与 TTS 缓存均持久化在宿主机 `./data` 目录中（`reader.db`、`books/`、`covers/`、`fonts/`、`tts-cache/`）。
 
 ### 可选：启用扫描版 PDF 本地 OCR
 
@@ -118,7 +119,7 @@ docker compose up -d --build
 npm run typecheck
 npm run build
 
-# 运行全部 10 组回归测试
+# 运行全部 11 组回归测试
 npm test
 ```
 
@@ -135,4 +136,5 @@ npm test
 | `npm run test:phase9` | KOReader `kosync` 协议、`partialMD5` 与文件名匹配、Web 双向同步 |
 | `npm run test:phase10` | TXT（UTF-8/GB18030）/ Markdown 转 EPUB 3、简繁转换、代码高亮、自定义 CSS 与正则过滤 |
 | `npm run test:phase11` | PDF 自动/手动去白边、单书独立保彩底色、宽屏双页对开、文字/OCR 重排与配置持久化 |
+| `npm run test:tts` | TTS 语音预处理、发音词典与 ReDoS 防护、204 空句跳过、跨重启磁盘缓存与权限校验 |
 | `npm run test:fixes` | Tesseract `OMP_THREAD_LIMIT=1`、TTS 音频 MIME 嗅探、OPDS URL 编码搜索模板与 404 空结果处理 |

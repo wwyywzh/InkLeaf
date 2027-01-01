@@ -18,6 +18,7 @@
     "test:phase9": "node scripts/verify-phase9.mjs",
     "test:phase10": "node scripts/verify-phase10.mjs",
     "test:phase11": "node scripts/verify-phase11.mjs",
+    "test:tts": "node scripts/verify-tts.mjs",
     "test:fixes": "node scripts/verify-fixes.mjs"
   },
   "dependencies": {

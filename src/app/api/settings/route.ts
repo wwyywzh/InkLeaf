@@ -23,6 +23,7 @@ import {
   VALID_SERIF_FONT_IDS,
 } from "@/lib/reader-fonts";
 import { isSafeRegexPattern } from "@/lib/regex-safety";
+import { sanitizePronunciationRules } from "@/lib/tts-preprocess";
 import {
   AiSettingsPublic,
   KoreaderSettingsPublic,
@@ -73,6 +74,12 @@ function toPublicTtsSettings(): TtsSettingsPublic {
     deepgramApiKeyPreview: maskApiKey(tts.deepgramApiKey),
     deepgramVoice: tts.deepgramVoice,
     rate: tts.rate,
+    pitch: tts.pitch,
+    volume: tts.volume,
+    sentencePauseMs: tts.sentencePauseMs,
+    fallbackToBrowser: tts.fallbackToBrowser,
+    cleanTextForSpeech: tts.cleanTextForSpeech,
+    pronunciationRules: tts.pronunciationRules,
   };
 }
 
@@ -407,6 +414,25 @@ export async function PUT(req: NextRequest) {
     if (typeof body.tts.deepgramVoice === "string")
       patch.deepgramVoice = body.tts.deepgramVoice;
     if (typeof body.tts.rate === "number") patch.rate = body.tts.rate;
+    const pitch = clampNum(body.tts.pitch, -20, 20);
+    if (pitch !== undefined) patch.pitch = Math.round(pitch);
+    const volume = clampNum(body.tts.volume, 0.2, 1);
+    if (volume !== undefined) patch.volume = Math.round(volume * 100) / 100;
+    const sentencePauseMs = clampNum(body.tts.sentencePauseMs, 0, 1200);
+    if (sentencePauseMs !== undefined) {
+      patch.sentencePauseMs = Math.round(sentencePauseMs);
+    }
+    if (typeof body.tts.fallbackToBrowser === "boolean") {
+      patch.fallbackToBrowser = body.tts.fallbackToBrowser;
+    }
+    if (typeof body.tts.cleanTextForSpeech === "boolean") {
+      patch.cleanTextForSpeech = body.tts.cleanTextForSpeech;
+    }
+    if (Array.isArray(body.tts.pronunciationRules)) {
+      patch.pronunciationRules = sanitizePronunciationRules(
+        body.tts.pronunciationRules
+      );
+    }
     saveTtsSettings(patch);
   }
 

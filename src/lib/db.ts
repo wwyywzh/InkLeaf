@@ -43,6 +43,7 @@ import {
 } from "./koreader";
 import { sanitizePdfBookPreferences } from "./pdf-enhancements";
 import { evictPdfCache } from "./pdf-parser";
+import { sanitizePronunciationRules } from "./tts-preprocess";
 
 export const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
@@ -2520,6 +2521,30 @@ export function getTtsSettings(): TtsSettings {
       DEFAULT_TTS_SETTINGS.deepgramApiKey,
     deepgramVoice:
       saved.deepgramVoice || DEFAULT_TTS_SETTINGS.deepgramVoice,
+    pitch:
+      typeof saved.pitch === "number" && Number.isFinite(saved.pitch)
+        ? Math.round(Math.max(-20, Math.min(20, saved.pitch)))
+        : DEFAULT_TTS_SETTINGS.pitch,
+    volume:
+      typeof saved.volume === "number" && Number.isFinite(saved.volume)
+        ? Math.round(Math.max(0.2, Math.min(1, saved.volume)) * 100) / 100
+        : DEFAULT_TTS_SETTINGS.volume,
+    sentencePauseMs:
+      typeof saved.sentencePauseMs === "number" &&
+      Number.isFinite(saved.sentencePauseMs)
+        ? Math.round(Math.max(0, Math.min(1200, saved.sentencePauseMs)))
+        : DEFAULT_TTS_SETTINGS.sentencePauseMs,
+    fallbackToBrowser:
+      typeof saved.fallbackToBrowser === "boolean"
+        ? saved.fallbackToBrowser
+        : DEFAULT_TTS_SETTINGS.fallbackToBrowser,
+    cleanTextForSpeech:
+      typeof saved.cleanTextForSpeech === "boolean"
+        ? saved.cleanTextForSpeech
+        : DEFAULT_TTS_SETTINGS.cleanTextForSpeech,
+    pronunciationRules: Array.isArray(saved.pronunciationRules)
+      ? sanitizePronunciationRules(saved.pronunciationRules)
+      : DEFAULT_TTS_SETTINGS.pronunciationRules,
   };
 }
 
@@ -2565,6 +2590,44 @@ export function saveTtsSettings(patch: Partial<TtsSettings>): TtsSettings {
         : typeof saved.rate === "number" && Number.isFinite(saved.rate)
         ? saved.rate
         : DEFAULT_TTS_SETTINGS.rate,
+    pitch:
+      typeof patch.pitch === "number" && Number.isFinite(patch.pitch)
+        ? Math.round(Math.max(-20, Math.min(20, patch.pitch)))
+        : typeof saved.pitch === "number" && Number.isFinite(saved.pitch)
+        ? Math.round(Math.max(-20, Math.min(20, saved.pitch)))
+        : DEFAULT_TTS_SETTINGS.pitch,
+    volume:
+      typeof patch.volume === "number" && Number.isFinite(patch.volume)
+        ? Math.round(Math.max(0.2, Math.min(1, patch.volume)) * 100) / 100
+        : typeof saved.volume === "number" && Number.isFinite(saved.volume)
+        ? Math.round(Math.max(0.2, Math.min(1, saved.volume)) * 100) / 100
+        : DEFAULT_TTS_SETTINGS.volume,
+    sentencePauseMs:
+      typeof patch.sentencePauseMs === "number" &&
+      Number.isFinite(patch.sentencePauseMs)
+        ? Math.round(Math.max(0, Math.min(1200, patch.sentencePauseMs)))
+        : typeof saved.sentencePauseMs === "number" &&
+          Number.isFinite(saved.sentencePauseMs)
+        ? Math.round(Math.max(0, Math.min(1200, saved.sentencePauseMs)))
+        : DEFAULT_TTS_SETTINGS.sentencePauseMs,
+    fallbackToBrowser:
+      typeof patch.fallbackToBrowser === "boolean"
+        ? patch.fallbackToBrowser
+        : typeof saved.fallbackToBrowser === "boolean"
+        ? saved.fallbackToBrowser
+        : DEFAULT_TTS_SETTINGS.fallbackToBrowser,
+    cleanTextForSpeech:
+      typeof patch.cleanTextForSpeech === "boolean"
+        ? patch.cleanTextForSpeech
+        : typeof saved.cleanTextForSpeech === "boolean"
+        ? saved.cleanTextForSpeech
+        : DEFAULT_TTS_SETTINGS.cleanTextForSpeech,
+    pronunciationRules:
+      patch.pronunciationRules !== undefined
+        ? sanitizePronunciationRules(patch.pronunciationRules)
+        : Array.isArray(saved.pronunciationRules)
+        ? sanitizePronunciationRules(saved.pronunciationRules)
+        : DEFAULT_TTS_SETTINGS.pronunciationRules,
   };
   setSettingRaw("tts_settings", JSON.stringify(merged));
   return getTtsSettings();

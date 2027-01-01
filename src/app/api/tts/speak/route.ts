@@ -3,54 +3,44 @@ import crypto from "node:crypto";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import { requireAuth } from "@/lib/api-guard";
 import { getAiSettings, getTtsSettings } from "@/lib/db";
+import { synthesizeDeepgramTts } from "@/lib/deepgram-tts";
+import { getTtsCachedAudio, setTtsCachedAudio } from "@/lib/tts-cache";
 import {
-  SynthesizedAudio,
-  synthesizeDeepgramTts,
-} from "@/lib/deepgram-tts";
+  formatEdgePitch,
+  preprocessTextForSpeech,
+  sanitizePronunciationRules,
+} from "@/lib/tts-preprocess";
 
 export const runtime = "nodejs";
-
-// Lightweight in-memory LRU cache for recent audio segments (max 80 chunks)
-const MAX_CACHE_ENTRIES = 80;
-declare global {
-  // eslint-disable-next-line no-var
-  var __ttsAudioCache: Map<string, SynthesizedAudio | Buffer> | undefined;
-}
-
-function getAudioCache(): Map<string, SynthesizedAudio | Buffer> {
-  if (!global.__ttsAudioCache) {
-    global.__ttsAudioCache = new Map();
-  }
-  return global.__ttsAudioCache;
-}
-
-function cacheGet(key: string): SynthesizedAudio | undefined {
-  const cache = getAudioCache();
-  const val = cache.get(key);
-  if (!val) return undefined;
-  if (Buffer.isBuffer(val)) {
-    cache.delete(key);
-    return undefined;
-  }
-  // Refresh LRU order
-  cache.delete(key);
-  cache.set(key, val);
-  return val;
-}
-
-function cacheSet(key: string, entry: SynthesizedAudio) {
-  const cache = getAudioCache();
-  if (cache.size >= MAX_CACHE_ENTRIES) {
-    const oldestKey = cache.keys().next().value;
-    if (oldestKey) cache.delete(oldestKey);
-  }
-  cache.set(key, entry);
-}
 
 function formatEdgeRate(rate: number): string {
   const pct = Math.round((rate - 1) * 100);
   if (pct >= 0) return `+${pct}%`;
   return `${pct}%`;
+}
+
+function escapeXmlForSsml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function sanitizeEdgeVoice(voice: string): string {
+  const trimmed = voice.trim();
+  if (/^[a-zA-Z0-9._-]{1,100}$/.test(trimmed)) return trimmed;
+  return "zh-CN-XiaoxiaoNeural";
+}
+
+function isHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 function detectAudioMime(buffer: Buffer): string {
@@ -79,19 +69,23 @@ function detectAudioMime(buffer: Buffer): string {
 async function synthesizeEdgeTts(
   text: string,
   voice: string,
-  rate: number
+  rate: number,
+  pitch: number
 ): Promise<Buffer> {
+  const safeVoice = sanitizeEdgeVoice(voice);
+  const safeSsmlText = escapeXmlForSsml(text);
   const tts = new MsEdgeTTS({
     connectionTimeoutMs: 12000,
     synthesisTimeoutMs: 25000,
   });
   try {
     await tts.setMetadata(
-      voice || "zh-CN-XiaoxiaoNeural",
+      safeVoice,
       OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3
     );
-    const { audioStream } = tts.toStream(text, {
+    const { audioStream } = tts.toStream(safeSsmlText, {
       rate: formatEdgeRate(rate),
+      pitch: formatEdgePitch(pitch),
     });
 
     const chunks: Buffer[] = [];
@@ -155,16 +149,17 @@ export async function POST(req: NextRequest) {
   if (denied) return denied;
 
   const body = await req.json().catch(() => null);
-  const text = typeof body?.text === "string" ? body.text.trim() : "";
-  if (!text) {
+  const rawText = typeof body?.text === "string" ? body.text.trim() : "";
+  if (!rawText) {
     return NextResponse.json({ error: "缺少朗读文本" }, { status: 400 });
   }
-  if (text.length > 2000) {
+  if (rawText.length > 2000) {
     return NextResponse.json({ error: "单次朗读文本过长" }, { status: 400 });
   }
 
   const savedTts = getTtsSettings();
   const savedAi = getAiSettings();
+  const isPreview = body?.preview === true;
 
   const provider =
     body.provider === "edge" ||
@@ -180,46 +175,122 @@ export async function POST(req: NextRequest) {
       ? Math.max(0.5, Math.min(2.5, body.rate))
       : savedTts.rate;
 
+  const pitch =
+    typeof body.pitch === "number" && Number.isFinite(body.pitch)
+      ? Math.round(Math.max(-20, Math.min(20, body.pitch)))
+      : savedTts.pitch;
+
+  const cleanTextForSpeech =
+    typeof body.cleanTextForSpeech === "boolean"
+      ? body.cleanTextForSpeech
+      : savedTts.cleanTextForSpeech;
+
+  const pronunciationRules = Array.isArray(body.pronunciationRules)
+    ? sanitizePronunciationRules(body.pronunciationRules)
+    : savedTts.pronunciationRules;
+
+  const spokenText = preprocessTextForSpeech(rawText, {
+    cleanTextForSpeech,
+    pronunciationRules,
+  }).slice(0, 3000);
+
+  if (!spokenText) {
+    return new NextResponse(null, {
+      status: 204,
+      headers: {
+        "X-TTS-Empty": "1",
+      },
+    });
+  }
+
   const voice =
     typeof body.voice === "string" && body.voice.trim()
-      ? body.voice.trim()
+      ? body.voice.trim().slice(0, 120)
       : provider === "edge"
       ? savedTts.edgeVoice
       : provider === "deepgram"
       ? savedTts.deepgramVoice
       : savedTts.openaiVoice;
 
-  const openaiBaseUrl = (savedTts.openaiBaseUrl || savedAi.baseUrl || "").trim();
-  const openaiApiKey = (savedTts.openaiApiKey || savedAi.apiKey || "").trim();
-  const openaiModel = savedTts.openaiModel || "tts-1";
-  const deepgramBaseUrl = (
-    savedTts.deepgramBaseUrl || "https://api.deepgram.com"
+  const hasPreviewCredentialOverride =
+    isPreview &&
+    (typeof body.openaiBaseUrl === "string" ||
+      typeof body.openaiApiKey === "string" ||
+      typeof body.openaiModel === "string" ||
+      typeof body.deepgramBaseUrl === "string" ||
+      typeof body.deepgramApiKey === "string");
+
+  const openaiBaseUrl = (
+    (isPreview && typeof body.openaiBaseUrl === "string"
+      ? body.openaiBaseUrl.trim()
+      : "") ||
+    savedTts.openaiBaseUrl ||
+    savedAi.baseUrl ||
+    ""
   ).trim();
-  const deepgramApiKey = (savedTts.deepgramApiKey || "").trim();
+  const openaiApiKey = (
+    (isPreview && typeof body.openaiApiKey === "string" && body.openaiApiKey.trim()
+      ? body.openaiApiKey.trim()
+      : "") ||
+    savedTts.openaiApiKey ||
+    savedAi.apiKey ||
+    ""
+  ).trim();
+  const openaiModel = (
+    (isPreview && typeof body.openaiModel === "string" && body.openaiModel.trim()
+      ? body.openaiModel.trim()
+      : "") ||
+    savedTts.openaiModel ||
+    "tts-1"
+  ).trim();
+
+  const deepgramBaseUrl = (
+    (isPreview && typeof body.deepgramBaseUrl === "string"
+      ? body.deepgramBaseUrl.trim()
+      : "") ||
+    savedTts.deepgramBaseUrl ||
+    "https://api.deepgram.com"
+  ).trim();
+  const deepgramApiKey = (
+    (isPreview &&
+    typeof body.deepgramApiKey === "string" &&
+    body.deepgramApiKey.trim()
+      ? body.deepgramApiKey.trim()
+      : "") ||
+    savedTts.deepgramApiKey ||
+    ""
+  ).trim();
 
   const providerScope =
     provider === "openai"
       ? `${openaiBaseUrl}|${openaiModel}`
       : provider === "deepgram"
       ? deepgramBaseUrl
-      : "";
+      : `pitch:${pitch}`;
 
   const cacheKey = crypto
     .createHash("sha256")
-    .update(`${provider}|${voice}|${rate.toFixed(2)}|${providerScope}|${text}`)
+    .update(
+      `${provider}|${voice}|${rate.toFixed(2)}|${providerScope}|${spokenText}`
+    )
     .digest("hex");
 
-  const cached = cacheGet(cacheKey);
-  if (cached) {
-    return new NextResponse(new Uint8Array(cached.buffer), {
-      status: 200,
-      headers: {
-        "Content-Type": detectAudioMime(Buffer.from(cached.buffer)),
-        "Content-Length": String(cached.buffer.length),
-        "X-TTS-Cache": "HIT",
-        "X-TTS-Audio-Rate": String(cached.appliedRate),
-      },
-    });
+  const skipCache = isPreview || hasPreviewCredentialOverride;
+  if (!skipCache) {
+    const cached = getTtsCachedAudio(cacheKey);
+    if (cached) {
+      const mime = cached.entry.mime || detectAudioMime(cached.entry.buffer);
+      return new NextResponse(new Uint8Array(cached.entry.buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": mime,
+          "Content-Length": String(cached.entry.buffer.length),
+          "X-TTS-Cache": "HIT",
+          "X-TTS-Cache-Tier": cached.tier === "HIT-MEM" ? "memory" : "disk",
+          "X-TTS-Audio-Rate": String(cached.entry.appliedRate),
+        },
+      });
+    }
   }
 
   try {
@@ -227,14 +298,14 @@ export async function POST(req: NextRequest) {
     let appliedRate = rate;
 
     if (provider === "openai") {
-      if (!openaiBaseUrl) {
+      if (!openaiBaseUrl || !isHttpUrl(openaiBaseUrl)) {
         return NextResponse.json(
-          { error: "请先在设置中配置 OpenAI 兼容接口地址" },
+          { error: "请先在设置中配置有效的 OpenAI 兼容接口地址" },
           { status: 400 }
         );
       }
       audioBuffer = await synthesizeOpenAiTts({
-        text,
+        text: spokenText,
         baseUrl: openaiBaseUrl,
         apiKey: openaiApiKey,
         model: openaiModel,
@@ -248,8 +319,14 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+      if (!isHttpUrl(deepgramBaseUrl)) {
+        return NextResponse.json(
+          { error: "请先在设置中配置有效的 Deepgram Base URL" },
+          { status: 400 }
+        );
+      }
       const result = await synthesizeDeepgramTts({
-        text,
+        text: spokenText,
         baseUrl: deepgramBaseUrl,
         apiKey: deepgramApiKey,
         voice,
@@ -258,20 +335,23 @@ export async function POST(req: NextRequest) {
       audioBuffer = result.buffer;
       appliedRate = result.appliedRate;
     } else {
-      audioBuffer = await synthesizeEdgeTts(text, voice, rate);
+      audioBuffer = await synthesizeEdgeTts(spokenText, voice, rate, pitch);
     }
 
     if (audioBuffer.length === 0) {
       return NextResponse.json({ error: "语音合成返回空音频" }, { status: 502 });
     }
 
-    cacheSet(cacheKey, { buffer: audioBuffer, appliedRate });
+    const mime = detectAudioMime(audioBuffer);
+    if (!skipCache) {
+      setTtsCachedAudio(cacheKey, { buffer: audioBuffer, appliedRate, mime });
+    }
     return new NextResponse(new Uint8Array(audioBuffer), {
       status: 200,
       headers: {
-        "Content-Type": detectAudioMime(audioBuffer),
+        "Content-Type": mime,
         "Content-Length": String(audioBuffer.length),
-        "X-TTS-Cache": "MISS",
+        "X-TTS-Cache": skipCache ? "BYPASS" : "MISS",
         "X-TTS-Audio-Rate": String(appliedRate),
       },
     });

@@ -164,6 +164,16 @@ body {
   background: rgba(251, 113, 133, 0.34);
   border-radius: 2px;
 }
+.pdf-text-layer span[data-pdf-tts="1"] {
+  background: rgba(59, 130, 246, 0.28);
+  border-bottom: 2px solid rgba(37, 99, 235, 0.85);
+  border-radius: 2px;
+}
+[data-pdf-page-theme="dark-smart"] .pdf-text-layer span[data-pdf-tts="1"],
+[data-pdf-page-theme="dark-invert"] .pdf-text-layer span[data-pdf-tts="1"] {
+  background: rgba(96, 165, 250, 0.34);
+  border-bottom-color: rgba(147, 197, 253, 0.9);
+}
 
 /* Per-book PDF page theme surfaces (smart color-preserving themes process canvas pixels directly) */
 [data-pdf-page-theme="original"] {

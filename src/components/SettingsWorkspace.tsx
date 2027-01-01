@@ -18,6 +18,7 @@ import {
   KeyRound,
   Keyboard,
   Loader2,
+  Play,
   Plus,
   RefreshCw,
   Rss,
@@ -28,6 +29,7 @@ import {
   Trash2,
   Type,
   Upload,
+  Volume2,
   X,
 } from "lucide-react";
 import {
@@ -47,6 +49,7 @@ import {
   ReaderSettings,
   ReaderTheme,
   TextFilterMode,
+  TtsPronunciationRule,
   TtsProvider,
   TtsSettingsPublic,
 } from "@/lib/types";
@@ -62,6 +65,10 @@ import {
   getCompositeReaderFontStack,
 } from "@/lib/reader-fonts";
 import { isSafeRegexPattern } from "@/lib/regex-safety";
+import {
+  formatBrowserPitch,
+  preprocessTextForSpeech,
+} from "@/lib/tts-preprocess";
 import { DisplayComfortControls } from "./reader/DisplayComfortControls";
 
 export type SettingsSectionId =
@@ -358,6 +365,39 @@ export function SettingsWorkspace({
     DEFAULT_TTS_SETTINGS.deepgramVoice
   );
   const [ttsRate, setTtsRate] = useState(DEFAULT_TTS_SETTINGS.rate);
+  const [ttsPitch, setTtsPitch] = useState(DEFAULT_TTS_SETTINGS.pitch);
+  const [ttsVolume, setTtsVolume] = useState(DEFAULT_TTS_SETTINGS.volume);
+  const [ttsSentencePauseMs, setTtsSentencePauseMs] = useState(
+    DEFAULT_TTS_SETTINGS.sentencePauseMs
+  );
+  const [ttsFallbackToBrowser, setTtsFallbackToBrowser] = useState(
+    DEFAULT_TTS_SETTINGS.fallbackToBrowser
+  );
+  const [ttsCleanTextForSpeech, setTtsCleanTextForSpeech] = useState(
+    DEFAULT_TTS_SETTINGS.cleanTextForSpeech
+  );
+  const [ttsPronunciationRules, setTtsPronunciationRules] = useState<
+    TtsPronunciationRule[]
+  >(DEFAULT_TTS_SETTINGS.pronunciationRules);
+  const [newPronPattern, setNewPronPattern] = useState("");
+  const [newPronReplacement, setNewPronReplacement] = useState("");
+  const [newPronIsRegex, setNewPronIsRegex] = useState(false);
+  const [pronRuleError, setPronRuleError] = useState("");
+  const [ttsPreviewText, setTtsPreviewText] = useState(
+    "墨笺听书试听：纸墨留香，静享阅读时光。"
+  );
+  const [ttsPreviewing, setTtsPreviewing] = useState(false);
+  const [ttsPreviewError, setTtsPreviewError] = useState("");
+  const [ttsCacheStats, setTtsCacheStats] = useState<{
+    files: number;
+    totalBytes: number;
+    memoryEntries: number;
+  } | null>(null);
+  const [clearingTtsCache, setClearingTtsCache] = useState(false);
+  const ttsPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsPreviewUrlRef = useRef<string | null>(null);
+  const ttsPreviewSessionRef = useRef(0);
+  const ttsPreviewUsingSpeechRef = useRef(false);
 
   // Security / password settings
   const [hasPassword, setHasPassword] = useState(false);
@@ -395,6 +435,34 @@ export function SettingsWorkspace({
         setLayoutDeviceTab("mobile");
       }
     }
+  }, []);
+
+  function stopTtsPreview() {
+    ttsPreviewSessionRef.current += 1;
+    if (ttsPreviewAudioRef.current) {
+      ttsPreviewAudioRef.current.pause();
+      ttsPreviewAudioRef.current.removeAttribute("src");
+      ttsPreviewAudioRef.current.load();
+    }
+    if (ttsPreviewUrlRef.current) {
+      URL.revokeObjectURL(ttsPreviewUrlRef.current);
+      ttsPreviewUrlRef.current = null;
+    }
+    if (
+      ttsPreviewUsingSpeechRef.current &&
+      typeof window !== "undefined" &&
+      "speechSynthesis" in window
+    ) {
+      window.speechSynthesis.cancel();
+    }
+    ttsPreviewUsingSpeechRef.current = false;
+    setTtsPreviewing(false);
+  }
+
+  useEffect(() => {
+    return () => {
+      stopTtsPreview();
+    };
   }, []);
 
   function copyToClipboard(val: string, onDone: () => void) {
@@ -471,9 +539,12 @@ export function SettingsWorkspace({
       fetch("/api/koreader/status", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : { records: [] }))
         .catch(() => ({ records: [] })),
+      fetch("/api/tts/cache", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
     ])
       .then(
-        ([data, fontsData, aiUsageData, koStatusData]: [
+        ([data, fontsData, aiUsageData, koStatusData, cacheStatsData]: [
           {
             reader?: ReaderSettings;
             ai?: AiSettingsPublic;
@@ -485,6 +556,7 @@ export function SettingsWorkspace({
           { fonts?: CustomFontInfo[] },
           { usage?: AiUsageStats | null },
           { records?: KoreaderSyncRecord[] },
+          { files: number; totalBytes: number; memoryEntries: number } | null,
         ]) => {
           if (cancelled) return;
           if (data.reader) {
@@ -521,6 +593,9 @@ export function SettingsWorkspace({
           if (Array.isArray(koStatusData?.records)) {
             setKoRecords(koStatusData.records);
           }
+          if (cacheStatsData && typeof cacheStatsData.files === "number") {
+            setTtsCacheStats(cacheStatsData);
+          }
           if (data.tts) {
             setTtsProvider(data.tts.provider);
             setEdgeVoice(data.tts.edgeVoice);
@@ -534,6 +609,24 @@ export function SettingsWorkspace({
             setDeepgramApiKeyPreview(data.tts.deepgramApiKeyPreview);
             setDeepgramVoice(data.tts.deepgramVoice);
             setTtsRate(data.tts.rate);
+            setTtsPitch(data.tts.pitch ?? DEFAULT_TTS_SETTINGS.pitch);
+            setTtsVolume(data.tts.volume ?? DEFAULT_TTS_SETTINGS.volume);
+            setTtsSentencePauseMs(
+              data.tts.sentencePauseMs ?? DEFAULT_TTS_SETTINGS.sentencePauseMs
+            );
+            setTtsFallbackToBrowser(
+              data.tts.fallbackToBrowser ??
+                DEFAULT_TTS_SETTINGS.fallbackToBrowser
+            );
+            setTtsCleanTextForSpeech(
+              data.tts.cleanTextForSpeech ??
+                DEFAULT_TTS_SETTINGS.cleanTextForSpeech
+            );
+            setTtsPronunciationRules(
+              Array.isArray(data.tts.pronunciationRules)
+                ? data.tts.pronunciationRules
+                : DEFAULT_TTS_SETTINGS.pronunciationRules
+            );
           }
           setHasPassword(Boolean(data.hasPassword));
           setEnvPasswordLocked(Boolean(data.envPasswordLocked));
@@ -754,6 +847,12 @@ export function SettingsWorkspace({
           deepgramBaseUrl,
           deepgramVoice,
           rate: ttsRate,
+          pitch: ttsPitch,
+          volume: ttsVolume,
+          sentencePauseMs: ttsSentencePauseMs,
+          fallbackToBrowser: ttsFallbackToBrowser,
+          cleanTextForSpeech: ttsCleanTextForSpeech,
+          pronunciationRules: ttsPronunciationRules,
           ...(clearTtsApiKey
             ? { clearOpenaiApiKey: true }
             : ttsOpenaiApiKey.trim()
@@ -805,6 +904,9 @@ export function SettingsWorkspace({
         setTtsApiKeyPreview(data.tts.openaiApiKeyPreview);
         setHasDeepgramApiKey(data.tts.hasDeepgramApiKey);
         setDeepgramApiKeyPreview(data.tts.deepgramApiKeyPreview);
+        if (Array.isArray(data.tts.pronunciationRules)) {
+          setTtsPronunciationRules(data.tts.pronunciationRules);
+        }
       }
       if (data.koreader) {
         setKoEnabled(Boolean(data.koreader.enabled));
@@ -827,6 +929,218 @@ export function SettingsWorkspace({
       setStatusMsg({ type: "err", text: "网络请求失败" });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleTtsPreview() {
+    if (ttsPreviewing) {
+      stopTtsPreview();
+      return;
+    }
+    const sample = ttsPreviewText.trim() || "墨笺听书试听：纸墨留香，静享阅读时光。";
+    stopTtsPreview();
+    const session = ++ttsPreviewSessionRef.current;
+    setTtsPreviewing(true);
+    setTtsPreviewError("");
+
+    if (ttsProvider === "browser") {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        setTtsPreviewing(false);
+        setTtsPreviewError("当前浏览器不支持原生 Web Speech API");
+        return;
+      }
+      const spoken = preprocessTextForSpeech(sample, {
+        cleanTextForSpeech: ttsCleanTextForSpeech,
+        pronunciationRules: ttsPronunciationRules,
+      });
+      if (!spoken) {
+        setTtsPreviewing(false);
+        setTtsPreviewError("试听文本经清理后为空，请输入可读文字");
+        return;
+      }
+      ttsPreviewUsingSpeechRef.current = true;
+      const u = new SpeechSynthesisUtterance(spoken);
+      u.rate = ttsRate;
+      u.pitch = formatBrowserPitch(ttsPitch);
+      u.volume = Math.max(0.2, Math.min(1, ttsVolume));
+      u.lang = /[\u4e00-\u9fa5]/.test(spoken) ? "zh-CN" : "en-US";
+      u.onend = () => {
+        if (ttsPreviewSessionRef.current === session) {
+          ttsPreviewUsingSpeechRef.current = false;
+          setTtsPreviewing(false);
+        }
+      };
+      u.onerror = () => {
+        if (ttsPreviewSessionRef.current === session) {
+          ttsPreviewUsingSpeechRef.current = false;
+          setTtsPreviewing(false);
+        }
+      };
+      window.speechSynthesis.speak(u);
+      return;
+    }
+
+    try {
+      const voice =
+        ttsProvider === "edge"
+          ? edgeVoice
+          : ttsProvider === "deepgram"
+          ? deepgramVoice
+          : ttsOpenaiVoice;
+      const res = await fetch("/api/tts/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: sample,
+          provider: ttsProvider,
+          voice,
+          rate: ttsRate,
+          pitch: ttsPitch,
+          preview: true,
+          cleanTextForSpeech: ttsCleanTextForSpeech,
+          pronunciationRules: ttsPronunciationRules,
+          ...(ttsProvider === "openai"
+            ? {
+                openaiBaseUrl: ttsOpenaiBaseUrl.trim() || undefined,
+                openaiApiKey: ttsOpenaiApiKey.trim() || undefined,
+                openaiModel: ttsOpenaiModel.trim() || undefined,
+              }
+            : {}),
+          ...(ttsProvider === "deepgram"
+            ? {
+                deepgramBaseUrl: deepgramBaseUrl.trim() || undefined,
+                deepgramApiKey: deepgramApiKey.trim() || undefined,
+              }
+            : {}),
+        }),
+      });
+      if (ttsPreviewSessionRef.current !== session) return;
+      if (res.status === 204 || res.headers.get("X-TTS-Empty") === "1") {
+        stopTtsPreview();
+        setTtsPreviewError("试听文本经清理后为空，请输入可读文字");
+        return;
+      }
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || `试听失败 (${res.status})`);
+      }
+      const headerRate = Number(res.headers.get("X-TTS-Audio-Rate"));
+      const appliedRate =
+        Number.isFinite(headerRate) && headerRate > 0 ? headerRate : ttsRate;
+      const blob = await res.blob();
+      if (ttsPreviewSessionRef.current !== session) return;
+      const url = URL.createObjectURL(blob);
+      ttsPreviewUrlRef.current = url;
+      if (!ttsPreviewAudioRef.current) {
+        ttsPreviewAudioRef.current = new Audio();
+      }
+      const audio = ttsPreviewAudioRef.current;
+      const playbackRate =
+        appliedRate > 0
+          ? Math.max(0.5, Math.min(2.5, ttsRate / appliedRate))
+          : 1;
+      audio.defaultPlaybackRate = playbackRate;
+      audio.volume = Math.max(0.2, Math.min(1, ttsVolume));
+      audio.src = url;
+      audio.playbackRate = playbackRate;
+      audio.onended = () => {
+        if (ttsPreviewSessionRef.current === session) stopTtsPreview();
+      };
+      audio.onerror = () => {
+        if (ttsPreviewSessionRef.current === session) stopTtsPreview();
+      };
+      await audio.play();
+    } catch (err) {
+      if (ttsPreviewSessionRef.current !== session) return;
+      stopTtsPreview();
+      setTtsPreviewError(err instanceof Error ? err.message : "试听失败");
+    }
+  }
+
+  async function handleRefreshTtsCache() {
+    try {
+      const r = await fetch("/api/tts/cache", { cache: "no-store" });
+      if (r.ok) {
+        const st = await r.json();
+        setTtsCacheStats(st);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleClearTtsCache() {
+    setClearingTtsCache(true);
+    try {
+      const r = await fetch("/api/tts/cache", { method: "DELETE" });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.stats) setTtsCacheStats(d.stats);
+        setStatusMsg({
+          type: "ok",
+          text: `已清理 ${d.removedFiles ?? 0} 条缓存音频`,
+        });
+      }
+    } catch {
+      setStatusMsg({ type: "err", text: "清理 TTS 缓存失败" });
+    } finally {
+      setClearingTtsCache(false);
+    }
+  }
+
+  function handleAddPronunciationRule(preset?: {
+    pattern: string;
+    replacement: string;
+    isRegex?: boolean;
+  }) {
+    const pattern = (preset ? preset.pattern : newPronPattern).trim();
+    const replacement = preset ? preset.replacement : newPronReplacement;
+    const isRegex = preset ? Boolean(preset.isRegex) : newPronIsRegex;
+    setPronRuleError("");
+
+    if (!pattern) {
+      setPronRuleError("请输入需要替换的原词或正则");
+      return;
+    }
+    if (ttsPronunciationRules.length >= 50) {
+      setPronRuleError("最多可添加 50 条发音替换规则");
+      return;
+    }
+    if (isRegex) {
+      if (!isSafeRegexPattern(pattern)) {
+        setPronRuleError("正则包含高风险嵌套量词，请简化表达式");
+        return;
+      }
+      try {
+        new RegExp(pattern, "g");
+      } catch {
+        setPronRuleError("正则表达式语法无效");
+        return;
+      }
+    }
+    if (
+      ttsPronunciationRules.some(
+        (r) => r.pattern === pattern && r.isRegex === isRegex
+      )
+    ) {
+      setPronRuleError("该替换规则已存在");
+      return;
+    }
+
+    setTtsPronunciationRules((prev) => [
+      ...prev,
+      {
+        id: `pron-${Date.now()}-${prev.length}`,
+        pattern,
+        replacement,
+        isRegex,
+        enabled: true,
+      },
+    ]);
+    if (!preset) {
+      setNewPronPattern("");
+      setNewPronReplacement("");
+      setNewPronIsRegex(false);
     }
   }
 
@@ -2229,254 +2543,630 @@ export function SettingsWorkspace({
                 {/* ─── Section 4: TTS Audiobook ─── */}
                 {section === "tts" && (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                    {/* Left: Engine & Credentials */}
-                    <div className="lg:col-span-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-4">
-                      <div className="space-y-1.5">
-                        <div className="text-xs font-semibold">语音合成引擎</div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          {(
-                            [
-                              { id: "edge", label: "Edge 神经语音" },
-                              { id: "openai", label: "OpenAI 兼容" },
-                              { id: "deepgram", label: "Deepgram" },
-                              { id: "browser", label: "浏览器原生" },
-                            ] as Array<{ id: TtsProvider; label: string }>
-                          ).map((item) => (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => setTtsProvider(item.id)}
-                              className={`py-2 px-2 rounded-lg text-xs border transition-colors cursor-pointer ${
-                                ttsProvider === item.id ? segActive : segIdle
-                              }`}
-                            >
-                              {item.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      {ttsProvider === "edge" && (
-                        <div>
-                          <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                            Edge 神经音色（免费免配置）
-                          </label>
-                          <select
-                            value={edgeVoice}
-                            onChange={(e) => setEdgeVoice(e.target.value)}
-                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                          >
-                            {EDGE_TTS_VOICES.map((v) => (
-                              <option key={v.id} value={v.id}>
-                                {v.label}
-                              </option>
+                    {/* Left Column: Engine, Voice Preview & Pronunciation Lexicon */}
+                    <div className="lg:col-span-7 space-y-4">
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-4">
+                        <div className="space-y-1.5">
+                          <div className="text-xs font-semibold">语音合成引擎</div>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            {(
+                              [
+                                { id: "edge", label: "Edge 神经语音" },
+                                { id: "openai", label: "OpenAI 兼容" },
+                                { id: "deepgram", label: "Deepgram" },
+                                { id: "browser", label: "浏览器原生" },
+                              ] as Array<{ id: TtsProvider; label: string }>
+                            ).map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => setTtsProvider(item.id)}
+                                className={`py-2 px-2 rounded-lg text-xs border transition-colors cursor-pointer ${
+                                  ttsProvider === item.id ? segActive : segIdle
+                                }`}
+                              >
+                                {item.label}
+                              </button>
                             ))}
-                          </select>
+                          </div>
                         </div>
-                      )}
 
-                      {ttsProvider === "openai" && (
-                        <div className="space-y-3">
+                        {ttsProvider === "edge" && (
                           <div>
                             <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              TTS Base URL（留空则复用 AI Base URL）
+                              Edge 神经音色（免费免配置 · {EDGE_TTS_VOICES.length} 种精选音色）
                             </label>
-                            <input
-                              type="url"
-                              value={ttsOpenaiBaseUrl}
-                              onChange={(e) => setTtsOpenaiBaseUrl(e.target.value)}
-                              placeholder="例如 http://127.0.0.1:8880/v1（Kokoro-FastAPI）"
+                            <select
+                              value={edgeVoice}
+                              onChange={(e) => setEdgeVoice(e.target.value)}
                               className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                            />
+                            >
+                              {EDGE_TTS_VOICES.map((v) => (
+                                <option key={v.id} value={v.id}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </select>
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                            <div>
-                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                                TTS API Key {hasTtsApiKey && `(${ttsApiKeyPreview})`}
-                              </label>
-                              <input
-                                type="password"
-                                value={ttsOpenaiApiKey}
-                                onChange={(e) => {
-                                  setTtsOpenaiApiKey(e.target.value);
-                                  setClearTtsApiKey(false);
-                                }}
-                                placeholder="留空复用 AI Key"
-                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                              />
-                              {hasTtsApiKey && (
-                                <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={clearTtsApiKey}
-                                    onChange={(e) =>
-                                      setClearTtsApiKey(e.target.checked)
-                                    }
-                                    className="rounded accent-[var(--accent)]"
-                                  />
-                                  清除 TTS Key
-                                </label>
-                              )}
-                            </div>
-                            <div>
-                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                                TTS 模型
-                              </label>
-                              <input
-                                type="text"
-                                value={ttsOpenaiModel}
-                                onChange={(e) => setTtsOpenaiModel(e.target.value)}
-                                placeholder="tts-1 / kokoro"
-                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                                音色 (Voice)
-                              </label>
-                              <input
-                                type="text"
-                                value={ttsOpenaiVoice}
-                                onChange={(e) => setTtsOpenaiVoice(e.target.value)}
-                                placeholder="alloy / zf_xiaoxiao"
-                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
+                        )}
 
-                      {ttsProvider === "deepgram" && (
-                        <div className="space-y-3">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {ttsProvider === "openai" && (
+                          <div className="space-y-3">
                             <div>
                               <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                                Deepgram API Key{" "}
-                                {hasDeepgramApiKey && `(${deepgramApiKeyPreview})`}
-                              </label>
-                              <input
-                                type="password"
-                                value={deepgramApiKey}
-                                onChange={(e) => {
-                                  setDeepgramApiKey(e.target.value);
-                                  setClearDeepgramApiKey(false);
-                                }}
-                                placeholder={
-                                  hasDeepgramApiKey
-                                    ? "留空保持原 Key 不变"
-                                    : "输入 Deepgram API Key"
-                                }
-                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                              />
-                              {hasDeepgramApiKey && (
-                                <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={clearDeepgramApiKey}
-                                    onChange={(e) =>
-                                      setClearDeepgramApiKey(e.target.checked)
-                                    }
-                                    className="rounded accent-[var(--accent)]"
-                                  />
-                                  清除 Deepgram Key
-                                </label>
-                              )}
-                            </div>
-                            <div>
-                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                                API Base URL
+                                TTS Base URL（留空则复用 AI Base URL）
                               </label>
                               <input
                                 type="url"
-                                value={deepgramBaseUrl}
-                                onChange={(e) => setDeepgramBaseUrl(e.target.value)}
-                                placeholder="https://api.deepgram.com"
+                                value={ttsOpenaiBaseUrl}
+                                onChange={(e) => setTtsOpenaiBaseUrl(e.target.value)}
+                                placeholder="例如 http://127.0.0.1:8880/v1（Kokoro-FastAPI）"
                                 className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                               />
                             </div>
-                          </div>
-
-                          <div>
-                            <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
-                              Deepgram 音色（Aura-2 / Flux 中文）
-                            </label>
-                            <select
-                              value={deepgramVoice}
-                              onChange={(e) => setDeepgramVoice(e.target.value)}
-                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                            >
-                              {!DEEPGRAM_TTS_VOICES.some(
-                                (v) => v.id === deepgramVoice
-                              ) &&
-                                deepgramVoice && (
-                                  <option value={deepgramVoice}>
-                                    自定义：{deepgramVoice}
-                                  </option>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div>
+                                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                  TTS API Key {hasTtsApiKey && `(${ttsApiKeyPreview})`}
+                                </label>
+                                <input
+                                  type="password"
+                                  value={ttsOpenaiApiKey}
+                                  onChange={(e) => {
+                                    setTtsOpenaiApiKey(e.target.value);
+                                    setClearTtsApiKey(false);
+                                  }}
+                                  placeholder="留空复用 AI Key"
+                                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                                />
+                                {hasTtsApiKey && (
+                                  <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={clearTtsApiKey}
+                                      onChange={(e) =>
+                                        setClearTtsApiKey(e.target.checked)
+                                      }
+                                      className="rounded accent-[var(--accent)]"
+                                    />
+                                    清除 TTS Key
+                                  </label>
                                 )}
-                              <optgroup label="Aura-2 (/v1/speak)">
-                                {DEEPGRAM_TTS_VOICES.filter(
-                                  (v) => v.group === "Aura-2"
-                                ).map((v) => (
-                                  <option key={v.id} value={v.id}>
-                                    {v.label}
-                                  </option>
-                                ))}
-                              </optgroup>
-                              <optgroup label="Flux TTS (/v2/speak · 中文)">
-                                {DEEPGRAM_TTS_VOICES.filter(
-                                  (v) => v.group === "Flux"
-                                ).map((v) => (
-                                  <option key={v.id} value={v.id}>
-                                    {v.label}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            </select>
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                  TTS 模型
+                                </label>
+                                <input
+                                  type="text"
+                                  value={ttsOpenaiModel}
+                                  onChange={(e) => setTtsOpenaiModel(e.target.value)}
+                                  placeholder="tts-1 / kokoro"
+                                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                  音色 (Voice)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={ttsOpenaiVoice}
+                                  onChange={(e) => setTtsOpenaiVoice(e.target.value)}
+                                  placeholder="alloy / zf_xiaoxiao"
+                                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                                />
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
 
-                      {ttsProvider === "browser" && (
-                        <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg p-3">
-                          使用当前设备浏览器内置的 Web Speech API 离线朗读，无需网络或 API Key。
-                        </p>
-                      )}
+                        {ttsProvider === "deepgram" && (
+                          <div className="space-y-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div>
+                                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                  Deepgram API Key{" "}
+                                  {hasDeepgramApiKey && `(${deepgramApiKeyPreview})`}
+                                </label>
+                                <input
+                                  type="password"
+                                  value={deepgramApiKey}
+                                  onChange={(e) => {
+                                    setDeepgramApiKey(e.target.value);
+                                    setClearDeepgramApiKey(false);
+                                  }}
+                                  placeholder={
+                                    hasDeepgramApiKey
+                                      ? "留空保持原 Key 不变"
+                                      : "输入 Deepgram API Key"
+                                  }
+                                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                                />
+                                {hasDeepgramApiKey && (
+                                  <label className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={clearDeepgramApiKey}
+                                      onChange={(e) =>
+                                        setClearDeepgramApiKey(e.target.checked)
+                                      }
+                                      className="rounded accent-[var(--accent)]"
+                                    />
+                                    清除 Deepgram Key
+                                  </label>
+                                )}
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                  API Base URL
+                                </label>
+                                <input
+                                  type="url"
+                                  value={deepgramBaseUrl}
+                                  onChange={(e) => setDeepgramBaseUrl(e.target.value)}
+                                  placeholder="https://api.deepgram.com"
+                                  className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">
+                                Deepgram 音色（Aura-2 / Flux 中文）
+                              </label>
+                              <select
+                                value={deepgramVoice}
+                                onChange={(e) => setDeepgramVoice(e.target.value)}
+                                className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                              >
+                                {!DEEPGRAM_TTS_VOICES.some(
+                                  (v) => v.id === deepgramVoice
+                                ) &&
+                                  deepgramVoice && (
+                                    <option value={deepgramVoice}>
+                                      自定义：{deepgramVoice}
+                                    </option>
+                                  )}
+                                <optgroup label="Aura-2 (/v1/speak)">
+                                  {DEEPGRAM_TTS_VOICES.filter(
+                                    (v) => v.group === "Aura-2"
+                                  ).map((v) => (
+                                    <option key={v.id} value={v.id}>
+                                      {v.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                                <optgroup label="Flux TTS (/v2/speak · 中文)">
+                                  {DEEPGRAM_TTS_VOICES.filter(
+                                    (v) => v.group === "Flux"
+                                  ).map((v) => (
+                                    <option key={v.id} value={v.id}>
+                                      {v.label}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              </select>
+                            </div>
+                          </div>
+                        )}
+
+                        {ttsProvider === "browser" && (
+                          <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg p-3">
+                            使用当前设备浏览器内置的 Web Speech API 离线朗读，无需网络或 API Key。
+                          </p>
+                        )}
+
+                        {/* Live Voice Preview Box */}
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-medium text-[var(--text-soft)]">
+                              在线试听（实时套用当前音色、语速、音调与发音词典）
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={ttsPreviewText}
+                              onChange={(e) => setTtsPreviewText(e.target.value)}
+                              maxLength={240}
+                              placeholder="输入试听句子…"
+                              className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleTtsPreview}
+                              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-medium cursor-pointer"
+                            >
+                              {ttsPreviewing ? (
+                                <>
+                                  <Square className="w-3.5 h-3.5 fill-current" />
+                                  停止试听
+                                </>
+                              ) : (
+                                <>
+                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                  试听音色
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          {ttsPreviewError && (
+                            <p className="text-[11px] text-red-500">
+                              {ttsPreviewError}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Pronunciation Lexicon Card */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-xs font-semibold">
+                              发音替换词典（仅影响朗读音频，不改写原文）
+                            </h3>
+                            <p className="text-[11px] text-[var(--text-muted)]">
+                              纠正多音字、人名地名或英文缩写读音，最多 50 条
+                            </p>
+                          </div>
+                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+                            {ttsPronunciationRules.length} / 50
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            常用示例：
+                          </span>
+                          {[
+                            { pattern: "长老", replacement: "掌老" },
+                            { pattern: "银行", replacement: "银航" },
+                            { pattern: "AI", replacement: "人工智能" },
+                          ].map((preset) => (
+                            <button
+                              key={preset.pattern}
+                              type="button"
+                              onClick={() => handleAddPronunciationRule(preset)}
+                              className="px-2 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-[11px] text-[var(--text-soft)] cursor-pointer"
+                            >
+                              + {preset.pattern} → {preset.replacement}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <input
+                            type="text"
+                            value={newPronPattern}
+                            onChange={(e) => {
+                              setNewPronPattern(e.target.value);
+                              setPronRuleError("");
+                            }}
+                            placeholder={
+                              newPronIsRegex ? "正则表达式，如 \\bGPU\\b" : "原词，如 角色"
+                            }
+                            className="sm:col-span-4 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                          />
+                          <input
+                            type="text"
+                            value={newPronReplacement}
+                            onChange={(e) => setNewPronReplacement(e.target.value)}
+                            placeholder="改读为（留空则跳过不读）"
+                            className="sm:col-span-4 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-xs focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                          />
+                          <label className="sm:col-span-2 inline-flex items-center gap-1.5 text-xs text-[var(--text-soft)] cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={newPronIsRegex}
+                              onChange={(e) => setNewPronIsRegex(e.target.checked)}
+                              className="accent-[var(--accent)]"
+                            />
+                            正则
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => handleAddPronunciationRule()}
+                            className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            添加
+                          </button>
+                        </div>
+
+                        {pronRuleError && (
+                          <p className="text-[11px] text-red-500">{pronRuleError}</p>
+                        )}
+
+                        {ttsPronunciationRules.length === 0 ? (
+                          <p className="text-xs text-[var(--text-muted)] text-center py-3 rounded-lg border border-dashed border-[var(--border-subtle)]">
+                            暂无自定义发音规则
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                            {ttsPronunciationRules.map((rule) => (
+                              <div
+                                key={rule.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-xs"
+                              >
+                                <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={rule.enabled}
+                                    onChange={(e) =>
+                                      setTtsPronunciationRules((prev) =>
+                                        prev.map((r) =>
+                                          r.id === rule.id
+                                            ? { ...r, enabled: e.target.checked }
+                                            : r
+                                        )
+                                      )
+                                    }
+                                    className="accent-[var(--accent)] shrink-0"
+                                  />
+                                  <span
+                                    className={`truncate font-mono ${
+                                      rule.enabled ? "" : "line-through opacity-50"
+                                    }`}
+                                  >
+                                    {rule.pattern}
+                                  </span>
+                                  <span className="text-[var(--text-muted)] shrink-0">
+                                    →
+                                  </span>
+                                  <span
+                                    className={`truncate ${
+                                      rule.enabled ? "" : "line-through opacity-50"
+                                    }`}
+                                  >
+                                    {rule.replacement || "(跳过)"}
+                                  </span>
+                                  {rule.isRegex && (
+                                    <span className="shrink-0 px-1.5 py-0.5 rounded bg-[var(--bg-muted)] text-[10px] text-[var(--text-muted)]">
+                                      正则
+                                    </span>
+                                  )}
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTtsPronunciationRules((prev) =>
+                                      prev.filter((r) => r.id !== rule.id)
+                                    )
+                                  }
+                                  className="p-1 rounded text-[var(--text-muted)] hover:text-red-500 hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                                  title="删除规则"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Right: Speaking Rate & Presets */}
-                    <div className="lg:col-span-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold">默认朗读语速</span>
-                        <span className="font-semibold tabular-nums">
-                          {ttsRate.toFixed(2)}x
-                        </span>
+                    {/* Right Column: Sound Parameters, Playback Behavior & Audio Cache */}
+                    <div className="lg:col-span-5 space-y-4">
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-semibold">默认朗读语速</span>
+                            <span className="font-semibold tabular-nums">
+                              {ttsRate.toFixed(2)}x
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={2.5}
+                            step={0.05}
+                            value={ttsRate}
+                            onChange={(e) => setTtsRate(Number(e.target.value))}
+                            className="w-full accent-[var(--accent)]"
+                          />
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {[0.8, 1.0, 1.25, 1.5, 1.75, 2.0].map((v) => (
+                              <button
+                                key={v}
+                                type="button"
+                                onClick={() => setTtsRate(v)}
+                                className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
+                                  Math.abs(ttsRate - v) < 0.01 ? segActive : segIdle
+                                }`}
+                              >
+                                {v.toFixed(v % 1 === 0 ? 1 : 2)}x
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium">
+                              音调微调（Edge / 浏览器原生）
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="tabular-nums font-semibold">
+                                {ttsPitch > 0 ? `+${ttsPitch}` : ttsPitch}Hz
+                              </span>
+                              {ttsPitch !== 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setTtsPitch(0)}
+                                  className="text-[11px] text-[var(--text-muted)] hover:underline cursor-pointer"
+                                >
+                                  重置
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={-20}
+                            max={20}
+                            step={2}
+                            value={ttsPitch}
+                            onChange={(e) => setTtsPitch(Number(e.target.value))}
+                            className="w-full accent-[var(--accent)]"
+                          />
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium inline-flex items-center gap-1">
+                              <Volume2 className="w-3.5 h-3.5" />
+                              默认朗读音量
+                            </span>
+                            <span className="tabular-nums font-semibold">
+                              {Math.round(ttsVolume * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.2}
+                            max={1}
+                            step={0.05}
+                            value={ttsVolume}
+                            onChange={(e) => setTtsVolume(Number(e.target.value))}
+                            className="w-full accent-[var(--accent)]"
+                          />
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium">句间自然停顿</span>
+                            <span className="tabular-nums text-[var(--text-muted)]">
+                              {ttsSentencePauseMs === 0
+                                ? "无缝连读"
+                                : `${ttsSentencePauseMs} ms`}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[0, 200, 400, 600].map((ms) => (
+                              <button
+                                key={ms}
+                                type="button"
+                                onClick={() => setTtsSentencePauseMs(ms)}
+                                className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
+                                  ttsSentencePauseMs === ms ? segActive : segIdle
+                                }`}
+                              >
+                                {ms === 0 ? "无" : `${ms}ms`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5 text-xs">
+                          <label className="flex items-start gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={ttsCleanTextForSpeech}
+                              onChange={(e) =>
+                                setTtsCleanTextForSpeech(e.target.checked)
+                              }
+                              className="mt-0.5 accent-[var(--accent)]"
+                            />
+                            <span>
+                              <span className="font-medium block">
+                                自动清理网址、脚注编号与装饰符号
+                              </span>
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                跳过 http 链接、[1]、① 及分割线，仅净化音频不影响正文显示
+                              </span>
+                            </span>
+                          </label>
+
+                          <label className="flex items-start gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={ttsFallbackToBrowser}
+                              onChange={(e) =>
+                                setTtsFallbackToBrowser(e.target.checked)
+                              }
+                              className="mt-0.5 accent-[var(--accent)]"
+                            />
+                            <span>
+                              <span className="font-medium block">
+                                云端语音失败时自动降级浏览器原生语音
+                              </span>
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                网络波动或上游限流时不停播，无缝切换设备离线语音续听
+                              </span>
+                            </span>
+                          </label>
+                        </div>
                       </div>
-                      <input
-                        type="range"
-                        min={0.75}
-                        max={2.0}
-                        step={0.05}
-                        value={ttsRate}
-                        onChange={(e) => setTtsRate(Number(e.target.value))}
-                        className="w-full accent-[var(--accent)]"
-                      />
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {[0.8, 1.0, 1.25, 1.5, 1.75, 2.0].map((v) => (
-                          <button
-                            key={v}
-                            type="button"
-                            onClick={() => setTtsRate(v)}
-                            className={`py-1.5 rounded-lg text-xs border tabular-nums transition-colors cursor-pointer ${
-                              Math.abs(ttsRate - v) < 0.01 ? segActive : segIdle
-                            }`}
-                          >
-                            {v.toFixed(v % 1 === 0 ? 1 : 2)}x
-                          </button>
-                        ))}
+
+                      {/* Persistent Server Audio Cache Card */}
+                      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold">
+                            服务端音频磁盘缓存
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={handleRefreshTtsCache}
+                              className="p-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] cursor-pointer"
+                              title="刷新缓存统计"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleClearTtsCache}
+                              disabled={
+                                clearingTtsCache ||
+                                (ttsCacheStats !== null &&
+                                  ttsCacheStats.files === 0 &&
+                                  ttsCacheStats.memoryEntries === 0)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs disabled:opacity-40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              {clearingTtsCache ? "清理中…" : "清空缓存"}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2">
+                            <div className="text-sm font-semibold tabular-nums">
+                              {ttsCacheStats?.files ?? 0}
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)]">
+                              磁盘音频段
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2">
+                            <div className="text-sm font-semibold tabular-nums">
+                              {ttsCacheStats
+                                ? ttsCacheStats.totalBytes >= 1024 * 1024
+                                  ? `${(
+                                      ttsCacheStats.totalBytes /
+                                      (1024 * 1024)
+                                    ).toFixed(1)} MB`
+                                  : `${Math.round(ttsCacheStats.totalBytes / 1024)} KB`
+                                : "0 KB"}
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)]">
+                              占用空间
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-2">
+                            <div className="text-sm font-semibold tabular-nums">
+                              {ttsCacheStats?.memoryEntries ?? 0}
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)]">
+                              内存热缓存
+                            </div>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                          重启服务后仍可秒开回听（上限 300 条 / 100 MB 自动 LRU 淘汰）。支持划词「从此听书」、朗读高亮跟随、章节队列跳转及锁屏线控。
+                        </p>
                       </div>
-                      <p className="text-[11px] text-[var(--text-muted)] leading-relaxed pt-1 border-t border-[var(--border-subtle)]">
-                        支持从当前阅读可见位置起读、后台按句预加载无缝连播、睡眠定时及手机锁屏线控。
-                      </p>
                     </div>
                   </div>
                 )}
