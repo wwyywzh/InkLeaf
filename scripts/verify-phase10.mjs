@@ -202,7 +202,25 @@ async function run() {
     );
     const utf16SearchJson = await utf16Search.json();
     assert.ok(utf16SearchJson.matches.length >= 1, "UTF-16LE BOM TXT should decode cleanly");
-    console.log("  PASS 2/6: GB18030 and UTF-16LE BOM Chinese TXT auto-decoded cleanly");
+    // Big5 Traditional Chinese TXT (no BOM): must decode via Big5 heuristic, not GB18030 mojibake
+    const big5Bytes = Buffer.from([
+      0xb2, 0xc4, 0xa4, 0x40, 0xb3, 0xb9, 0x20, 0xa9, 0x5d, 0xaf, 0xe8, 0xb2, 0xee, 0x0a, 0xb3, 0x6f, 0xac, 0x4f, 0xa4, 0x40, 0xac, 0x71, 0xc1, 0x63, 0xc5, 0xe9, 0xa4, 0xa4, 0xa4, 0xe5, 0x20, 0x42, 0x69, 0x67, 0x35, 0x20, 0xbd, 0x73, 0xbd, 0x58, 0xb4, 0xfa, 0xb8, 0xd5, 0xa4, 0xe5, 0xa6, 0x72, 0xa1, 0x41, 0xa5, 0xce, 0xa9, 0xf3, 0xc5, 0xe7, 0xc3, 0xd2, 0xa4, 0x6a, 0xa4, 0xad, 0xbd, 0x58, 0xb8, 0xd1, 0xbd, 0x58, 0xac, 0x4f, 0xa7, 0x5f, 0xa5, 0xbf, 0xbd, 0x54, 0xa1, 0x43, 0x0a, 0xb2, 0xc4, 0xa4, 0x47, 0xb3, 0xb9, 0x20, 0xb5, 0xb2, 0xa7, 0xc0, 0x0a, 0xa4, 0x6a, 0xa4, 0xad, 0xbd, 0x58, 0xb4, 0xfa, 0xb8, 0xd5, 0xa7, 0xb9, 0xb2, 0xa6, 0xa1, 0x43, 0x0a,
+    ]);
+    const big5Form = new FormData();
+    big5Form.append("file", new Blob([big5Bytes], { type: "text/plain" }), "big5-novel.txt");
+    const big5Res = await fetch(`${baseUrl}/api/books`, { method: "POST", body: big5Form });
+    assert.equal(big5Res.status, 201, `Big5 TXT upload failed: ${await big5Res.clone().text()}`);
+    const big5Json = await big5Res.json();
+    const big5Search = await fetch(
+      `${baseUrl}/api/books/${big5Json.book.id}/search?q=${encodeURIComponent("繁體中文")}`
+    );
+    const big5SearchJson = await big5Search.json();
+    assert.ok(big5SearchJson.matches.length >= 1, "Big5 TXT should decode Traditional Chinese cleanly");
+    const big5EpubBuf = Buffer.from(await (await fetch(`${baseUrl}/api/books/${big5Json.book.id}/file`)).arrayBuffer());
+    const big5Zip = await JSZip.loadAsync(big5EpubBuf);
+    const big5Ch1 = await big5Zip.file("OEBPS/ch0001.xhtml")?.async("string");
+    assert.ok(big5Ch1 && big5Ch1.includes("第一章 夜航船"), "Big5 TXT chapter heading must be preserved");
+    console.log("  PASS 2/6: GB18030, Big5 Traditional and UTF-16LE BOM Chinese TXT auto-decoded cleanly");
 
     // ─── Check 3: Markdown -> EPUB 3 review regressions & XML well-formedness ───
     const mdContent = [

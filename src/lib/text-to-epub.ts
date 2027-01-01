@@ -117,7 +117,28 @@ export function decodeTextBuffer(buffer: Buffer): string {
         text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
       } catch {
         try {
-          text = new TextDecoder("gb18030", { fatal: false }).decode(buffer);
+          const gbText = new TextDecoder("gb18030", { fatal: false }).decode(buffer);
+          // Big5 Traditional Chinese TXT is common for older ebooks and cannot be decoded by GB18030
+          // (produces non-CJK PUA/radical mojibake silently). Strict Big5 rejects most GBK byte streams;
+          // when both succeed, prefer Big5 only if it yields substantially more CJK ideographs.
+          let big5Text: string | null = null;
+          try {
+            big5Text = new TextDecoder("big5", { fatal: true }).decode(buffer);
+          } catch {
+            big5Text = null;
+          }
+          if (big5Text) {
+            const cjkCount = (s: string) =>
+              (s.match(/[\u4e00-\u9fff]/g) || []).length;
+            const gbCjk = cjkCount(gbText);
+            const biCjk = cjkCount(big5Text);
+            text =
+              biCjk > gbCjk + Math.max(2, Math.floor(gbCjk * 0.08))
+                ? big5Text
+                : gbText;
+          } else {
+            text = gbText;
+          }
         } catch {
           text = new TextDecoder("utf-8", { fatal: false }).decode(buffer);
         }
