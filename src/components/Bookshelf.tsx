@@ -1522,7 +1522,7 @@ export function Bookshelf() {
                     </span>
                   </div>
                   <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
-                    上次同步：
+                    {recentBook.progress_updated_at ? "上次同步：" : "上次打开："}
                     {formatRelativeTime(
                       recentBook.progress_updated_at || recentBook.last_opened_at
                     )}

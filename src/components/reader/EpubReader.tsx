@@ -482,9 +482,9 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [locationsReady, setLocationsReady] = useState(false);
 
   const [barsVisible, setBarsVisible] = useState(false);
-  const [syncState, setSyncState] = useState<"synced" | "syncing" | "offline">(
-    "synced"
-  );
+  const [syncState, setSyncState] = useState<
+    "synced" | "syncing" | "offline" | "conflict"
+  >("synced");
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [remoteSyncPrompt, setRemoteSyncPrompt] = useState<{
     cfi: string;
@@ -583,6 +583,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     anchor?: ReadingAnchor | null;
   } | null>(null);
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasUnsyncedProgressRef = useRef(false);
+  const locationsReadyRef = useRef(false);
   const settingsSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const brightnessHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const jumpPillTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -980,6 +982,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       });
 
       if (!navigator.onLine) {
+        hasUnsyncedProgressRef.current = true;
         setSyncState("offline");
         return;
       }
@@ -993,8 +996,43 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           keepalive,
         });
         if (res.ok) {
-          await saveLocalProgress({ bookId, ...payload, synced: 1 });
-          setSyncState("synced");
+          const data = (await res.json().catch(() => null)) as {
+            skipped?: boolean;
+            progress?: ReadingProgress | null;
+          } | null;
+          const serverProg = data?.progress;
+          if (data?.skipped && serverProg) {
+            // Server holds a newer position: do not report the stale local one as synced.
+            hasUnsyncedProgressRef.current = false;
+            lastLocalProgressAtRef.current = Math.max(
+              lastLocalProgressAtRef.current,
+              serverProg.updated_at
+            );
+            await saveLocalProgress({
+              bookId,
+              cfi: serverProg.cfi || serverProg.anchor?.cfi || "",
+              percentage: serverProg.percentage,
+              chapter_title: serverProg.chapter_title || "",
+              spine_index: serverProg.spine_index,
+              updated_at: serverProg.updated_at,
+              anchor: serverProg.anchor ?? null,
+              synced: 1,
+            });
+            setSyncState("conflict");
+            setRemoteSyncPrompt({
+              cfi: serverProg.cfi || serverProg.anchor?.cfi || "",
+              anchor: serverProg.anchor ?? null,
+              percentage: serverProg.percentage,
+              chapter_title: serverProg.chapter_title || "",
+              updated_at: serverProg.updated_at,
+            });
+            return;
+          }
+          if (latestProgressRef.current?.updated_at === payload.updated_at) {
+            hasUnsyncedProgressRef.current = false;
+            await saveLocalProgress({ bookId, ...payload, synced: 1 });
+            setSyncState("synced");
+          }
         } else {
           setSyncState("offline");
         }
@@ -1015,22 +1053,53 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     }) => {
       const record = { ...payload, updated_at: Date.now() };
       latestProgressRef.current = record;
+      hasUnsyncedProgressRef.current = true;
       lastLocalProgressAtRef.current = record.updated_at;
+      // Persist locally right away so quick exits never lose the local position.
+      void saveLocalProgress({ bookId, ...record, synced: 0 });
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
       syncTimerRef.current = setTimeout(() => {
-        pushProgressNow(record);
+        syncTimerRef.current = null;
+        void pushProgressNow(record);
       }, 800);
     },
-    [pushProgressNow]
+    [bookId, pushProgressNow]
   );
 
-  // Flush progress on page hide & check for newer cross-device progress on tab refocus
+  // Flush progress on page hide / SPA unmount & check for newer cross-device progress on tab refocus
   useEffect(() => {
-    const flush = () => {
-      if (latestProgressRef.current) {
-        pushProgressNow(latestProgressRef.current, true);
+    const flush = (useKeepalive = true) => {
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
       }
+      const latest = latestProgressRef.current;
+      if (!latest || !hasUnsyncedProgressRef.current) return;
+      hasUnsyncedProgressRef.current = false;
+      void saveLocalProgress({ bookId, ...latest, synced: 0 });
+      if (!navigator.onLine) {
+        hasUnsyncedProgressRef.current = true;
+        return;
+      }
+      fetch(`/api/books/${bookId}/progress`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(latest),
+        keepalive: useKeepalive,
+      })
+        .then((res) => {
+          if (res.ok) {
+            void saveLocalProgress({ bookId, ...latest, synced: 1 });
+          } else {
+            hasUnsyncedProgressRef.current = true;
+          }
+        })
+        .catch(() => {
+          hasUnsyncedProgressRef.current = true;
+        });
     };
+    const onPageHide = () => flush(true);
+    const onOnline = () => flush(false);
     const checkRemoteSync = async () => {
       if (!navigator.onLine) return;
       const now = Date.now();
@@ -1062,17 +1131,20 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       }
     };
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") flush();
+      if (document.visibilityState === "hidden") flush(true);
       else if (document.visibilityState === "visible") checkRemoteSync();
     };
     window.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", flush);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("online", onOnline);
     return () => {
       window.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", flush);
-      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("online", onOnline);
+      // Flush any pending debounced progress when navigating away via SPA <Link>.
+      flush(true);
     };
-  }, [bookId, pushProgressNow]);
+  }, [bookId]);
 
   /**
    * Multi-tier location restoration:
@@ -1173,11 +1245,15 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         }
       }
 
+      const hasGranularAnchor = Boolean(
+        anchor?.textQuote?.exact || typeof anchor?.blockIndex === "number"
+      );
       for (const chapterHref of chapterCandidates) {
         try {
           await rendition.display(chapterHref);
-          await refineInRenderedDoc();
-          return;
+          const refined = await refineInRenderedDoc();
+          if (refined || !hasGranularAnchor) return;
+          // Granular anchor did not match in this chapter; fall through to totalProgression.
         } catch {
           // try next candidate
         }
@@ -1190,9 +1266,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           : typeof fallbackPercentage === "number" && fallbackPercentage > 0
           ? fallbackPercentage / 100
           : 0;
+      const locationsTotal =
+        (book.locations as unknown as { total?: number } | undefined)?.total ?? 0;
       if (pct > 0) {
         const clampedPct = Math.max(0, Math.min(1, pct));
-        if (book.locations && book.locations.length() > 0) {
+        if (book.locations && locationsTotal > 0) {
           const pctCfi = book.locations.cfiFromPercentage(clampedPct);
           if (pctCfi) {
             try {
@@ -1327,13 +1405,16 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           setChapterTotalPages(start.displayed.total);
         }
 
+        const locationsTotal =
+          (book.locations as unknown as { total?: number } | undefined)?.total ??
+          0;
         let pct = 0;
-        if (book.locations && book.locations.length() > 0) {
+        if (locationsReadyRef.current && book.locations && locationsTotal > 0) {
           const totalLocs = book.locations.length();
           setBookTotalPages(totalLocs);
           const locPct = book.locations.percentageFromCfi(start.cfi);
           if (typeof locPct === "number" && Number.isFinite(locPct)) {
-            pct = Math.round(locPct * 1000) / 10;
+            pct = Math.max(0, Math.round(locPct * 1000) / 10);
           }
           const locIdx = (
             book.locations as unknown as {
@@ -1343,14 +1424,28 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           if (typeof locIdx === "number" && Number.isFinite(locIdx) && locIdx >= 0) {
             setBookPage(locIdx + 1);
           }
-        } else if (typeof start.percentage === "number" && start.percentage > 0) {
-          pct = Math.round(start.percentage * 1000) / 10;
         } else {
-          // Fallback estimate from spine index
+          // While locations are still generating, percentageFromCfi returns 0 because
+          // locations.total is unset. Estimate from spine index + chapter progress instead.
           const spineItems = (book.spine as unknown as { items?: unknown[] })?.items;
           const total = spineItems?.length || 1;
-          pct = Math.round(((sIdx + 1) / total) * 1000) / 10;
+          let chapterFrac = 0;
+          if (
+            typeof start.displayed?.page === "number" &&
+            typeof start.displayed?.total === "number" &&
+            start.displayed.total > 0
+          ) {
+            chapterFrac = Math.max(
+              0,
+              Math.min(
+                1,
+                (start.displayed.page - 1) / start.displayed.total
+              )
+            );
+          }
+          pct = Math.round(((sIdx + chapterFrac) / total) * 1000) / 10;
         }
+        percentageRef.current = pct;
         setPercentage(pct);
 
         let startRange: Range | null = null;
@@ -2268,6 +2363,13 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         tocRef.current = mappedToc;
         setToc(mappedToc);
 
+        locationsReadyRef.current = false;
+        setLocationsReady(false);
+        currentCfiRef.current = "";
+        currentAnchorRef.current = null;
+        latestProgressRef.current = null;
+        hasUnsyncedProgressRef.current = false;
+
         mountRendition(
           book,
           startCfi,
@@ -2281,16 +2383,40 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         book.locations
           .generate(1200)
           .then(() => {
-            if (cancelled) return;
+            if (cancelled || epubBookRef.current !== book) return;
+            locationsReadyRef.current = true;
             setLocationsReady(true);
             const totalLocs = book.locations.length();
             if (totalLocs > 0) {
               setBookTotalPages(totalLocs);
             }
             if (currentCfiRef.current) {
-              const p = book.locations.percentageFromCfi(currentCfiRef.current);
+              const activeCfi = currentCfiRef.current;
+              const p = book.locations.percentageFromCfi(activeCfi);
               if (typeof p === "number" && Number.isFinite(p)) {
-                setPercentage(Math.round(p * 1000) / 10);
+                const exactPct = Math.max(0, Math.round(p * 1000) / 10);
+                percentageRef.current = exactPct;
+                setPercentage(exactPct);
+
+                // Persist the corrected percentage immediately without requiring a page turn
+                // (heals positions saved before locations finished generating).
+                const prevAnchor = currentAnchorRef.current;
+                const nextAnchor: ReadingAnchor = {
+                  version: 1,
+                  format: "epub",
+                  ...(prevAnchor || {}),
+                  cfi: activeCfi,
+                  totalProgression:
+                    Math.round((exactPct / 100) * 10000) / 10000,
+                };
+                currentAnchorRef.current = nextAnchor;
+                scheduleProgressSync({
+                  cfi: activeCfi,
+                  percentage: exactPct,
+                  chapter_title: chapterTitleRef.current,
+                  spine_index: spineIndexRef.current,
+                  anchor: nextAnchor,
+                });
               }
               const locIdx = (
                 book.locations as unknown as {
@@ -3371,6 +3497,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                       <>
                         <CloudOff className="w-3 h-3 opacity-70" />
                         离线
+                      </>
+                    )}
+                    {syncState === "conflict" && (
+                      <>
+                        <Cloud className="w-3 h-3 text-amber-500" />
+                        <span className="text-amber-600">有新进度</span>
                       </>
                     )}
                   </span>

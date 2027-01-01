@@ -318,10 +318,11 @@ export function locateAnchorInDocument(
   // Tier B: Block index fallback
   if (typeof anchor.blockIndex === "number" && anchor.blockIndex >= 0) {
     const blocks = doc.body.querySelectorAll(BLOCK_SELECTOR);
-    if (blocks.length > 0) {
-      const idx = Math.min(blocks.length - 1, anchor.blockIndex);
-      return { element: blocks[idx] };
+    if (blocks.length > 0 && anchor.blockIndex < blocks.length) {
+      return { element: blocks[anchor.blockIndex] };
     }
+    // Out-of-range blockIndex is stale/mismatched: let caller fall back to totalProgression.
+    return null;
   }
 
   return null;
