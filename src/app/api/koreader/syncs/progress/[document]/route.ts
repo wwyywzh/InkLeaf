@@ -36,7 +36,7 @@ export async function GET(
   }
 
   if (matchedBook && webProgress && webUpdatedAt > koUpdatedAt) {
-    const formatted = formatWebProgressForKoreader({
+    const formatted = await formatWebProgressForKoreader({
       book: matchedBook,
       progress: webProgress,
       lastKoreaderProgress: koState?.progress,

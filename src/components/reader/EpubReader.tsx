@@ -108,6 +108,35 @@ interface FootnotePreview {
 const NAV_PIN_STORAGE_KEY = "inkleaf_nav_pinned";
 const CUSTOM_FONT_FAMILY_NAME = "InkLeafCustomFont";
 
+/**
+ * Applies the user's preferred body alignment to ordinary paragraphs while
+ * preserving explicit centered/right-aligned book elements (titles, captions,
+ * dedications, epigraph attributions, image wrappers). Marks touched elements
+ * so disabling overrideBookStyles restores book styles cleanly.
+ */
+function applyPreferredBodyTextAlign(doc: Document, align: string | null): void {
+  if (!doc?.body) return;
+  const win = doc.defaultView;
+  for (const p of Array.from(doc.querySelectorAll("p"))) {
+    const marked = p.hasAttribute("data-inkleaf-align");
+    if (!align) {
+      if (marked) {
+        p.style.removeProperty("text-align");
+        p.removeAttribute("data-inkleaf-align");
+      }
+      continue;
+    }
+    const cur = win?.getComputedStyle(p).textAlign || "left";
+    // Preserve book's explicit center/right (including marked ones? No: if we
+    // previously forced left on a paragraph, cur is 'left' and stays updatable).
+    if ((cur === "center" || cur === "right") && !marked) continue;
+    if (cur === "left" || cur === "justify" || cur === "start" || marked) {
+      if (p.style.textAlign !== align) p.style.textAlign = align;
+      p.setAttribute("data-inkleaf-align", "1");
+    }
+  }
+}
+
 const THEME_STYLES: Record<
   ReaderSettings["theme"],
   { bg: string; fg: string; link: string; chromeBg: string; border: string }
@@ -835,7 +864,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         bodyRules["font-family"] = `${font} !important`;
         bodyRules["font-weight"] = `${weight} !important`;
         bodyRules["line-height"] = `${s.lineHeight} !important`;
-        bodyRules["text-align"] = `${align} !important`;
+        bodyRules["text-align"] = align;
       }
 
       const rules: Record<string, Record<string, string>> = {
@@ -909,7 +938,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         rules["p"] = {
           "margin-bottom": `${paraSpacing}em !important`,
           "text-indent": `${indent}em !important`,
-          "text-align": `${align} !important`,
+          // Non-important text-align: still sets default body alignment (theme
+          // sheet loads after book CSS) without overriding book classes/inline
+          // styles for centered titles, captions, dedications or right-aligned
+          // epigraph attributions.
+          "text-align": align,
           "max-width": "none !important",
         };
       } else {
@@ -934,6 +967,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       }
       themesApi.override("color", t.fg, true);
       themesApi.override("background", t.bg, true);
+
+      const alignTarget = force ? align : null;
+      contents?.forEach((c) => {
+        if (c.document) applyPreferredBodyTextAlign(c.document, alignTarget);
+      });
     },
     [scheduleFontReadyReflow]
   );
@@ -1599,6 +1637,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
           } catch {
             // ignore DOM errors on malformed XHTML
           }
+
+          applyPreferredBodyTextAlign(
+            doc,
+            (curS.overrideBookStyles ?? true) ? curS.textAlign || "left" : null
+          );
 
           // Prevent duplicate listener binding if epubjs re-emits rendered for same doc
           const flaggedDoc = doc as Document & { __inkleafBound?: boolean };

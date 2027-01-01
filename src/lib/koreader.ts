@@ -200,15 +200,15 @@ export function parseKoreaderProgressToWeb(params: {
   };
 }
 
-export function formatWebProgressForKoreader(params: {
+export async function formatWebProgressForKoreader(params: {
   book: Book;
   progress: ReadingProgress;
   lastKoreaderProgress?: string;
   lastKoreaderPct01?: number;
-}): {
+}): Promise<{
   progress: string;
   percentage: number;
-} {
+}> {
   const { book, progress, lastKoreaderProgress, lastKoreaderPct01 } = params;
   const pct01 = Math.max(0, Math.min(1, Number(progress.percentage || 0) / 100));
   const isPdf =
@@ -230,13 +230,9 @@ export function formatWebProgressForKoreader(params: {
   }
 
   // EPUB: preserve native KOReader XPointer if it matches the same chapter & progression closely
-  const docFragIndex = Math.max(
-    1,
-    (progress.anchor?.spineIndex ?? progress.spine_index ?? 0) + 1
-  );
   if (
     lastKoreaderProgress &&
-    lastKoreaderProgress.includes(`DocFragment[${docFragIndex}]`) &&
+    lastKoreaderProgress.includes("DocFragment[") &&
     typeof lastKoreaderPct01 === "number" &&
     Math.abs(lastKoreaderPct01 - pct01) < 0.005
   ) {
@@ -246,14 +242,15 @@ export function formatWebProgressForKoreader(params: {
     };
   }
 
-  const blockIndex = progress.anchor?.blockIndex;
-  const xpointer =
-    typeof blockIndex === "number" && Number.isFinite(blockIndex) && blockIndex >= 0
-      ? `/body/DocFragment[${docFragIndex}]/body/p[${Math.floor(blockIndex) + 1}]`
-      : `/body/DocFragment[${docFragIndex}]/body`;
+  // Build a real crengine XPointer from the actual EPUB spine XHTML so KOReader
+  // can resolve the node instead of falling back to page 1.
+  const { buildRealKoreaderXPointer } = await import("./koreader-xpointer");
+  const built = await buildRealKoreaderXPointer({ book, progress });
 
   return {
-    progress: xpointer,
+    progress:
+      built?.xpointer ||
+      `/body/DocFragment[${Math.max(1, (progress.spine_index || 0) + 1)}]/body`,
     percentage: Math.round(pct01 * 1_000_000) / 1_000_000,
   };
 }

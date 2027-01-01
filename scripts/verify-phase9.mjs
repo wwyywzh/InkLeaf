@@ -74,7 +74,7 @@ async function buildSampleEpub(title, author, seedText) {
       `OEBPS/ch${i}.xhtml`,
       `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title>第 ${i} 章</title></head>
-<body><h1>第 ${i} 章</h1><p>${filler}</p><p>Chapter ${i} paragraph 2.</p></body></html>`
+<body><div><h1>第 ${i} 章</h1><p>${filler}</p><p>Chapter ${i} paragraph 2.</p></div></body></html>`
     );
   }
 
@@ -316,7 +316,7 @@ async function main() {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        cfi: "epubcfi(/6/8!/4/10/1:0)",
+        cfi: "epubcfi(/6/8!/2/6/1:0)",
         percentage: 82.0,
         chapter_title: "第 4 章",
         spine_index: 3,
@@ -325,7 +325,7 @@ async function main() {
           version: 1,
           format: "epub",
           spineIndex: 3,
-          blockIndex: 4,
+          blockIndex: 2,
           totalProgression: 0.82,
         },
       }),
@@ -339,8 +339,34 @@ async function main() {
     const koPulledEpub = await koPullEpub.json();
     assert.equal(koPulledEpub.device, "InkLeaf Web");
     assert.equal(koPulledEpub.percentage, 0.82);
-    assert.equal(koPulledEpub.progress, "/body/DocFragment[4]/body/p[5]");
+    // Real XPath into nested <div><p> markup (not fabricated body/p[5]) so crengine resolves it
+    assert.equal(koPulledEpub.progress, "/body/DocFragment[4]/body/div[1]/p[2]");
     assert.equal(koPulledEpub.timestamp, Math.floor(newerTs / 1000));
+
+    // blockIndex-only (no CFI) maps to actual block tag (h1[1]) rather than fake p index
+    const webUpdateBlockOnly = await fetch(`${baseUrl}/api/books/${epubBook.id}/progress`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cfi: "",
+        percentage: 82.0,
+        chapter_title: "第 4 章",
+        spine_index: 3,
+        updated_at: newerTs + 2000,
+        anchor: {
+          version: 1,
+          format: "epub",
+          spineIndex: 3,
+          blockIndex: 0,
+          totalProgression: 0.82,
+        },
+      }),
+    });
+    assert.equal(webUpdateBlockOnly.status, 200);
+    const koPullBlockOnly = await (
+      await fetch(`${koBase}/syncs/progress/${epubPartialMd5}`, { headers: authHeaders })
+    ).json();
+    assert.equal(koPullBlockOnly.progress, "/body/DocFragment[4]/body/div[1]/h1[1]");
 
     const webUpdatePdf = await fetch(`${baseUrl}/api/books/${pdfBook.id}/progress`, {
       method: "PUT",

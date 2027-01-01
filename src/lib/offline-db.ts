@@ -43,25 +43,42 @@ function getOfflineDb(): OfflineReaderDb | null {
   return dbInstance;
 }
 
+// Chromium caps a single IndexedDB value at ~128 MiB; Dexie promises can stay
+// pending forever on oversized-value aborts. Cap at 64 MiB and always bound waits.
+const MAX_CACHEABLE_BYTES = 64 * 1024 * 1024;
+
+async function settleWithTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number
+): Promise<T | undefined> {
+  const guarded = work.catch(() => undefined as T | undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      guarded,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function getCachedEpub(bookId: string): Promise<ArrayBuffer | null> {
   const db = getOfflineDb();
   if (!db) return null;
-  try {
-    const rec = await db.bookFiles.get(bookId);
-    return rec?.data ?? null;
-  } catch {
-    return null;
-  }
+  const rec = await settleWithTimeout(db.bookFiles.get(bookId), 5000);
+  return rec?.data ?? null;
 }
 
 export async function cacheEpub(bookId: string, data: ArrayBuffer): Promise<void> {
   const db = getOfflineDb();
-  if (!db) return;
-  try {
-    await db.bookFiles.put({ bookId, data, cachedAt: Date.now() });
-  } catch {
-    // Ignore quota errors gracefully
-  }
+  if (!db || !data || data.byteLength > MAX_CACHEABLE_BYTES) return;
+  await settleWithTimeout(
+    db.bookFiles.put({ bookId, data, cachedAt: Date.now() }).then(() => undefined),
+    8000
+  );
 }
 
 export async function removeCachedEpub(bookId: string): Promise<void> {
