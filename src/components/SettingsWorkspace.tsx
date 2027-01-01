@@ -6,6 +6,7 @@ import {
   AlertCircle,
   AlignJustify,
   AlignLeft,
+  Archive,
   ArrowLeft,
   BarChart3,
   BookOpen,
@@ -13,6 +14,7 @@ import {
   CheckCircle2,
   Columns2,
   Copy,
+  Download,
   Hand,
   Headphones,
   KeyRound,
@@ -131,8 +133,8 @@ const SECTIONS: Array<{
   },
   {
     id: "security",
-    label: "访问安全",
-    desc: "单用户访问密码保护",
+    label: "安全与备份",
+    desc: "访问密码保护、设置 JSON 与全库 ZIP 备份恢复",
     icon: KeyRound,
   },
 ];
@@ -399,11 +401,153 @@ export function SettingsWorkspace({
   const ttsPreviewSessionRef = useRef(0);
   const ttsPreviewUsingSpeechRef = useRef(false);
 
-  // Security / password settings
+  // Security / password & backup settings
   const [hasPassword, setHasPassword] = useState(false);
   const [envPasswordLocked, setEnvPasswordLocked] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
+  const [backupIncludeSecrets, setBackupIncludeSecrets] = useState(false);
+  const [exportingKind, setExportingKind] = useState<"settings" | "library" | null>(
+    null
+  );
+  const [importingSettings, setImportingSettings] = useState(false);
+  const [importingLibrary, setImportingLibrary] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
+  const settingsImportInputRef = useRef<HTMLInputElement | null>(null);
+  const libraryImportInputRef = useRef<HTMLInputElement | null>(null);
+
+  async function handleExportBackup(kind: "settings" | "library") {
+    setExportingKind(kind);
+    setBackupNotice(null);
+    try {
+      const url = `/api/backup/${kind}${
+        backupIncludeSecrets ? "?includeSecrets=1" : ""
+      }`;
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(
+          errData.error ||
+            (res.status === 401
+              ? "登录会话已过期，请刷新页面重新登录"
+              : `导出失败 (HTTP ${res.status})`)
+        );
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("content-disposition") || "";
+      const nameMatch = cd.match(/filename="([^"]+)"/i);
+      const fallbackName =
+        kind === "settings"
+          ? "inkleaf-settings-backup.json"
+          : "inkleaf-library-backup.zip";
+      const fileName = nameMatch?.[1] || fallbackName;
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+      setBackupNotice({
+        type: "ok",
+        text:
+          kind === "settings"
+            ? `已导出设置备份文件 ${fileName}`
+            : `已导出全库完整备份 ${fileName}`,
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: "err",
+        text: err instanceof Error ? err.message : "导出备份失败",
+      });
+    } finally {
+      setExportingKind(null);
+    }
+  }
+
+  async function handleImportSettingsFile(file: File) {
+    setImportingSettings(true);
+    setBackupNotice(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/backup/settings", {
+        method: "POST",
+        body: form,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        report?: Record<string, number>;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || `导入设置失败 (HTTP ${res.status})`);
+      }
+      const r = data.report || {};
+      setBackupNotice({
+        type: "ok",
+        text: `设置导入成功（书架 +${r.mergedShelves ?? 0}，标签 +${r.mergedTags ?? 0}，OPDS +${r.mergedOpdsSources ?? 0}），正在刷新页面配置…`,
+      });
+      onSaved?.();
+      setTimeout(() => {
+        if (typeof window !== "undefined") window.location.reload();
+      }, 900);
+    } catch (err) {
+      setBackupNotice({
+        type: "err",
+        text: err instanceof Error ? err.message : "导入设置失败",
+      });
+    } finally {
+      setImportingSettings(false);
+      if (settingsImportInputRef.current) {
+        settingsImportInputRef.current.value = "";
+      }
+    }
+  }
+
+  async function handleImportLibraryZip(file: File) {
+    setImportingLibrary(true);
+    setBackupNotice(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/backup/library", {
+        method: "POST",
+        body: form,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        report?: Record<string, number | boolean>;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || `恢复全库备份失败 (HTTP ${res.status})`);
+      }
+      const r = data.report || {};
+      setBackupNotice({
+        type: "ok",
+        text: `全库恢复完成：新增书籍 ${r.restoredBooks ?? 0} 本（跳过已有 ${r.skippedBooks ?? 0} 本），恢复进度 ${r.restoredProgress ?? 0} 条、划线 ${r.restoredHighlights ?? 0} 条、书签 ${r.restoredBookmarks ?? 0} 条、阅读统计 ${r.restoredSessions ?? 0} 条、字体 ${r.restoredFonts ?? 0} 款${r.restoredSettings ? "，正在刷新配置…" : "。"}`,
+      });
+      onSaved?.();
+      if (r.restoredSettings) {
+        setTimeout(() => {
+          if (typeof window !== "undefined") window.location.reload();
+        }, 1200);
+      }
+    } catch (err) {
+      setBackupNotice({
+        type: "err",
+        text: err instanceof Error ? err.message : "恢复全库备份失败",
+      });
+    } finally {
+      setImportingLibrary(false);
+      if (libraryImportInputRef.current) {
+        libraryImportInputRef.current.value = "";
+      }
+    }
+  }
 
   // KOReader progress sync (kosync) settings
   const [koEnabled, setKoEnabled] = useState(true);
@@ -3735,77 +3879,224 @@ export function SettingsWorkspace({
                   </div>
                 )}
 
-                {/* ─── Section 7: Access Security ─── */}
+                {/* ─── Section 7: Access Security & Backup ─── */}
                 {section === "security" && (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                    <div className="lg:col-span-7 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-xs font-semibold">单用户访问密码</h3>
-                          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                            在局域网或公网部署时保护你的书库、笔记、AI 配置与阅读进度。
-                          </p>
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                      <div className="lg:col-span-7 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <h3 className="text-xs font-semibold">单用户访问密码</h3>
+                            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                              在局域网或公网部署时保护你的书库、笔记、AI 配置与阅读进度。
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-medium ${
+                              hasPassword || envPasswordLocked
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                                : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {hasPassword || envPasswordLocked ? "已启用保护" : "免密访问"}
+                          </span>
                         </div>
-                        <span
-                          className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-medium ${
-                            hasPassword || envPasswordLocked
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-                              : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
-                          }`}
-                        >
-                          {hasPassword || envPasswordLocked ? "已启用保护" : "免密访问"}
-                        </span>
+
+                        {envPasswordLocked ? (
+                          <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg p-3 leading-relaxed">
+                            当前访问密码由服务器环境变量{" "}
+                            <code className="font-mono">ACCESS_PASSWORD</code>{" "}
+                            锁定管理，如需修改请更新环境变量并重启服务。
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            <input
+                              type="password"
+                              value={newPassword}
+                              onChange={(e) => {
+                                setNewPassword(e.target.value);
+                                setClearPassword(false);
+                              }}
+                              placeholder={
+                                hasPassword
+                                  ? "已启用密码保护（输入新密码可修改）"
+                                  : "留空则免密访问；输入密码即可启用保护"
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            />
+                            {hasPassword && (
+                              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={clearPassword}
+                                  onChange={(e) =>
+                                    setClearPassword(e.target.checked)
+                                  }
+                                  className="rounded accent-[var(--accent)]"
+                                />
+                                取消密码保护（下次免密直接进入）
+                              </label>
+                            )}
+                          </div>
+                        )}
                       </div>
 
-                      {envPasswordLocked ? (
-                        <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg p-3 leading-relaxed">
-                          当前访问密码由服务器环境变量{" "}
-                          <code className="font-mono">ACCESS_PASSWORD</code>{" "}
-                          锁定管理，如需修改请更新环境变量并重启服务。
-                        </p>
-                      ) : (
-                        <div className="space-y-2.5">
-                          <input
-                            type="password"
-                            value={newPassword}
-                            onChange={(e) => {
-                              setNewPassword(e.target.value);
-                              setClearPassword(false);
-                            }}
-                            placeholder={
-                              hasPassword
-                                ? "已启用密码保护（输入新密码可修改）"
-                                : "留空则免密访问；输入密码即可启用保护"
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-card)] text-sm focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                          />
-                          {hasPassword && (
-                            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={clearPassword}
-                                onChange={(e) =>
-                                  setClearPassword(e.target.checked)
-                                }
-                                className="rounded accent-[var(--accent)]"
-                              />
-                              取消密码保护（下次免密直接进入）
-                            </label>
-                          )}
+                      <div className="lg:col-span-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-2 text-xs text-[var(--text-muted)] leading-relaxed">
+                        <div className="font-semibold text-[var(--text-ink)]">
+                          保护范围说明
                         </div>
-                      )}
+                        <p>
+                          · 开启后，所有网页入口、API 接口与本地 OPDS 订阅（Basic Auth）均会校验此访问密码。
+                        </p>
+                        <p>
+                          · KOReader 进度同步使用「同步与书源」中独立设置的用户名与密码，互不影响。
+                        </p>
+                      </div>
                     </div>
 
-                    <div className="lg:col-span-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-2 text-xs text-[var(--text-muted)] leading-relaxed">
-                      <div className="font-semibold text-[var(--text-ink)]">
-                        保护范围说明
+                    {/* Data Backup & Restore */}
+                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-paper)]/55 p-4 space-y-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-xs font-semibold flex items-center gap-1.5">
+                            <Archive className="w-3.5 h-3.5 text-[var(--accent)]" />
+                            数据备份与迁移恢复
+                          </h3>
+                          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                            支持轻量 JSON 配置迁移与完整书库 ZIP 打包备份，恢复时按书籍指纹安全合并，不覆盖已有书籍。
+                          </p>
+                        </div>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={backupIncludeSecrets}
+                            onChange={(e) =>
+                              setBackupIncludeSecrets(e.target.checked)
+                            }
+                            className="rounded accent-[var(--accent)]"
+                          />
+                          导出时包含 API Key / OPDS 密码等敏感凭据
+                        </label>
                       </div>
-                      <p>
-                        · 开启后，所有网页入口、API 接口与本地 OPDS 订阅（Basic Auth）均会校验此访问密码。
-                      </p>
-                      <p>
-                        · KOReader 进度同步使用「同步与书源」中独立设置的用户名与密码，互不影响。
-                      </p>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {/* Settings JSON Card */}
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 flex flex-col justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="text-xs font-semibold">
+                              设置配置备份（JSON）
+                            </div>
+                            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                              包含排版主题、自定义 CSS、过滤规则、听书配置与发音词典、AI 模型列表、OPDS 书源、书架与标签定义。
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={exportingKind !== null || importingSettings || importingLibrary}
+                              onClick={() => handleExportBackup("settings")}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-paper)] hover:bg-[var(--bg-hover)] disabled:opacity-50 text-xs font-medium transition-colors cursor-pointer"
+                            >
+                              {exportingKind === "settings" ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              {exportingKind === "settings" ? "导出中…" : "导出设置 JSON"}
+                            </button>
+                            <input
+                              ref={settingsImportInputRef}
+                              type="file"
+                              accept=".json,application/json"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleImportSettingsFile(f);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={importingSettings || importingLibrary || exportingKind !== null}
+                              onClick={() => settingsImportInputRef.current?.click()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50 text-xs font-medium transition-opacity cursor-pointer"
+                            >
+                              {importingSettings ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              {importingSettings ? "导入中…" : "导入设置 JSON"}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Full Library ZIP Card */}
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5 flex flex-col justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="text-xs font-semibold">
+                              全库完整备份（ZIP）
+                            </div>
+                            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                              打包全部电子书原文件、封面、自定义字体、阅读进度、划线批注、书签、阅读统计、双语译文缓存、AI 对话与系统配置，便于整机迁移。
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={exportingKind !== null || importingLibrary || importingSettings}
+                              onClick={() => handleExportBackup("library")}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-paper)] hover:bg-[var(--bg-hover)] disabled:opacity-50 text-xs font-medium transition-colors cursor-pointer"
+                            >
+                              {exportingKind === "library" ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              {exportingKind === "library" ? "打包中…" : "导出全库 ZIP"}
+                            </button>
+                            <input
+                              ref={libraryImportInputRef}
+                              type="file"
+                              accept=".zip,application/zip"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleImportLibraryZip(f);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={importingLibrary || importingSettings || exportingKind !== null}
+                              onClick={() => libraryImportInputRef.current?.click()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50 text-xs font-medium transition-opacity cursor-pointer"
+                            >
+                              {importingLibrary ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              {importingLibrary ? "恢复中…" : "从 ZIP 恢复（安全合并）"}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {backupNotice && (
+                        <div
+                          className={`flex items-start gap-2 px-3 py-2 rounded-lg text-xs leading-relaxed ${
+                            backupNotice.type === "ok"
+                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20"
+                              : "bg-red-500/10 text-red-600 dark:text-red-400 border border-red-500/20"
+                          }`}
+                        >
+                          {backupNotice.type === "ok" ? (
+                            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                          )}
+                          <span>{backupNotice.text}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

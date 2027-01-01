@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
+  BarChart3,
   BookCheck,
   BookMarked,
   BookOpen,
@@ -1264,6 +1265,16 @@ export function Bookshelf() {
                 <List className="w-3.5 h-3.5" />
               </button>
             </div>
+
+            <Link
+              href="/stats"
+              aria-label="阅读统计与热力图"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors"
+              title="阅读统计与热力图"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-[var(--text-soft)]" />
+              <span className="hidden sm:inline">统计</span>
+            </Link>
 
             <Link
               href="/notes"

@@ -51,6 +51,12 @@
 - **OPDS 客户端（`/opds`）**：支持多个 OPDS 1.2 (Atom XML) / OPDS 2.0 (JSON) 书源（如 Calibre-Web、Komga、Standard Ebooks，支持 Basic Auth），兼容 URL 编码的 `%7BsearchTerms%7D` 搜索模板及 Calibre-Web 空搜索 404 返回，一键导入 EPUB / PDF / MOBI。
 - **OPDS 服务端（`/api/opds`）**：将本地书库发布为标准 OPDS 1.2 Atom Feed（含 OpenSearch 与 Basic Auth），供 KOReader、静读天下等客户端直接订阅下载。
 
+### 9. 阅读统计、划词查词双语对照与全库备份恢复
+- **阅读统计与热力图（`/stats`）**：阅读器前台自动追踪真实阅读时长与翻页数（90 秒无操作自动暂停计时，听书播放期间保持计时）；提供总阅读时长、连续阅读天数（Current / Longest Streak）、365 天 GitHub 风格年度阅读热力图、近 14/30 天趋势柱状图与高频阅读书籍排行。
+- **统一划词查词 / 翻译 / 百科浮层**：EPUB 与 PDF 划词工具栏新增「查词」按钮，在一个极简浮层内切换「词典释义（英文免费在线词典 + AI 增强）」「精准翻译（简中 / 英文 / 日语）」「语境百科」，支持在线发音或浏览器朗读、一键复制与直接存为划线笔记。
+- **整章双语对照抽屉**：EPUB 与 PDF 顶栏新增「双语对照」模式，支持左右并排 / 逐段交错两种版式、分批 AI 并发翻译与 SQLite 持久化译文缓存（再次打开秒显不重复消耗 Token）。
+- **设置 JSON 与全库 ZIP 备份恢复**：在「设置 → 安全与备份」中支持轻量 JSON 配置迁移与全库 ZIP 打包备份（含电子书原文件、封面、自定义字体、阅读进度、划线批注、书签、阅读统计、AI 会话与全部配置），默认脱敏敏感凭据（可勾选包含），恢复时按书籍指纹安全合并且不覆盖已有书籍。
+
 ---
 
 ## 快速启动
@@ -119,7 +125,7 @@ docker compose up -d --build
 npm run typecheck
 npm run build
 
-# 运行全部 11 组回归测试
+# 运行全部 12 组回归测试
 npm test
 ```
 
@@ -136,5 +142,6 @@ npm test
 | `npm run test:phase9` | KOReader `kosync` 协议、`partialMD5` 与文件名匹配、Web 双向同步 |
 | `npm run test:phase10` | TXT（UTF-8/GB18030）/ Markdown 转 EPUB 3、简繁转换、代码高亮、自定义 CSS 与正则过滤 |
 | `npm run test:phase11` | PDF 自动/手动去白边、单书独立保彩底色、宽屏双页对开、文字/OCR 重排与配置持久化 |
+| `npm run test:phase12` | 阅读统计与连续阅读热力图、统一查词/翻译/百科、整章双语对照缓存、设置 JSON 与全库 ZIP 跨实例恢复 |
 | `npm run test:tts` | TTS 语音预处理、发音词典与 ReDoS 防护、204 空句跳过、跨重启磁盘缓存与权限校验 |
 | `npm run test:fixes` | Tesseract `OMP_THREAD_LIMIT=1`、TTS 音频 MIME 嗅探、OPDS URL 编码搜索模板与 404 空结果处理 |

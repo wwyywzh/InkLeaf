@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   AlignLeft,
   ArrowLeft,
+  BookA,
   Bookmark as BookmarkIcon,
   BookmarkCheck,
   BookOpen,
@@ -20,6 +21,7 @@ import {
   Headphones,
   Image as ImageIcon,
   Keyboard,
+  Languages,
   LayoutGrid,
   List,
   Loader2,
@@ -52,6 +54,7 @@ import {
   FooterProgressMode,
   Highlight,
   HighlightColor,
+  LookupMode,
   PdfBookPreferences,
   PdfCropBox,
   PdfOcrCapabilities,
@@ -82,12 +85,15 @@ import {
   saveLocalProgress,
 } from "@/lib/offline-db";
 import type { QuoteCardData } from "@/lib/quote-card";
+import { useReadingTracker } from "@/lib/use-reading-tracker";
 import { AuthGate } from "../AuthGate";
 import { QuoteCardModal } from "../QuoteCardModal";
 import { SettingsModal } from "../SettingsModal";
 import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AiDrawer, PendingAiAction } from "./AiDrawer";
+import { BilingualDrawer } from "./BilingualDrawer";
 import { DisplayComfortControls } from "./DisplayComfortControls";
+import { LookupPopover } from "./LookupPopover";
 import { NavigationDrawer, NavTab, TocEntry } from "./NavigationDrawer";
 import { PdfEnhancePanel } from "./PdfEnhancePanel";
 import { PdfOcrPanel } from "./PdfOcrPanel";
@@ -888,6 +894,12 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const [navTab, setNavTab] = useState<NavTab>("toc");
   const [aiOpen, setAiOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
+  const [bilingualOpen, setBilingualOpen] = useState(false);
+  const [lookupState, setLookupState] = useState<{
+    query: string;
+    context?: string;
+    initialMode: LookupMode;
+  } | null>(null);
   const [ttsActiveInfo, setTtsActiveInfo] = useState<PdfTtsHighlightInfo | null>(
     null
   );
@@ -929,6 +941,12 @@ export function PdfReader({ bookId }: PdfReaderProps) {
   const { wakeLockSupported, wakeLockActive } = useWakeLock(
     Boolean(settings.keepScreenAwake)
   );
+  useReadingTracker({
+    bookId,
+    active: !loading && !error && !authLocked,
+    ttsActive: Boolean(ttsActiveInfo),
+    pageSignal: currentPage,
+  });
 
   // Selection popover + inline note composer
   const [selection, setSelection] = useState<{
@@ -2593,6 +2611,14 @@ export function PdfReader({ bookId }: PdfReaderProps) {
           setDisplayPanelOpen(false);
           return;
         }
+        if (lookupState) {
+          setLookupState(null);
+          return;
+        }
+        if (bilingualOpen) {
+          setBilingualOpen(false);
+          return;
+        }
         if (shortcutsOpen) {
           setShortcutsOpen(false);
           return;
@@ -2606,6 +2632,8 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         loading ||
         settingsOpen ||
         shortcutsOpen ||
+        bilingualOpen ||
+        Boolean(lookupState) ||
         displayPanelOpen ||
         enhancePanelOpen ||
         ocrPanelOpen ||
@@ -2680,6 +2708,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    bilingualOpen,
     displayPanelOpen,
     enhancePanelOpen,
     goNextPage,
@@ -2689,6 +2718,7 @@ export function PdfReader({ bookId }: PdfReaderProps) {
     handleZoomIn,
     handleZoomOut,
     loading,
+    lookupState,
     ocrPanelOpen,
     quoteCardData,
     settingsOpen,
@@ -3093,6 +3123,16 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                 title="听书 (TTS 朗读)"
               >
                 <Headphones className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+
+              <button
+                onClick={() => setBilingualOpen((v) => !v)}
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  bilingualOpen ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="当前页双语对照"
+              >
+                <Languages className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </button>
 
               <button
@@ -3706,6 +3746,19 @@ export function PdfReader({ bookId }: PdfReaderProps) {
                   <Headphones className="w-3.5 h-3.5" />
                   从此听书
                 </button>
+                <button
+                  onClick={() => {
+                    setLookupState({
+                      query: selection.text,
+                      initialMode: "dictionary",
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
+                  title="查词典、精准翻译与语境百科"
+                >
+                  <BookA className="w-3.5 h-3.5" />
+                  查词
+                </button>
               </div>
 
               <div className="flex items-center gap-1">
@@ -4171,6 +4224,36 @@ export function PdfReader({ bookId }: PdfReaderProps) {
         }}
         onClose={() => setOcrPanelOpen(false)}
       />
+
+      <BilingualDrawer
+        open={bilingualOpen}
+        onClose={() => setBilingualOpen(false)}
+        bookId={bookId}
+        spineIndex={Math.max(0, currentPage - 1)}
+        onNavigateChapter={(_href, nextIdx) => {
+          goToPage(nextIdx + 1);
+        }}
+        onOpenSettings={() => openSettingsAt("ai")}
+      />
+
+      {lookupState && (
+        <LookupPopover
+          query={lookupState.query}
+          context={lookupState.context}
+          bookTitle={bookMeta?.title || ""}
+          initialMode={lookupState.initialMode}
+          onClose={() => setLookupState(null)}
+          onSaveAsNote={
+            selection && selection.text.trim() === lookupState.query.trim()
+              ? (noteText) => {
+                  void handleCreateHighlight("yellow", noteText);
+                  setLookupState(null);
+                }
+              : undefined
+          }
+          onOpenSettings={() => openSettingsAt("ai")}
+        />
+      )}
 
       <ShortcutsModal
         open={shortcutsOpen}

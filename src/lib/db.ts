@@ -223,6 +223,32 @@ export function getDb(): Database.Database {
       prefs_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS reading_sessions (
+      id TEXT PRIMARY KEY,
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      date_key TEXT NOT NULL,
+      duration_sec INTEGER NOT NULL DEFAULT 0,
+      pages_delta INTEGER NOT NULL DEFAULT 0,
+      chars_delta INTEGER NOT NULL DEFAULT 0,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      UNIQUE(book_id, date_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_reading_sessions_date ON reading_sessions(date_key DESC);
+    CREATE INDEX IF NOT EXISTS idx_reading_sessions_book ON reading_sessions(book_id, date_key DESC);
+
+    CREATE TABLE IF NOT EXISTS chapter_translations (
+      book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+      spine_index INTEGER NOT NULL,
+      target_lang TEXT NOT NULL,
+      para_hash TEXT NOT NULL,
+      translated_text TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (book_id, spine_index, target_lang, para_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_chapter_translations_lookup ON chapter_translations(book_id, spine_index, target_lang);
   `);
 
   const ensureColumn = (

@@ -664,3 +664,76 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   ],
   activeProfileId: "default",
 };
+
+// ─── Phase 12: Reading Stats, Lookup / Bilingual & Backup ────────────
+
+export interface ReadingDailyStat {
+  date: string; // YYYY-MM-DD
+  seconds: number;
+  pages: number;
+  booksCount: number;
+}
+
+export interface ReadingTopBookStat {
+  bookId: string;
+  title: string;
+  author: string;
+  format: BookFormat;
+  hasCover: boolean;
+  totalSeconds: number;
+  totalPages: number;
+  percentage: number;
+  lastReadAt: number;
+}
+
+export interface ReadingStatsSummary {
+  totalSeconds: number;
+  todaySeconds: number;
+  weekSeconds: number;
+  monthSeconds: number;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  activeDays: number;
+  totalBooks: number;
+  booksFinished: number;
+  booksReading: number;
+  daily: ReadingDailyStat[];
+  topBooks: ReadingTopBookStat[];
+}
+
+export type LookupMode = "dictionary" | "translate" | "encyclopedia";
+export type BilingualTargetLang = "zh-CN" | "en" | "ja";
+
+export interface LookupDefinitionGroup {
+  partOfSpeech: string;
+  definitions: Array<{
+    definition: string;
+    example?: string;
+  }>;
+}
+
+export interface LookupResult {
+  mode: LookupMode;
+  query: string;
+  source: "dictionary-api" | "ai" | "fallback";
+  phonetic?: string;
+  audioUrl?: string;
+  translation?: string;
+  summary: string;
+  groups?: LookupDefinitionGroup[];
+  model?: string;
+}
+
+export interface BackupRestoreReport {
+  restoredBooks: number;
+  skippedBooks: number;
+  restoredProgress: number;
+  restoredBookmarks: number;
+  restoredHighlights: number;
+  restoredShelves: number;
+  restoredTags: number;
+  restoredSessions: number;
+  restoredFonts: number;
+  restoredSettings: boolean;
+}
+

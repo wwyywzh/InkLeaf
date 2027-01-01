@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
+  BookA,
   Bookmark as BookmarkIcon,
   BookmarkCheck,
   Check,
@@ -15,6 +16,7 @@ import {
   Headphones,
   Image as ImageIcon,
   Keyboard,
+  Languages,
   List,
   Loader2,
   Maximize,
@@ -38,6 +40,7 @@ import {
   FooterProgressMode,
   Highlight,
   HighlightColor,
+  LookupMode,
   ReaderSettings,
   ReadingAnchor,
   ReadingProgress,
@@ -61,12 +64,15 @@ import {
   saveLocalProgress,
 } from "@/lib/offline-db";
 import type { QuoteCardData } from "@/lib/quote-card";
+import { useReadingTracker } from "@/lib/use-reading-tracker";
 import { AuthGate } from "../AuthGate";
 import { QuoteCardModal } from "../QuoteCardModal";
 import { SettingsModal } from "../SettingsModal";
 import type { SettingsSectionId } from "../SettingsWorkspace";
 import { AppearancePanel } from "./AppearancePanel";
+import { BilingualDrawer } from "./BilingualDrawer";
 import { ImageLightbox } from "./ImageLightbox";
+import { LookupPopover } from "./LookupPopover";
 import { NavTab, NavigationDrawer, TocEntry } from "./NavigationDrawer";
 import { AiDrawer, PendingAiAction } from "./AiDrawer";
 import {
@@ -495,6 +501,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [ttsOpen, setTtsOpen] = useState(false);
+  const [bilingualOpen, setBilingualOpen] = useState(false);
+  const [lookupState, setLookupState] = useState<{
+    query: string;
+    context?: string;
+    initialMode: LookupMode;
+  } | null>(null);
   const [ttsStartFromText, setTtsStartFromText] = useState<{
     text: string;
     ts: number;
@@ -522,6 +534,17 @@ export function EpubReader({ bookId }: EpubReaderProps) {
   const { wakeLockSupported, wakeLockActive } = useWakeLock(
     Boolean(settings.keepScreenAwake)
   );
+  const [ttsPlaying, setTtsPlaying] = useState(false);
+  const [pageTurnCount, setPageTurnCount] = useState(0);
+  const lastTrackedCfiRef = useRef<string | null>(null);
+  const notifyReadingActivityRef = useRef<() => void>(() => {});
+  const { notifyActivity } = useReadingTracker({
+    bookId,
+    active: !loading && !error && !authLocked,
+    ttsActive: ttsPlaying,
+    pageSignal: pageTurnCount,
+  });
+  notifyReadingActivityRef.current = notifyActivity;
 
   // Text selection popover + inline note composer
   const [selection, setSelection] = useState<{
@@ -597,6 +620,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
     settingsOpen ||
     appearanceOpen ||
     shortcutsOpen ||
+    bilingualOpen ||
+    Boolean(lookupState) ||
     Boolean(lightbox) ||
     Boolean(quoteCardData);
 
@@ -1351,7 +1376,12 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
         if (suppressInitialRelocatedSyncRef.current) {
           suppressInitialRelocatedSyncRef.current = false;
+          lastTrackedCfiRef.current = start.cfi;
         } else {
+          if (lastTrackedCfiRef.current && start.cfi !== lastTrackedCfiRef.current) {
+            setPageTurnCount((v) => v + 1);
+          }
+          lastTrackedCfiRef.current = start.cfi;
           scheduleProgressSync({
             cfi: start.cfi,
             percentage: pct,
@@ -1886,7 +1916,18 @@ export function EpubReader({ bookId }: EpubReaderProps) {
             true
           );
 
+          const reportIframeActivity = () => {
+            notifyReadingActivityRef.current();
+          };
+          doc.addEventListener("pointerdown", reportIframeActivity, { passive: true });
+          doc.addEventListener("wheel", reportIframeActivity, { passive: true });
+          doc.addEventListener("touchstart", reportIframeActivity, { passive: true });
+          doc.defaultView?.addEventListener("scroll", reportIframeActivity, {
+            passive: true,
+          });
+
           doc.addEventListener("keydown", (e: KeyboardEvent) => {
+            notifyReadingActivityRef.current();
             if (e.isComposing || e.metaKey || e.ctrlKey || modalOpenRef.current)
               return;
             if (e.key === "?") {
@@ -2314,6 +2355,8 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       if (e.metaKey || e.ctrlKey) return;
 
       if (e.key === "Escape") {
+        setLookupState(null);
+        setBilingualOpen(false);
         setLightbox(null);
         setShortcutsOpen(false);
         setFootnote(null);
@@ -3170,9 +3213,11 @@ export function EpubReader({ bookId }: EpubReaderProps) {
       clearTtsHighlightMark();
       if (!sentence) {
         activeTtsSentenceRef.current = null;
+        setTtsPlaying(false);
         return;
       }
       activeTtsSentenceRef.current = { sentence, chunkIndex, totalChunks };
+      setTtsPlaying(true);
 
       const rendition = renditionRef.current;
       if (!rendition) return;
@@ -3204,6 +3249,7 @@ export function EpubReader({ bookId }: EpubReaderProps) {
 
   const handleCloseTts = useCallback(() => {
     setTtsOpen(false);
+    setTtsPlaying(false);
     activeTtsSentenceRef.current = null;
     clearTtsHighlightMark();
   }, [clearTtsHighlightMark]);
@@ -3382,6 +3428,15 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                 title="听书 (TTS 朗读)"
               >
                 <Headphones className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              </button>
+              <button
+                onClick={() => setBilingualOpen((v) => !v)}
+                className={`p-2 rounded-lg hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  bilingualOpen ? "bg-[var(--accent-soft)]" : ""
+                }`}
+                title="本章双语对照"
+              >
+                <Languages className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
               </button>
               <button
                 onClick={() => setAppearanceOpen((v) => !v)}
@@ -3745,6 +3800,22 @@ export function EpubReader({ bookId }: EpubReaderProps) {
                   <Headphones className="w-3 h-3" />
                   从此听书
                 </button>
+                <button
+                  onClick={() => {
+                    setLookupState({
+                      query: selection.text,
+                      context: selection.anchor?.textQuote
+                        ? `${selection.anchor.textQuote.prefix || ""}${selection.text}${selection.anchor.textQuote.suffix || ""}`
+                        : undefined,
+                      initialMode: "dictionary",
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--text-ink)] hover:bg-[var(--bg-muted)] text-xs transition-colors cursor-pointer"
+                  title="查词典、精准翻译与语境百科"
+                >
+                  <BookA className="w-3 h-3" />
+                  查词
+                </button>
               </div>
 
               {/* AI quick actions */}
@@ -4021,6 +4092,38 @@ export function EpubReader({ bookId }: EpubReaderProps) {
         data={quoteCardData}
         onClose={() => setQuoteCardData(null)}
       />
+
+      <BilingualDrawer
+        open={bilingualOpen}
+        onClose={() => setBilingualOpen(false)}
+        bookId={bookId}
+        spineIndex={spineIndex}
+        onNavigateChapter={(href, nextIdx) => {
+          pushNavHistory();
+          setSpineIndex(nextIdx);
+          renditionRef.current?.display(href);
+        }}
+        onOpenSettings={() => openSettingsAt("ai")}
+      />
+
+      {lookupState && (
+        <LookupPopover
+          query={lookupState.query}
+          context={lookupState.context}
+          bookTitle={bookMeta?.title || ""}
+          initialMode={lookupState.initialMode}
+          onClose={() => setLookupState(null)}
+          onSaveAsNote={
+            selection && selection.text.trim() === lookupState.query.trim()
+              ? (noteText) => {
+                  void handleCreateHighlight("yellow", noteText);
+                  setLookupState(null);
+                }
+              : undefined
+          }
+          onOpenSettings={() => openSettingsAt("ai")}
+        />
+      )}
 
       <ShortcutsModal
         open={shortcutsOpen}

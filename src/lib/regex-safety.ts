@@ -13,10 +13,12 @@ export function isSafeRegexPattern(pattern: string): boolean {
     if (a > 100 || b > 100) return false;
   }
 
-  // Reject nested quantifiers: quantifier inside a group that is itself quantified
+  // Reject nested quantifiers and quantified alternation groups:
+  // e.g. `(a+)+`, `([a-z]*)*`, `(a|a)+`, `(a|ab)*`
   // Skip escaped characters and character classes [...]
   let inClass = false;
   const groupHasQuantifier: boolean[] = [];
+  const groupHasAlternation: boolean[] = [];
 
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
@@ -36,18 +38,27 @@ export function isSafeRegexPattern(pattern: string): boolean {
 
     if (ch === "(") {
       groupHasQuantifier.push(false);
+      groupHasAlternation.push(false);
+    } else if (ch === "|") {
+      if (groupHasAlternation.length > 0) {
+        groupHasAlternation[groupHasAlternation.length - 1] = true;
+      }
     } else if (ch === ")") {
       const innerQuant = groupHasQuantifier.pop() ?? false;
+      const innerAlt = groupHasAlternation.pop() ?? false;
       const next = pattern[i + 1] || "";
       const outerQuant =
         next === "+" || next === "*" || next === "?" || next === "{";
       // Allow single optional group `(...)?` without inner unbounded quantifier
       const isOptionalOnly = next === "?" && pattern[i + 2] !== "+";
-      if (innerQuant && outerQuant && !isOptionalOnly) {
+      if ((innerQuant || innerAlt) && outerQuant && !isOptionalOnly) {
         return false;
       }
       if (groupHasQuantifier.length > 0 && (innerQuant || outerQuant)) {
         groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      if (groupHasAlternation.length > 0 && innerAlt) {
+        groupHasAlternation[groupHasAlternation.length - 1] = true;
       }
     } else if (ch === "+" || ch === "*") {
       if (groupHasQuantifier.length > 0) {
