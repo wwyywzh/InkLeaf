@@ -1269,40 +1269,37 @@ export function Bookshelf() {
             <Link
               href="/stats"
               aria-label="阅读统计与热力图"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors"
+              className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] transition-colors"
               title="阅读统计与热力图"
             >
-              <BarChart3 className="w-3.5 h-3.5 text-[var(--text-soft)]" />
-              <span className="hidden sm:inline">统计</span>
+              <BarChart3 className="w-4 h-4 text-[var(--text-soft)]" />
             </Link>
 
             <Link
               href="/notes"
               aria-label="全部笔记与书摘"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors"
+              className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] transition-colors"
               title="全部笔记与书摘"
             >
-              <Highlighter className="w-3.5 h-3.5 text-[var(--text-soft)]" />
-              <span className="hidden sm:inline">笔记</span>
+              <Highlighter className="w-4 h-4 text-[var(--text-soft)]" />
             </Link>
 
             <Link
               href="/vocab"
               aria-label="生词本与复习卡片"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors"
+              className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] transition-colors"
               title="生词本与复习卡片"
             >
-              <BookMarked className="w-3.5 h-3.5 text-[var(--text-soft)]" />
-              <span className="hidden sm:inline">生词</span>
+              <BookMarked className="w-4 h-4 text-[var(--text-soft)]" />
             </Link>
 
             <Link
               href="/opds"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-xs font-medium transition-colors"
+              aria-label="OPDS 书库集成"
+              className="p-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] transition-colors"
               title="OPDS 书库集成"
             >
-              <Rss className="w-3.5 h-3.5 text-[var(--text-soft)]" />
-              <span className="hidden sm:inline">OPDS</span>
+              <Rss className="w-4 h-4 text-[var(--text-soft)]" />
             </Link>
 
             <Link
