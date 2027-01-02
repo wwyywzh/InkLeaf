@@ -34,11 +34,11 @@
 ### 5. 全局笔记、摘录与书摘卡片
 - **书签、高亮与批注**：四色划线、批注笔记、全书关键词检索。
 - **全局笔记中心（`/notes`）**：跨书搜索与筛选所有划线与批注，支持直接在线编辑、改色、删除与复制。
-- **多格式导出与书摘卡片**：支持单书或全库导出 **Markdown / JSON / CSV**；选中文字一键生成可定制样式的**书摘卡片 PNG 图片**。
+- **多格式导出与书摘卡片**：支持单书或全库导出 **Markdown / JSON / CSV**；Markdown 导出支持按章节分组、合并相邻摘录、安全转义及可选附带 AI 问答记录；选中文字一键生成可定制样式的**书摘卡片 PNG 图片**。
 
 ### 6. AI 伴读助手（OpenAI 兼容协议）
 - **原文出处与点击跳转**：AI 回答自动引用 `[S1]` 等原文片段，点击行内引用或下方来源卡片直接跳转并定位到对应章节段落。
-- **防剧透全书检索问答**：基于 BM25 + CJK 词法检索，严格限制在**当前已读范围**内召回上下文，杜绝剧透。
+- **句级防剧透全书检索与覆盖率提示**：基于 BM25 + CJK 词法检索，严格限制在**当前已读范围**内召回上下文，支持**句级（当前页末句）/ 整章**两档防剧透边界，并在回答中附带**检索覆盖率报告**（区分「未命中片段」与「书中未提及」）；划词触发的翻译/解释/精简等局部动作走轻量化请求，不加载无关历史与全书 RAG，响应更快且省 Token。
 - **多模型配置与快速切换**：设置页与伴读侧栏均支持管理多组模型配置（兼容 OpenAI、DeepSeek、OpenRouter、Ollama / LM Studio 等）并一键切换。
 - **会话管理与学习模式**：支持多会话新建/切换/归档、对话导出（Markdown / JSON）、精确 + 估算 Token 用量统计；内置**本章总结**、**防剧透前情提要**、**角色关系图谱**、**章节测验**、**术语表**等学习工具。
 
@@ -51,15 +51,15 @@
 - **OPDS 客户端（`/opds`）**：支持多个 OPDS 1.2 (Atom XML) / OPDS 2.0 (JSON) 书源（如 Calibre-Web、Komga、Standard Ebooks，支持 Basic Auth），兼容 URL 编码的 `%7BsearchTerms%7D` 搜索模板及 Calibre-Web 空搜索 404 返回，一键导入 EPUB / PDF / MOBI。
 - **OPDS 服务端（`/api/opds`）**：将本地书库发布为标准 OPDS 1.2 Atom Feed（含 OpenSearch 与 Basic Auth），供 KOReader、静读天下等客户端直接订阅下载。
 
-### 9. 阅读统计、划词查词双语对照与全库备份恢复
+### 9. 阅读统计、查词生词本（SRS）、双语对照与全库备份
 - **阅读统计与热力图（`/stats`）**：阅读器前台自动追踪真实阅读时长与翻页数（90 秒无操作自动暂停计时，听书播放期间保持计时）；提供总阅读时长、连续阅读天数（Current / Longest Streak）、365 天 GitHub 风格年度阅读热力图、近 14/30 天趋势柱状图与高频阅读书籍排行。
-- **统一划词查词 / 翻译 / 百科浮层**：EPUB 与 PDF 划词工具栏新增「查词」按钮，在一个极简浮层内切换「词典释义（英文免费在线词典 + AI 增强）」「精准翻译（简中 / 英文 / 日语）」「语境百科」，支持在线发音或浏览器朗读、一键复制与直接存为划线笔记。
+- **统一划词查词、生词本与间隔重复复习（`/vocab`）**：EPUB 与 PDF 划词工具栏提供「查词」浮层，支持「词典释义（英文免费在线词典 + AI 增强）」「精准翻译（简中 / 英文 / 日语）」「语境百科」，支持发音、存为划线笔记或一键加入**生词本（`/vocab`）**；生词本内置 **SM-2 间隔重复（SRS）** 复习卡片（生疏 / 困难 / 良好 / 轻松四档评分与到期调度）。
 - **整章双语对照抽屉**：EPUB 与 PDF 顶栏新增「双语对照」模式，支持左右并排 / 逐段交错两种版式、分批 AI 并发翻译与 SQLite 持久化译文缓存（再次打开秒显不重复消耗 Token）。
-- **设置 JSON 与全库 ZIP 备份恢复**：在「设置 → 安全与备份」中支持轻量 JSON 配置迁移与全库 ZIP 打包备份（含电子书原文件、封面、自定义字体、阅读进度、划线批注、书签、阅读统计、AI 会话与全部配置），默认脱敏敏感凭据（可勾选包含），恢复时按书籍指纹安全合并且不覆盖已有书籍。
+- **设置 JSON 与全库 ZIP 备份恢复**：在「设置 → 安全与备份」中支持轻量 JSON 配置迁移与全库 ZIP 打包备份（含电子书原文件、封面、自定义字体、阅读进度、划线批注、书签、生词本、阅读统计、AI 会话与含 MCP 在内的全部配置），默认脱敏敏感凭据（可勾选包含），恢复时按书籍指纹安全合并且不覆盖已有书籍。
 
 ### 10. 内置 MCP 协议服务（AI Agent 直连书库）
 - **Streamable HTTP MCP 服务端（`/api/mcp`）**：完整实现标准 MCP（`2025-03-26` / `2024-11-05`）JSON-RPC 2.0 协议，支持 Claude Code、Codex CLI、Cursor、Antigravity 等外部 AI 客户端直接接入个人书库。
-- **独立 Bearer Token 与安全边界**：在「设置 → AI 伴读与 MCP → MCP 协议服务」中一键启用并生成高强度 Bearer Token（独立于网页登录密码，支持随时隐藏/复制/轮换，提供 JSON / Codex TOML 一键接入配置）；拦截跨站浏览器 `Origin`，永不暴露 API Key、PDF 密码或服务器磁盘路径。
+- **独立 Bearer Token 与安全边界**：在「设置 → AI 伴读与 MCP → MCP 协议服务」中一键启用并生成高强度 Bearer Token（独立于网页登录密码，支持随时隐藏/复制/轮换，提供 JSON / Codex TOML 一键接入配置）；拦截跨站浏览器 `Origin`，流式限制请求体体积，永不暴露 API Key、PDF 密码或服务器磁盘路径。
 - **丰富工具与 `inkleaf://` 资源**：内置书库检索、EPUB/PDF 目录与章节页码正文读取、全库全文搜索、**防剧透前情回顾**、阅读统计、划线/书签/生词本查询及 `inkleaf://books/{bookId}` 等标准 MCP 资源。
 - **两阶段写入确认与审计日志**：所有写操作（元数据编辑、书架调整、添加/修改划线书签、更新进度、生词管理、删书）均强制经由「生成计划 → `confirm_write` → `apply_write`」两阶段确认并防重放，每次执行与取消均写入 SQLite 审计日志，且可在设置页一键切换为只读模式。
 
@@ -85,7 +85,7 @@ npm run start
 docker compose up -d --build
 ```
 
-所有书籍、封面、自定义字体、阅读进度、笔记与 TTS 缓存均持久化在宿主机 `./data` 目录中（`reader.db`、`books/`、`covers/`、`fonts/`、`tts-cache/`）。
+所有书籍、封面、自定义字体、阅读进度、笔记、生词本与 TTS 缓存均持久化在宿主机 `./data` 目录中（`reader.db`、`books/`、`covers/`、`fonts/`、`tts-cache/`）。
 
 ### 可选：启用扫描版 PDF 本地 OCR
 
@@ -109,6 +109,25 @@ docker compose up -d --build
    ```
 3. 登录相同用户名与密码即可双向同步书籍阅读进度。
 
+### MCP 客户端接入配置（Claude Code / Codex / Cursor）
+
+1. 在网页「设置 → AI 伴读与 MCP → MCP 协议服务」中勾选 **启用 MCP** 并点击底部 **保存设置**，系统将自动生成高强度 Bearer Token（可点击「显示」或「复制配置」一键获取）。
+2. 在外部 AI 客户端中粘贴配置（以 Streamable HTTP JSON 为例）：
+   ```json
+   {
+     "mcpServers": {
+       "inkleaf": {
+         "type": "http",
+         "url": "http://<你的服务器IP>:3000/api/mcp",
+         "headers": {
+           "Authorization": "Bearer <YOUR_INKLEAF_MCP_TOKEN>"
+         }
+       }
+     }
+   }
+   ```
+   若部署在 Nginx / Caddy 等反向代理之后且有浏览器客户端访问，可按需配置 `TRUST_PROXY=1` 或 `MCP_ALLOWED_ORIGINS`。
+
 ---
 
 ## 环境变量（可选）
@@ -119,6 +138,8 @@ docker compose up -d --build
 - `ACCESS_PASSWORD`：访问密码（留空则免登录；也可在网页设置中随时开关）
 - `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`：AI 接口默认配置（也可在网页「设置」中配置多模型）
 - `DEEPGRAM_BASE_URL` / `DEEPGRAM_API_KEY`：Deepgram TTS 默认配置（也可在网页「设置」中配置）
+- `TRUST_PROXY`：设为 `1` 时，MCP `Origin` 校验才会信任反向代理注入的 `X-Forwarded-Host` / `X-Forwarded-Proto`
+- `MCP_ALLOWED_ORIGINS`：可选，逗号分隔的额外允许访问 `/api/mcp` 的浏览器 `Origin` 白名单
 
 ---
 
@@ -131,7 +152,7 @@ docker compose up -d --build
 npm run typecheck
 npm run build
 
-# 运行全部 14 组回归测试
+# 运行全部 15 组回归测试
 npm test
 ```
 
@@ -152,4 +173,5 @@ npm test
 | `npm run test:tts` | 中英文断句/代码块策略、对话与语义停顿、静音 WAV、`INKTTS02` 词级时间戳缓存、无损变速缓存复用、单书独立听书配置与权限校验 |
 | `npm run test:fixes` | Tesseract `OMP_THREAD_LIMIT=1`、TTS 音频 MIME 嗅探、OPDS URL 编码搜索模板与 404 空结果处理 |
 | `npm run test:phase13` | 句级防剧透边界、检索覆盖率报告、生词本 SRS 间隔重复调度、笔记导出增强 |
-| `npm run test:mcp` | Streamable HTTP MCP 协议、Bearer Token 鉴权与轮换、Origin 拦截、30+ 工具与 `inkleaf://` 资源、防剧透回溯、两阶段写入确认/防重放/审计日志与备份脱敏 |
+| `npm run test:mcp` | Streamable HTTP MCP 协议、Bearer Token 鉴权与轮换、Origin/限流拦截、30+ 工具与 `inkleaf://` 资源、防剧透回溯、两阶段写入确认/防重放/审计日志及 JSON+ZIP 跨实例备份恢复 |
+| `npm run test:core` | 登录/登出认证全流程、书籍封面与书签 REST CRUD、自定义/内置字体与 PDF.js 静态资产及防目录穿越、OPDS 书源/Atom Feed/OpenSearch、全部 7 个页面 SSR 200 冒烟 |

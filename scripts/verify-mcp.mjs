@@ -843,6 +843,68 @@ async function run() {
     assert.equal(libJson.settings.mcp.enabled, true);
     assert.equal(libJson.settings.mcp.token, "", "Library ZIP without includeSecrets must redact MCP token");
 
+    // Cross-instance ZIP export (with secrets) + restore into fresh DATA_DIR
+    const zipSecretsRes = await fetch(`${baseUrl}/api/backup/library?includeSecrets=1`, {
+      headers: webHeaders,
+    });
+    assert.equal(zipSecretsRes.status, 200);
+    const zipSecretsBuf = Buffer.from(await zipSecretsRes.arrayBuffer());
+
+    const restoreDir = fs.mkdtempSync(path.join(os.tmpdir(), "inkleaf-mcp-restore-"));
+    const restorePort = await getFreePort();
+    const restoreBaseUrl = `http://127.0.0.1:${restorePort}`;
+    const restoreServer = spawn(
+      process.execPath,
+      [nextBin, "start", "-H", "127.0.0.1", "-p", String(restorePort)],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          DATA_DIR: restoreDir,
+          NODE_ENV: "production",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    );
+    try {
+      await waitForServer(`${restoreBaseUrl}/api/auth`);
+      const restoreForm = new FormData();
+      restoreForm.append(
+        "file",
+        new Blob([zipSecretsBuf], { type: "application/zip" }),
+        "inkleaf-backup.zip"
+      );
+      const restorePost = await fetch(`${restoreBaseUrl}/api/backup/library`, {
+        method: "POST",
+        body: restoreForm,
+      });
+      assert.equal(restorePost.status, 200, "Library ZIP restore into fresh instance failed");
+
+      // Restored instance must immediately accept the restored MCP Bearer token!
+      const restoredPing = await fetch(`${restoreBaseUrl}/api/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${mcpToken}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "ping" }),
+      });
+      assert.equal(
+        restoredPing.status,
+        200,
+        "Restored instance should immediately authenticate restored MCP Bearer token"
+      );
+      const restoredSettings = await (
+        await fetch(`${restoreBaseUrl}/api/settings`)
+      ).json();
+      assert.equal(restoredSettings.mcp.enabled, true);
+      assert.equal(restoredSettings.mcp.allowWrites, false);
+    } finally {
+      restoreServer.kill("SIGTERM");
+      await new Promise((r) => setTimeout(r, 300));
+      fs.rmSync(restoreDir, { recursive: true, force: true });
+    }
+
     // 16. Test Bearer token rotation
     const rotateRes = await fetch(`${baseUrl}/api/mcp/status`, {
       method: "POST",
@@ -859,7 +921,7 @@ async function run() {
     const newTokenCall = await mcpCall(rotatedToken, "ping");
     assert.equal(newTokenCall.status, 200, "New token must succeed immediately");
 
-    console.log("✅ MCP E2E verification passed (auth/cookie/Origin/XFH/413/batch guards, 2024+2025 protocol compliance, strict write validation, atomic two-phase writes/audit, read-only mode, JSON+ZIP backup redaction, token rotation).");
+    console.log("✅ MCP E2E verification passed (auth/cookie/Origin/XFH/413/batch guards, 2024+2025 protocol compliance, strict write validation, atomic two-phase writes/audit, read-only mode, JSON+ZIP backup redaction & cross-instance restore, token rotation).");
   } catch (err) {
     console.error("❌ MCP verification failed:", err);
     console.error("Server logs:\n", serverLogs);
