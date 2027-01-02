@@ -391,6 +391,12 @@ async function buildTocTitleMap(
   return map;
 }
 
+const EPUB_CHAPTER_CACHE_MAX = 8;
+const epubChapterCache = new Map<
+  string,
+  { mtimeMs: number; chapters: EpubChapter[] }
+>();
+
 export async function extractEpubChapters(
   filePath: string,
   opts: {
@@ -398,6 +404,15 @@ export async function extractEpubChapters(
     preserveHeadingMarkers?: boolean;
   } = {}
 ): Promise<EpubChapter[]> {
+  const stat = fs.statSync(filePath);
+  const cacheKey = `${filePath}|${opts.codeBlockMode || "read"}|${opts.preserveHeadingMarkers ? 1 : 0}`;
+  const cached = epubChapterCache.get(cacheKey);
+  if (cached && cached.mtimeMs === stat.mtimeMs) {
+    epubChapterCache.delete(cacheKey);
+    epubChapterCache.set(cacheKey, cached);
+    return cached.chapters;
+  }
+
   const buf = fs.readFileSync(filePath);
   const zip = await loadEpubZip(buf);
   const { opf, opfDir } = await loadOpf(zip);
@@ -439,6 +454,12 @@ export async function extractEpubChapters(
       text,
     });
   }
+
+  if (epubChapterCache.size >= EPUB_CHAPTER_CACHE_MAX) {
+    const oldestKey = epubChapterCache.keys().next().value;
+    if (oldestKey) epubChapterCache.delete(oldestKey);
+  }
+  epubChapterCache.set(cacheKey, { mtimeMs: stat.mtimeMs, chapters });
 
   return chapters;
 }

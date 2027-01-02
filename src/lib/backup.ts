@@ -9,11 +9,13 @@ import {
   getAiSettings,
   getDb,
   getKoreaderSettings,
+  getMcpSettings,
   getReaderSettings,
   getTtsSettings,
   listOpdsSources,
   saveAiSettings,
   saveKoreaderSettings,
+  saveMcpSettings,
   saveReaderSettings,
   saveTtsSettings,
   sanitizeBookTtsPreferences,
@@ -376,6 +378,7 @@ export function exportSettingsBackup(opts: { includeSecrets?: boolean } = {}) {
   const ai = getAiSettings();
   const tts = getTtsSettings();
   const koreader = getKoreaderSettings();
+  const mcp = getMcpSettings();
   const opdsSources = listOpdsSources();
   const shelves = db
     .prepare(`SELECT id, name, description, sort_order FROM shelves ORDER BY sort_order ASC, name ASC`)
@@ -386,6 +389,7 @@ export function exportSettingsBackup(opts: { includeSecrets?: boolean } = {}) {
   // never exfiltrate server deployment environment variables (OPENAI_API_KEY / DEEPGRAM_API_KEY).
   const rawAiDb = includeSecrets ? getRawDbSettingJson("ai_settings") : null;
   const rawTtsDb = includeSecrets ? getRawDbSettingJson("tts_settings") : null;
+  const rawMcpDb = includeSecrets ? getRawDbSettingJson("mcp_settings") : null;
   const dbAiTopKey =
     typeof rawAiDb?.apiKey === "string" ? rawAiDb.apiKey : "";
   const dbProfileKeys = new Map<string, string>();
@@ -408,6 +412,8 @@ export function exportSettingsBackup(opts: { includeSecrets?: boolean } = {}) {
     typeof rawTtsDb?.openaiApiKey === "string" ? rawTtsDb.openaiApiKey : "";
   const dbTtsDeepgramKey =
     typeof rawTtsDb?.deepgramApiKey === "string" ? rawTtsDb.deepgramApiKey : "";
+  const dbMcpToken =
+    typeof rawMcpDb?.token === "string" ? rawMcpDb.token : "";
 
   return {
     format: "inkleaf-settings-v1",
@@ -439,6 +445,11 @@ export function exportSettingsBackup(opts: { includeSecrets?: boolean } = {}) {
       username: koreader.username,
       allowRegistration: koreader.allowRegistration,
     },
+    mcp: {
+      enabled: mcp.enabled,
+      allowWrites: mcp.allowWrites,
+      token: includeSecrets ? dbMcpToken : "",
+    },
     opdsSources: opdsSources.map((s) => ({
       id: s.id,
       name: s.name,
@@ -459,6 +470,7 @@ export function importSettingsBackup(
   restoredTts: boolean;
   restoredAi: boolean;
   restoredKoreader: boolean;
+  restoredMcp: boolean;
   mergedShelves: number;
   mergedTags: number;
   mergedOpdsSources: number;
@@ -478,6 +490,7 @@ export function importSettingsBackup(
   let restoredTts = false;
   let restoredAi = false;
   let restoredKoreader = false;
+  let restoredMcp = false;
 
   if (obj.reader && typeof obj.reader === "object" && !Array.isArray(obj.reader)) {
     const clean = sanitizeReaderForImport(obj.reader);
@@ -621,6 +634,23 @@ export function importSettingsBackup(
     }
   }
 
+  if (obj.mcp && typeof obj.mcp === "object" && !Array.isArray(obj.mcp)) {
+    const m = obj.mcp as Record<string, unknown>;
+    const patch: Parameters<typeof saveMcpSettings>[0] = {};
+    if (typeof m.enabled === "boolean") patch.enabled = m.enabled;
+    if (typeof m.allowWrites === "boolean") patch.allowWrites = m.allowWrites;
+    if (typeof m.token === "string") {
+      const trimmedToken = m.token.trim();
+      if (/^[\x21-\x7e]{16,200}$/.test(trimmedToken)) {
+        patch.token = trimmedToken;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      saveMcpSettings(patch);
+      restoredMcp = true;
+    }
+  }
+
   const db = getDb();
   const now = Date.now();
   let mergedShelves = 0;
@@ -701,6 +731,7 @@ export function importSettingsBackup(
     !restoredTts &&
     !restoredAi &&
     !restoredKoreader &&
+    !restoredMcp &&
     mergedShelves === 0 &&
     mergedTags === 0 &&
     mergedOpdsSources === 0
@@ -713,6 +744,7 @@ export function importSettingsBackup(
     restoredTts,
     restoredAi,
     restoredKoreader,
+    restoredMcp,
     mergedShelves,
     mergedTags,
     mergedOpdsSources,

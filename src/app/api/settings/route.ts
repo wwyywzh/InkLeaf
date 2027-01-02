@@ -7,10 +7,12 @@ import {
   getTtsSettings,
   saveAiSettings,
   saveKoreaderSettings,
+  saveMcpSettings,
   saveReaderSettings,
   saveTtsSettings,
   setSettingRaw,
 } from "@/lib/db";
+import { toPublicMcpSettings } from "@/lib/mcp-server";
 import {
   AUTH_COOKIE_NAME,
   getActivePassword,
@@ -337,6 +339,7 @@ export async function GET(req: NextRequest) {
     ai: toPublicAiSettings(),
     tts: toPublicTtsSettings(),
     koreader: toPublicKoreaderSettings(),
+    mcp: toPublicMcpSettings(),
     hasPassword,
     envPasswordLocked,
   });
@@ -506,6 +509,20 @@ export async function PUT(req: NextRequest) {
     saveKoreaderSettings(patch);
   }
 
+  if (body.mcp && typeof body.mcp === "object") {
+    const patch: Parameters<typeof saveMcpSettings>[0] = {};
+    if (typeof body.mcp.enabled === "boolean") {
+      patch.enabled = body.mcp.enabled;
+    }
+    if (typeof body.mcp.allowWrites === "boolean") {
+      patch.allowWrites = body.mcp.allowWrites;
+    }
+    if (body.mcp.rotateToken === true) {
+      patch.rotateToken = true;
+    }
+    saveMcpSettings(patch);
+  }
+
   let updatedPassword: string | null = null;
   if (
     typeof body.accessPassword === "string" &&
@@ -521,6 +538,7 @@ export async function PUT(req: NextRequest) {
     ai: toPublicAiSettings(),
     tts: toPublicTtsSettings(),
     koreader: toPublicKoreaderSettings(),
+    mcp: toPublicMcpSettings(),
     hasPassword: getActivePassword().length > 0,
     envPasswordLocked: Boolean(process.env.ACCESS_PASSWORD?.trim()),
   });

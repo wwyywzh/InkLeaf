@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -46,6 +46,7 @@ import {
   FooterProgressMode,
   KoreaderSettingsPublic,
   KoreaderSyncRecord,
+  McpSettingsPublic,
   ReaderFlow,
   ReaderFont,
   ReaderSettings,
@@ -72,6 +73,7 @@ import {
   formatBrowserPitch,
   preprocessTextForSpeech,
 } from "@/lib/tts-preprocess";
+import { McpSettingsPanel } from "./McpSettingsPanel";
 import { DisplayComfortControls } from "./reader/DisplayComfortControls";
 
 export type SettingsSectionId =
@@ -134,8 +136,8 @@ const SECTIONS: Array<{
   {
     id: "ai",
     group: "extensions",
-    label: "AI 伴读",
-    desc: "多模型配置、接口参数、提示词与 Token 统计",
+    label: "AI 伴读与 MCP",
+    desc: "多模型配置、提示词、Token 统计与外部 AI MCP 协议服务",
     icon: Sparkles,
   },
   {
@@ -314,6 +316,20 @@ export function SettingsWorkspace({
   const [ttsSubTab, setTtsSubTab] = useState<"playback" | "advanced">(
     "playback"
   );
+  const [aiSubTab, setAiSubTab] = useState<"models" | "mcp">("models");
+  const [mcpEnabled, setMcpEnabled] = useState(false);
+  const [mcpAllowWrites, setMcpAllowWrites] = useState(true);
+  const [mcpSavedEnabled, setMcpSavedEnabled] = useState(false);
+  const [mcpSavedAllowWrites, setMcpSavedAllowWrites] = useState(true);
+  const [mcpSaveVersion, setMcpSaveVersion] = useState(0);
+  const [mcpHasToken, setMcpHasToken] = useState(false);
+  const [mcpTokenPreview, setMcpTokenPreview] = useState("");
+  const handleMcpPublicSync = useCallback((pub: McpSettingsPublic) => {
+    setMcpHasToken(Boolean(pub.hasToken));
+    setMcpTokenPreview(pub.tokenPreview || "");
+    setMcpSavedEnabled(Boolean(pub.enabled));
+    setMcpSavedAllowWrites(Boolean(pub.allowWrites));
+  }, []);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -748,6 +764,7 @@ export function SettingsWorkspace({
             ai?: AiSettingsPublic;
             tts?: TtsSettingsPublic;
             koreader?: KoreaderSettingsPublic;
+            mcp?: McpSettingsPublic;
             hasPassword?: boolean;
             envPasswordLocked?: boolean;
           },
@@ -787,6 +804,14 @@ export function SettingsWorkspace({
             setKoUsername(data.koreader.username || "inkleaf");
             setKoHasPassword(Boolean(data.koreader.hasPassword));
             setKoAllowReg(Boolean(data.koreader.allowRegistration));
+          }
+          if (data.mcp) {
+            setMcpEnabled(Boolean(data.mcp.enabled));
+            setMcpAllowWrites(Boolean(data.mcp.allowWrites));
+            setMcpSavedEnabled(Boolean(data.mcp.enabled));
+            setMcpSavedAllowWrites(Boolean(data.mcp.allowWrites));
+            setMcpHasToken(Boolean(data.mcp.hasToken));
+            setMcpTokenPreview(data.mcp.tokenPreview || "");
           }
           if (Array.isArray(koStatusData?.records)) {
             setKoRecords(koStatusData.records);
@@ -1112,6 +1137,10 @@ export function SettingsWorkspace({
             ? { password: koPassword.trim() }
             : {}),
         },
+        mcp: {
+          enabled: mcpEnabled,
+          allowWrites: mcpAllowWrites,
+        },
       };
       if (!envPasswordLocked) {
         if (clearPassword) {
@@ -1151,6 +1180,15 @@ export function SettingsWorkspace({
         setKoUsername(data.koreader.username || "inkleaf");
         setKoHasPassword(Boolean(data.koreader.hasPassword));
         setKoAllowReg(Boolean(data.koreader.allowRegistration));
+      }
+      if (data.mcp) {
+        setMcpEnabled(Boolean(data.mcp.enabled));
+        setMcpAllowWrites(Boolean(data.mcp.allowWrites));
+        setMcpSavedEnabled(Boolean(data.mcp.enabled));
+        setMcpSavedAllowWrites(Boolean(data.mcp.allowWrites));
+        setMcpHasToken(Boolean(data.mcp.hasToken));
+        setMcpTokenPreview(data.mcp.tokenPreview || "");
+        setMcpSaveVersion((v) => v + 1);
       }
       setHasPassword(Boolean(data.hasPassword));
       setTtsOpenaiApiKey("");
@@ -1703,6 +1741,44 @@ export function SettingsWorkspace({
                       >
                         {ttsPronunciationRules.length}
                       </span>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {section === "ai" && (
+                <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-paper)] p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("models")}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                      aiSubTab === "models"
+                        ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                        : "text-[var(--text-soft)] hover:text-[var(--text-ink)]"
+                    }`}
+                  >
+                    模型与提示词
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("mcp")}
+                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                      aiSubTab === "mcp"
+                        ? "bg-[var(--accent)] text-[var(--accent-contrast)] font-medium"
+                        : "text-[var(--text-soft)] hover:text-[var(--text-ink)]"
+                    }`}
+                  >
+                    <span>MCP 协议服务</span>
+                    {mcpSavedEnabled && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{
+                          backgroundColor:
+                            aiSubTab === "mcp"
+                              ? "var(--accent-contrast)"
+                              : "var(--status-ok-fg)",
+                        }}
+                      />
                     )}
                   </button>
                 </div>
@@ -3774,8 +3850,8 @@ export function SettingsWorkspace({
                   </>
                 )}
 
-                {/* ─── Section 5: AI Assistant ─── */}
-                {section === "ai" && editingAiProfile && (
+                {/* ─── Section 5: AI Assistant & MCP ─── */}
+                {section === "ai" && aiSubTab === "models" && editingAiProfile && (
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
                     {/* Left: Profiles + Selected Profile Editor */}
                     <div className="lg:col-span-7 space-y-3.5">
@@ -4113,6 +4189,22 @@ export function SettingsWorkspace({
                       </div>
                     </div>
                   </div>
+                )}
+
+                {section === "ai" && aiSubTab === "mcp" && (
+                  <McpSettingsPanel
+                    enabled={mcpEnabled}
+                    allowWrites={mcpAllowWrites}
+                    savedEnabled={mcpSavedEnabled}
+                    savedAllowWrites={mcpSavedAllowWrites}
+                    saving={saving}
+                    saveVersion={mcpSaveVersion}
+                    hasToken={mcpHasToken}
+                    tokenPreview={mcpTokenPreview}
+                    onEnabledChange={setMcpEnabled}
+                    onAllowWritesChange={setMcpAllowWrites}
+                    onMcpPublicSync={handleMcpPublicSync}
+                  />
                 )}
 
                 {/* ─── Section 6: Sync & Catalog Sources (KOReader + OPDS) ─── */}

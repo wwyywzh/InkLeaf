@@ -18,6 +18,7 @@ import {
   DEFAULT_AI_SETTINGS,
   DEFAULT_BOOK_TTS_PREFERENCES,
   DEFAULT_KOREADER_SETTINGS,
+  DEFAULT_MCP_SETTINGS,
   DEFAULT_PDF_BOOK_PREFERENCES,
   DEFAULT_READER_SETTINGS,
   DEFAULT_TTS_SETTINGS,
@@ -26,6 +27,10 @@ import {
   HighlightWithBook,
   KoreaderSettings,
   KoreaderSyncRecord,
+  McpAuditLogEntry,
+  McpSettings,
+  McpWritePlan,
+  McpWritePlanStatus,
   OpdsSource,
   PdfBookPreferences,
   PdfOcrPageRecord,
@@ -297,6 +302,33 @@ export function getDb(): Database.Database {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_vocabulary_unique_term ON vocabulary(normalized_term, book_key);
     CREATE INDEX IF NOT EXISTS idx_vocabulary_due ON vocabulary(due_at ASC);
     CREATE INDEX IF NOT EXISTS idx_vocabulary_book ON vocabulary(book_id);
+
+    CREATE TABLE IF NOT EXISTS mcp_write_plans (
+      id TEXT PRIMARY KEY,
+      action TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'planned',
+      result_json TEXT,
+      error TEXT,
+      created_at INTEGER NOT NULL,
+      confirmed_at INTEGER,
+      applied_at INTEGER,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_write_plans_status ON mcp_write_plans(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS mcp_audit_log (
+      id TEXT PRIMARY KEY,
+      plan_id TEXT,
+      action TEXT NOT NULL,
+      status TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      entity_id TEXT,
+      error TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_audit_log_created ON mcp_audit_log(created_at DESC);
   `);
 
   const ensureColumn = (
@@ -3710,3 +3742,565 @@ export function deleteVocabulary(id: string): boolean {
   const res = db.prepare(`DELETE FROM vocabulary WHERE id = ?`).run(id);
   return res.changes > 0;
 }
+
+// ─── MCP (Model Context Protocol) Settings, Write Plans & Audit Log ──
+
+export const VALID_MCP_TOKEN_RE = /^[\x21-\x7e]{16,200}$/;
+
+export function generateMcpToken(): string {
+  return `inkleaf_mcp_${crypto.randomBytes(24).toString("hex")}`;
+}
+
+export function getMcpSettings(): McpSettings {
+  const raw = getSettingRaw("mcp_settings");
+  let saved: Partial<McpSettings> = {};
+  if (raw) {
+    try {
+      saved = JSON.parse(raw);
+    } catch {
+      saved = {};
+    }
+  }
+  return {
+    enabled:
+      typeof saved.enabled === "boolean"
+        ? saved.enabled
+        : DEFAULT_MCP_SETTINGS.enabled,
+    token:
+      typeof saved.token === "string" ? saved.token.trim() : DEFAULT_MCP_SETTINGS.token,
+    allowWrites:
+      typeof saved.allowWrites === "boolean"
+        ? saved.allowWrites
+        : DEFAULT_MCP_SETTINGS.allowWrites,
+  };
+}
+
+export function saveMcpSettings(
+  patch: Partial<McpSettings> & { rotateToken?: boolean }
+): McpSettings {
+  const current = getMcpSettings();
+  const nextEnabled =
+    typeof patch.enabled === "boolean" ? patch.enabled : current.enabled;
+  const nextAllowWrites =
+    typeof patch.allowWrites === "boolean"
+      ? patch.allowWrites
+      : current.allowWrites;
+
+  let nextToken = current.token;
+  if (patch.rotateToken === true) {
+    nextToken = generateMcpToken();
+  } else if (typeof patch.token === "string") {
+    const trimmed = patch.token.trim();
+    if (VALID_MCP_TOKEN_RE.test(trimmed)) {
+      nextToken = trimmed;
+    }
+  }
+  if (nextEnabled && !VALID_MCP_TOKEN_RE.test(nextToken)) {
+    nextToken = generateMcpToken();
+  }
+
+  const merged: McpSettings = {
+    enabled: nextEnabled,
+    token: nextToken,
+    allowWrites: nextAllowWrites,
+  };
+  setSettingRaw("mcp_settings", JSON.stringify(merged));
+  return merged;
+}
+
+interface RawMcpWritePlanRow {
+  id: string;
+  action: string;
+  summary: string;
+  payload_json: string;
+  status: string;
+  result_json: string | null;
+  error: string | null;
+  created_at: number;
+  confirmed_at: number | null;
+  applied_at: number | null;
+  expires_at: number;
+}
+
+function hydrateMcpWritePlan(row: RawMcpWritePlanRow): McpWritePlan {
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(row.payload_json);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      payload = parsed as Record<string, unknown>;
+    }
+  } catch {
+    payload = {};
+  }
+
+  let result: Record<string, unknown> | null = null;
+  if (row.result_json) {
+    try {
+      const parsed = JSON.parse(row.result_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        result = parsed as Record<string, unknown>;
+      }
+    } catch {
+      result = null;
+    }
+  }
+
+  const validStatuses = new Set<McpWritePlanStatus>([
+    "planned",
+    "confirmed",
+    "applying",
+    "applied",
+    "cancelled",
+    "failed",
+  ]);
+  const status: McpWritePlanStatus = validStatuses.has(
+    row.status as McpWritePlanStatus
+  )
+    ? (row.status as McpWritePlanStatus)
+    : "planned";
+
+  return {
+    id: row.id,
+    action: row.action,
+    summary: row.summary,
+    payload,
+    status,
+    result,
+    error: row.error ?? null,
+    created_at: Number(row.created_at || 0),
+    confirmed_at: row.confirmed_at != null ? Number(row.confirmed_at) : null,
+    applied_at: row.applied_at != null ? Number(row.applied_at) : null,
+    expires_at: Number(row.expires_at || 0),
+  };
+}
+
+function pruneAuditLogRows(db: Database.Database) {
+  db.prepare(
+    `DELETE FROM mcp_audit_log
+     WHERE id NOT IN (
+       SELECT id FROM mcp_audit_log ORDER BY created_at DESC LIMIT 1000
+     )`
+  ).run();
+}
+
+export function pruneExpiredMcpWritePlans(now = Date.now()): number {
+  const db = getDb();
+  const cutoffOld = now - 24 * 60 * 60 * 1000;
+  const staleApplyingCutoff = now - 60_000;
+  const tx = db.transaction(() => {
+    // Recover any plans stranded in 'applying' after an abrupt process crash
+    db.prepare(
+      `UPDATE mcp_write_plans
+       SET status = 'failed', error = COALESCE(error, '执行期间服务中断，已标记失败')
+       WHERE status = 'applying' AND COALESCE(confirmed_at, created_at) <= ?`
+    ).run(staleApplyingCutoff);
+    // Cancel active plans that have expired
+    const expired = db
+      .prepare(
+        `UPDATE mcp_write_plans
+         SET status = 'cancelled', error = COALESCE(error, '写入计划已过期')
+         WHERE status IN ('planned', 'confirmed') AND expires_at <= ?`
+      )
+      .run(now);
+    // Clean up historical rows older than 24h
+    db.prepare(
+      `DELETE FROM mcp_write_plans
+       WHERE status IN ('applied', 'cancelled', 'failed') AND created_at < ?`
+    ).run(cutoffOld);
+    return expired.changes;
+  });
+  return tx.immediate();
+}
+
+export function createMcpWritePlan(input: {
+  action: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  ttlMs?: number;
+}): McpWritePlan {
+  const db = getDb();
+  const now = Date.now();
+  pruneExpiredMcpWritePlans(now);
+
+  const tx = db.transaction(() => {
+    // Enforce a soft cap of 100 active write plans to prevent unbounded accumulation
+    const activeCountRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM mcp_write_plans WHERE status IN ('planned', 'confirmed') AND expires_at > ?`
+      )
+      .get(now) as { cnt: number };
+    if ((activeCountRow?.cnt || 0) >= 100) {
+      db.prepare(
+        `UPDATE mcp_write_plans
+         SET status = 'cancelled', error = '超出待确认计划数量上限，已自动淘汰较早计划'
+         WHERE id IN (
+           SELECT id FROM mcp_write_plans
+           WHERE status IN ('planned', 'confirmed')
+           ORDER BY created_at ASC
+           LIMIT 20
+         )`
+      ).run();
+    }
+
+    const id = `plan_${crypto.randomBytes(12).toString("hex")}`;
+    const ttlMs = Math.max(
+      60_000,
+      Math.min(60 * 60 * 1000, Math.floor(input.ttlMs ?? 15 * 60 * 1000))
+    );
+    const expiresAt = now + ttlMs;
+
+    db.prepare(
+      `INSERT INTO mcp_write_plans (
+        id, action, summary, payload_json, status, created_at, expires_at
+      ) VALUES (?, ?, ?, ?, 'planned', ?, ?)`
+    ).run(
+      id,
+      input.action.slice(0, 80),
+      input.summary.slice(0, 500),
+      JSON.stringify(input.payload),
+      now,
+      expiresAt
+    );
+
+    return getMcpWritePlan(id)!;
+  });
+
+  return tx.immediate();
+}
+
+export function getMcpWritePlan(id: string): McpWritePlan | null {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT * FROM mcp_write_plans WHERE id = ?`)
+    .get(id) as RawMcpWritePlanRow | undefined;
+  return row ? hydrateMcpWritePlan(row) : null;
+}
+
+export function listMcpWritePlans(opts?: {
+  status?: McpWritePlanStatus | "active";
+  limit?: number;
+}): McpWritePlan[] {
+  const db = getDb();
+  const now = Date.now();
+  pruneExpiredMcpWritePlans(now);
+  const limit = Math.max(1, Math.min(100, Math.floor(opts?.limit ?? 30)));
+  const status = opts?.status;
+
+  let rows: RawMcpWritePlanRow[];
+  if (status === "active") {
+    rows = db
+      .prepare(
+        `SELECT * FROM mcp_write_plans
+         WHERE status IN ('planned', 'confirmed') AND expires_at > ?
+         ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(now, limit) as RawMcpWritePlanRow[];
+  } else if (status) {
+    rows = db
+      .prepare(
+        `SELECT * FROM mcp_write_plans
+         WHERE status = ?
+         ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(status, limit) as RawMcpWritePlanRow[];
+  } else {
+    rows = db
+      .prepare(
+        `SELECT * FROM mcp_write_plans
+         ORDER BY created_at DESC LIMIT ?`
+      )
+      .all(limit) as RawMcpWritePlanRow[];
+  }
+  return rows.map(hydrateMcpWritePlan);
+}
+
+export function confirmMcpWritePlan(
+  id: string
+):
+  | { ok: true; plan: McpWritePlan }
+  | { ok: false; reason: string; plan?: McpWritePlan } {
+  const db = getDb();
+  const now = Date.now();
+  const tx = db.transaction(() => {
+    const existing = getMcpWritePlan(id);
+    if (!existing) {
+      return { ok: false as const, reason: "找不到对应的写入计划" };
+    }
+    if (
+      existing.expires_at <= now &&
+      (existing.status === "planned" || existing.status === "confirmed")
+    ) {
+      db.prepare(
+        `UPDATE mcp_write_plans SET status = 'cancelled', error = '写入计划已过期' WHERE id = ?`
+      ).run(id);
+      return {
+        ok: false as const,
+        reason: "写入计划已过期，请重新生成写入计划",
+        plan: getMcpWritePlan(id) ?? existing,
+      };
+    }
+    if (existing.status !== "planned") {
+      return {
+        ok: false as const,
+        reason: `当前写入计划状态为 ${existing.status}，无法重复确认`,
+        plan: existing,
+      };
+    }
+    const res = db
+      .prepare(
+        `UPDATE mcp_write_plans
+         SET status = 'confirmed', confirmed_at = ?
+         WHERE id = ? AND status = 'planned' AND expires_at > ?`
+      )
+      .run(now, id, now);
+    if (res.changes !== 1) {
+      return {
+        ok: false as const,
+        reason: "确认写入计划失败，状态已变更或已过期",
+        plan: getMcpWritePlan(id) ?? existing,
+      };
+    }
+    return { ok: true as const, plan: getMcpWritePlan(id)! };
+  });
+  return tx.immediate();
+}
+
+/**
+ * Atomically claims a confirmed write plan, runs the synchronous DB mutation,
+ * marks it applied/failed, and writes the audit log inside a single IMMEDIATE
+ * transaction — eliminating crash-stranded `applying` rows and TOCTOU replays.
+ */
+export function executeConfirmedMcpWritePlan(
+  id: string,
+  executor: (
+    plan: McpWritePlan
+  ) => {
+    result: Record<string, unknown>;
+    entityId: string | null;
+    afterCommit?: () => void;
+  },
+  formatError: (err: unknown) => string
+):
+  | {
+      ok: true;
+      plan: McpWritePlan;
+      audit: McpAuditLogEntry;
+      result: Record<string, unknown>;
+    }
+  | {
+      ok: false;
+      reason: string;
+      status?: McpWritePlanStatus;
+    } {
+  const db = getDb();
+  const now = Date.now();
+  let postCommitHook: (() => void) | undefined;
+
+  const tx = db.transaction(() => {
+    const existing = getMcpWritePlan(id);
+    if (!existing) {
+      return { ok: false as const, reason: "找不到对应的写入计划" };
+    }
+    if (existing.status === "planned") {
+      return {
+        ok: false as const,
+        reason: "写入计划尚未确认，请先调用 confirm_write 确认后再执行 apply_write",
+        status: existing.status,
+      };
+    }
+    if (existing.status === "applied") {
+      return {
+        ok: false as const,
+        reason: "该写入计划已执行完成，不可重复执行",
+        status: existing.status,
+      };
+    }
+    if (existing.status === "applying") {
+      return {
+        ok: false as const,
+        reason: "该写入计划正在执行中，请勿并发重复调用",
+        status: existing.status,
+      };
+    }
+    if (existing.status !== "confirmed") {
+      return {
+        ok: false as const,
+        reason: `当前写入计划状态为 ${existing.status}，无法执行`,
+        status: existing.status,
+      };
+    }
+    if (existing.expires_at <= now) {
+      db.prepare(
+        `UPDATE mcp_write_plans SET status = 'cancelled', error = '写入计划已过期' WHERE id = ?`
+      ).run(id);
+      return {
+        ok: false as const,
+        reason: "写入计划已过期，请重新生成计划并确认",
+        status: "cancelled" as McpWritePlanStatus,
+      };
+    }
+
+    const claim = db
+      .prepare(
+        `UPDATE mcp_write_plans
+         SET status = 'applying'
+         WHERE id = ? AND status = 'confirmed' AND expires_at > ?`
+      )
+      .run(id, now);
+    if (claim.changes !== 1) {
+      return {
+        ok: false as const,
+        reason: "锁定写入计划失败，状态已变更或已过期",
+        status: getMcpWritePlan(id)?.status,
+      };
+    }
+
+    const auditId = `audit_${crypto.randomBytes(10).toString("hex")}`;
+    try {
+      const { result, entityId, afterCommit } = executor(existing);
+      postCommitHook = afterCommit;
+
+      db.prepare(
+        `UPDATE mcp_write_plans
+         SET status = 'applied', result_json = ?, error = NULL, applied_at = ?
+         WHERE id = ?`
+      ).run(JSON.stringify(result), now, id);
+
+      db.prepare(
+        `INSERT INTO mcp_audit_log (
+          id, plan_id, action, status, summary, entity_id, error, created_at
+        ) VALUES (?, ?, ?, 'applied', ?, ?, NULL, ?)`
+      ).run(auditId, id, existing.action, existing.summary, entityId ?? null, now);
+      pruneAuditLogRows(db);
+
+      const audit: McpAuditLogEntry = {
+        id: auditId,
+        plan_id: id,
+        action: existing.action,
+        status: "applied",
+        summary: existing.summary,
+        entity_id: entityId ?? null,
+        error: null,
+        created_at: now,
+      };
+      return {
+        ok: true as const,
+        plan: getMcpWritePlan(id)!,
+        audit,
+        result,
+      };
+    } catch (err) {
+      const safeErr = formatError(err).slice(0, 500);
+      db.prepare(
+        `UPDATE mcp_write_plans
+         SET status = 'failed', result_json = NULL, error = ?, applied_at = NULL
+         WHERE id = ?`
+      ).run(safeErr, id);
+
+      db.prepare(
+        `INSERT INTO mcp_audit_log (
+          id, plan_id, action, status, summary, entity_id, error, created_at
+        ) VALUES (?, ?, ?, 'failed', ?, NULL, ?, ?)`
+      ).run(auditId, id, existing.action, existing.summary, safeErr, now);
+      pruneAuditLogRows(db);
+
+      return {
+        ok: false as const,
+        reason: safeErr,
+        status: "failed" as McpWritePlanStatus,
+      };
+    }
+  });
+
+  const outcome = tx.immediate();
+  if (outcome.ok && postCommitHook) {
+    try {
+      postCommitHook();
+    } catch (err) {
+      console.error("Post-commit MCP hook error:", err);
+    }
+  }
+  return outcome;
+}
+
+export function cancelMcpWritePlan(
+  id: string
+):
+  | { ok: true; plan: McpWritePlan }
+  | { ok: false; reason: string; plan?: McpWritePlan } {
+  const db = getDb();
+  const now = Date.now();
+  const tx = db.transaction(() => {
+    const existing = getMcpWritePlan(id);
+    if (!existing) {
+      return { ok: false as const, reason: "找不到对应的写入计划" };
+    }
+    if (existing.status !== "planned" && existing.status !== "confirmed") {
+      return {
+        ok: false as const,
+        reason: `当前写入计划状态为 ${existing.status}，无法取消`,
+        plan: existing,
+      };
+    }
+    const res = db
+      .prepare(
+        `UPDATE mcp_write_plans
+         SET status = 'cancelled', error = '已由调用方取消'
+         WHERE id = ? AND status IN ('planned', 'confirmed')`
+      )
+      .run(id);
+    if (res.changes !== 1) {
+      return {
+        ok: false as const,
+        reason: "取消写入计划失败，状态已变更",
+        plan: getMcpWritePlan(id) ?? existing,
+      };
+    }
+    const auditId = `audit_${crypto.randomBytes(10).toString("hex")}`;
+    db.prepare(
+      `INSERT INTO mcp_audit_log (
+        id, plan_id, action, status, summary, entity_id, error, created_at
+      ) VALUES (?, ?, ?, 'cancelled', ?, NULL, '已由调用方取消', ?)`
+    ).run(auditId, id, existing.action, existing.summary, now);
+    pruneAuditLogRows(db);
+    return { ok: true as const, plan: getMcpWritePlan(id)! };
+  });
+  return tx.immediate();
+}
+
+export function listMcpAuditLogs(limit = 50): McpAuditLogEntry[] {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+  const rows = db
+    .prepare(
+      `SELECT id, plan_id, action, status, summary, entity_id, error, created_at
+       FROM mcp_audit_log
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .all(safeLimit) as Array<{
+    id: string;
+    plan_id: string | null;
+    action: string;
+    status: string;
+    summary: string;
+    entity_id: string | null;
+    error: string | null;
+    created_at: number;
+  }>;
+  return rows.map((r) => ({
+    id: r.id,
+    plan_id: r.plan_id ?? null,
+    action: r.action,
+    status:
+      r.status === "applied" || r.status === "failed" || r.status === "cancelled"
+        ? r.status
+        : "applied",
+    summary: r.summary,
+    entity_id: r.entity_id ?? null,
+    error: r.error ?? null,
+    created_at: Number(r.created_at || 0),
+  }));
+}
+
+

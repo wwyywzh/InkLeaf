@@ -21,7 +21,8 @@
     "test:phase12": "node scripts/verify-phase12.mjs",
     "test:tts": "node scripts/verify-tts.mjs",
     "test:fixes": "node scripts/verify-fixes.mjs",
-    "test:phase13": "node scripts/verify-phase13.mjs"
+    "test:phase13": "node scripts/verify-phase13.mjs",
+    "test:mcp": "node scripts/verify-mcp.mjs"
   },
   "dependencies": {
     "@fontsource/bitter": "^6.0.1",

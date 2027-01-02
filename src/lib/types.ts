@@ -868,3 +868,58 @@ export interface BackupRestoreReport {
   restoredSettings: boolean;
 }
 
+// ─── MCP (Model Context Protocol) Server ─────────────────────────────
+
+export interface McpSettings {
+  enabled: boolean;
+  token: string;
+  allowWrites: boolean;
+}
+
+export interface McpSettingsPublic {
+  enabled: boolean;
+  hasToken: boolean;
+  tokenPreview: string;
+  allowWrites: boolean;
+}
+
+export const DEFAULT_MCP_SETTINGS: McpSettings = {
+  enabled: false,
+  token: "",
+  allowWrites: true,
+};
+
+export type McpWritePlanStatus =
+  | "planned"
+  | "confirmed"
+  | "applying"
+  | "applied"
+  | "cancelled"
+  | "failed";
+
+export interface McpWritePlan {
+  id: string;
+  action: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: McpWritePlanStatus;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  created_at: number;
+  confirmed_at: number | null;
+  applied_at: number | null;
+  expires_at: number;
+}
+
+export interface McpAuditLogEntry {
+  id: string;
+  plan_id: string | null;
+  action: string;
+  status: "applied" | "failed" | "cancelled";
+  summary: string;
+  entity_id: string | null;
+  error: string | null;
+  created_at: number;
+}
+
+

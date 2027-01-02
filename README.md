@@ -57,6 +57,12 @@
 - **整章双语对照抽屉**：EPUB 与 PDF 顶栏新增「双语对照」模式，支持左右并排 / 逐段交错两种版式、分批 AI 并发翻译与 SQLite 持久化译文缓存（再次打开秒显不重复消耗 Token）。
 - **设置 JSON 与全库 ZIP 备份恢复**：在「设置 → 安全与备份」中支持轻量 JSON 配置迁移与全库 ZIP 打包备份（含电子书原文件、封面、自定义字体、阅读进度、划线批注、书签、阅读统计、AI 会话与全部配置），默认脱敏敏感凭据（可勾选包含），恢复时按书籍指纹安全合并且不覆盖已有书籍。
 
+### 10. 内置 MCP 协议服务（AI Agent 直连书库）
+- **Streamable HTTP MCP 服务端（`/api/mcp`）**：完整实现标准 MCP（`2025-03-26` / `2024-11-05`）JSON-RPC 2.0 协议，支持 Claude Code、Codex CLI、Cursor、Antigravity 等外部 AI 客户端直接接入个人书库。
+- **独立 Bearer Token 与安全边界**：在「设置 → AI 伴读与 MCP → MCP 协议服务」中一键启用并生成高强度 Bearer Token（独立于网页登录密码，支持随时隐藏/复制/轮换，提供 JSON / Codex TOML 一键接入配置）；拦截跨站浏览器 `Origin`，永不暴露 API Key、PDF 密码或服务器磁盘路径。
+- **丰富工具与 `inkleaf://` 资源**：内置书库检索、EPUB/PDF 目录与章节页码正文读取、全库全文搜索、**防剧透前情回顾**、阅读统计、划线/书签/生词本查询及 `inkleaf://books/{bookId}` 等标准 MCP 资源。
+- **两阶段写入确认与审计日志**：所有写操作（元数据编辑、书架调整、添加/修改划线书签、更新进度、生词管理、删书）均强制经由「生成计划 → `confirm_write` → `apply_write`」两阶段确认并防重放，每次执行与取消均写入 SQLite 审计日志，且可在设置页一键切换为只读模式。
+
 ---
 
 ## 快速启动
@@ -125,7 +131,7 @@ docker compose up -d --build
 npm run typecheck
 npm run build
 
-# 运行全部 12 组回归测试
+# 运行全部 14 组回归测试
 npm test
 ```
 
@@ -145,3 +151,5 @@ npm test
 | `npm run test:phase12` | 阅读统计与连续阅读热力图、统一查词/翻译/百科、整章双语对照缓存、设置 JSON 与全库 ZIP 跨实例恢复 |
 | `npm run test:tts` | 中英文断句/代码块策略、对话与语义停顿、静音 WAV、`INKTTS02` 词级时间戳缓存、无损变速缓存复用、单书独立听书配置与权限校验 |
 | `npm run test:fixes` | Tesseract `OMP_THREAD_LIMIT=1`、TTS 音频 MIME 嗅探、OPDS URL 编码搜索模板与 404 空结果处理 |
+| `npm run test:phase13` | 句级防剧透边界、检索覆盖率报告、生词本 SRS 间隔重复调度、笔记导出增强 |
+| `npm run test:mcp` | Streamable HTTP MCP 协议、Bearer Token 鉴权与轮换、Origin 拦截、30+ 工具与 `inkleaf://` 资源、防剧透回溯、两阶段写入确认/防重放/审计日志与备份脱敏 |
